@@ -5,11 +5,11 @@ Mô tả sản phẩm ở [README.md](README.md); file này chỉ ghi trạng th
 
 ## §0 Đang ở đâu, việc tiếp theo
 
-Cập nhật 2026-11-17.
+Cập nhật 2026-11-18.
 
 ### Việc mở
 
-- **Phát hành v0.1.2 (18/11/2026, bạn bảo "Phát hành"): đang dở.** README đã trỏ tới `v0.1.2` (`8f57f82`, chưa push). Hook chặn: push `main` cần bạn đồng ý; gắn tag cần audit trước (đề xuất: chỉ Semgrep cả repo, hay bỏ, hay thêm `/claude-security`). Sau đó: push tag → workflow tạo bản nháp, kiểm 8 file và sha256, rồi công khai bản nháp.
+- **Phát hành v0.1.2 (18/11/2026, bạn bảo "Bỏ audit, phát hành"): đang chạy.** `main` đã push (`93bb09d`), tag `v0.1.2` đã push, workflow `release.yml` run `44287778327` đang chạy lúc lưu. Việc còn lại: xem run đạt (`gh run view 44287778327`), bản nháp có đủ 8 file, sha256 của bản aarch64-apple-darwin khớp, rồi công khai bằng `gh release edit v0.1.2 --draft=false`. Bỏ audit cả repo trước phát hành theo lựa chọn của bạn (lần audit cả repo gần nhất là trước 0.1.0).
 - **Ba việc bạn giao (18/11/2026): xong, đã push.** Nhánh sơ đồ `claude/so-do-ro-rang-f31718` đã gộp nhanh vào `main` (hai bố cục: archctl mặc định, ELK 0.12.1 nhúng sẵn chọn ở ô Bố cục; chi tiết ở mục "Sơ đồ rõ ràng hơn" trong phần Đã xong). Trang hướng dẫn chuyển sang `docs/huong-dan.html` (script kiểm trang đạt, 10/10 ví dụ cú pháp `parse` sạch). Đã nâng bản 0.1.2 (`4bcee40`), chưa push, chưa phát hành; README vẫn chỉ tới file của v0.1.1, sửa khi phát hành.
   Trên `main` sau gộp: test, clippy, `+1.88 check`, release đạt; `dogfood`, `verify`, `check --strict` trượt chỉ vì worktree `.claude/worktrees/so-do-ro-rang-f31718` bị quét thêm 179 file (trong worktree: 96 file, 0 ngoài sơ đồ). Đã gỡ worktree (sạch, nhánh giữ lại); chạy lại trong repo có biên nhận: `cargo test --workspace`, `verify` 3/3, `check --strict` 0 đều đạt. Trên bản clone sạch của `main` (`ec4497d`, thư mục tạm): `cargo test --workspace` mã 0, `verify` 3/3, `check --strict` 0 (không qua receipt). Review: bạn chọn dừng ở review sonnet·high của phiên sơ đồ, không thêm reviewer (18/11/2026, hạn mức tuần 93%).
 - **Đã push** (18/11/2026): `main` = `origin/main` (`ba88b31`), chưa phát hành bản mới; số bản vẫn 0.1.1. `archctl` trong `PATH` đã cài lại từ `main`.
