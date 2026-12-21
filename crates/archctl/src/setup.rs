@@ -10,10 +10,6 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const ARCHITECTURE_MD: &str = include_str!("../../../templates/ARCHITECTURE.md");
-/// Skill của Claude Code: cách đọc vi phạm và chạy `propose`/`block`. Luật gốc
-/// vẫn ở `ARCHITECTURE.md` (app khác đọc qua `AGENTS.md`); skill trỏ về đó.
-const SKILL_MD: &str = include_str!("../../../templates/skill/SKILL.md");
-const SKILL_FILE: &str = ".claude/skills/archctl/SKILL.md";
 
 /// Hook chạy sau mỗi lần agent sửa file hay chạy lệnh shell, cộng ranh giới
 /// ghi cho `.arch/`.
@@ -188,13 +184,6 @@ pub fn cmd_init(args: &[String]) -> ExitCode {
         }
     }
 
-    // Không phụ thuộc `--no-hooks`: skill là tài liệu như `ARCHITECTURE.md`.
-    match write_skill(&root) {
-        Ok(true) => crate::say!("  tạo  {SKILL_FILE}  (skill cho agent)"),
-        Ok(false) => {}
-        Err(e) => crate::say_err!("  ⚠ {SKILL_FILE}: {e}"),
-    }
-
     for pointer in ["AGENTS.md", "CLAUDE.md"] {
         match append_pointer(&root, pointer) {
             Ok(true) => crate::say!("  sửa  {pointer}"),
@@ -230,20 +219,6 @@ fn write_hook(root: &Path) -> Result<bool, String> {
     }
     std::fs::create_dir_all(root.join(".claude")).map_err(|e| e.to_string())?;
     arch_core::write_atomic(&path, CLAUDE_SETTINGS).map_err(|e| e.to_string())?;
-    Ok(true)
-}
-
-/// Chỉ tạo khi chưa có gì ở đường dẫn đó (kể cả symlink hỏng), cả khi
-/// `--force`: skill người dùng đã sửa là của họ.
-fn write_skill(root: &Path) -> Result<bool, String> {
-    let path = root.join(SKILL_FILE);
-    if std::fs::symlink_metadata(&path).is_ok() {
-        return Ok(false);
-    }
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    arch_core::write_atomic(&path, SKILL_MD).map_err(|e| e.to_string())?;
     Ok(true)
 }
 
@@ -755,33 +730,5 @@ mod tests {
             }
         }
         assert!(!super::CLAUDE_SETTINGS.contains(arch_core::protocol::PROPOSALS_FILE), "agent phải ghi được đề xuất");
-    }
-
-    /// Lệnh `archctl` nào bị cấm trong cấu hình thì skill phải nói đó là lệnh
-    /// của người: hai nơi lệch nhau thì agent thử lệnh rồi mới bị chặn.
-    #[test]
-    fn skill_neu_du_lenh_cua_nguoi() {
-        let human = super::SKILL_MD
-            .split("## Human-only commands")
-            .nth(1)
-            .and_then(|rest| rest.split("\n## ").next())
-            .expect("skill thiếu mục Human-only commands");
-        let mut seen = 0;
-        for rule in super::CLAUDE_SETTINGS.split('"').filter(|s| s.starts_with("Bash(archctl ")) {
-            let sub = rule.trim_start_matches("Bash(archctl ").trim_end_matches(":*)");
-            assert!(human.contains(&format!("archctl {sub}")), "skill không nói `archctl {sub}` là lệnh của người");
-            seen += 1;
-        }
-        assert!(seen >= 5, "chỉ thấy {seen} lệnh cấm");
-    }
-
-    #[test]
-    fn skill_co_frontmatter_hop_le() {
-        let mut lines = super::SKILL_MD.lines();
-        assert_eq!(lines.next(), Some("---"));
-        assert_eq!(lines.next(), Some("name: archctl"));
-        let description = lines.next().and_then(|l| l.strip_prefix("description: ")).expect("dòng 3 là description");
-        assert!(description.chars().count() <= 1024, "description dài {} ký tự", description.chars().count());
-        assert!(super::SKILL_MD.contains(".arch/ARCHITECTURE.md"), "skill phải trỏ về luật gốc");
     }
 }
