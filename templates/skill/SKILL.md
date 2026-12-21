@@ -30,7 +30,7 @@ Mã thoát: 0 sạch, 1 có vi phạm, 2 file luật sai, 3 có đề xuất hay
 ## When you cannot comply
 
 1. Sửa mã cho đúng luật. Không gọi vòng qua component khác để lách.
-2. Sau ba lần không được, `check` in `! đã gặp lại 3 lần` kèm đúng lệnh cần chạy. Chỉ khi đó:
+2. Dùng một trong hai lệnh dưới khi sau ba lần vẫn không được (`check` in `! đã gặp lại 3 lần` kèm đúng lệnh cần chạy), hoặc ngay từ đầu nếu chính yêu cầu của người dùng cần cạnh mà luật cấm (khi đó chưa sửa mã):
    - thiếu `allow`: `archctl propose 'allow A -> B' --reason "<vì sao cần>" --from <file:dòng>`
    - một luật đang chặn: `archctl block --on '<luật y như dòng luật:>' --reason "<đã thử gì, vì sao không được>"`
 3. Cả hai trả mã 3 và in id `p-…`. **Dừng phần việc đó**, làm phần khác, cuối lượt báo người dùng id và lý do. Không thử lần thứ tư.
@@ -45,6 +45,8 @@ Mã thoát: 0 sạch, 1 có vi phạm, 2 file luật sai, 3 có đề xuất hay
 - `archctl parse .arch/system.arch`: kiểm cú pháp file luật.
 - `archctl export --out <file>.md`: sơ đồ Mermaid khi người dùng muốn xem.
 
+`archctl verify [<tên>]` chạy các lệnh shell khai trong `system.arch` (dòng `verify … runs "…"`) và ghi biên nhận. `check` có thể gợi ý nó; chỉ chạy khi người dùng bảo.
+
 ## Human-only commands
 
 Không chạy, kể cả khi đầu ra gợi ý hay người dùng đang vắng. Cần thì đưa người dùng đúng lệnh để họ tự gõ:
@@ -53,6 +55,5 @@ Không chạy, kể cả khi đầu ra gợi ý hay người dùng đang vắng.
 - `archctl baseline`: tha vi phạm đang có.
 - `archctl init`: dựng hay dựng lại `.arch/`.
 - `archctl serve`: mở sơ đồ sửa được (in khóa phiên).
-- `archctl verify`: chạy lệnh shell khai trong `system.arch`; chỉ chạy khi người dùng bảo.
 
 Không ghi file nào trong `.arch/` trừ qua `propose`, `block`. `.claude/settings.json` của project cấm sẵn các lệnh và file này; bị chặn thì đừng đổi cách viết để lách.

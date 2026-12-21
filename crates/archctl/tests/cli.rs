@@ -444,6 +444,21 @@ fn init_khong_de_skill_da_co() {
     assert_eq!(p.read(SKILL), "của tôi\n");
 }
 
+/// Symlink ở chỗ skill (kể cả trỏ vào chỗ trống) là của người dùng: không
+/// đè, không ghi qua nó ra ngoài.
+#[cfg(unix)]
+#[test]
+fn init_khong_ghi_qua_symlink_skill() {
+    let p = Project::new("skill-link");
+    std::fs::remove_dir_all(p.0.join(".arch")).unwrap();
+    std::fs::create_dir_all(p.0.join(".claude/skills/archctl")).unwrap();
+    let outside = p.0.join("ngoai.md");
+    std::os::unix::fs::symlink(&outside, p.0.join(SKILL)).unwrap();
+    assert_eq!(code(&p.run(&["init"])), 0);
+    assert!(!outside.exists(), "đã ghi qua symlink");
+    assert!(std::fs::symlink_metadata(p.0.join(SKILL)).unwrap().file_type().is_symlink());
+}
+
 /// Đoạn CI mà `init` in ra có dùng `--strict`, nên nó phải chạy thật.
 #[test]
 fn strict_coi_import_khong_phan_giai_duoc_la_vi_pham() {
