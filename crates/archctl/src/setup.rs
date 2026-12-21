@@ -707,6 +707,25 @@ fn kill_tree(pid: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    /// Mọi lệnh `Bash(archctl X:*)` bị cấm đều được `ARCHITECTURE.md` gọi tên
+    /// là lệnh của người, để agent biết trước thay vì vấp luật deny.
+    #[test]
+    fn huong_dan_neu_du_lenh_cua_nguoi() {
+        let forbidden = super::ARCHITECTURE_MD
+            .split("## TUYỆT ĐỐI KHÔNG")
+            .nth(1)
+            .and_then(|s| s.split("\n## ").next())
+            .expect("thiếu mục TUYỆT ĐỐI KHÔNG");
+        let mut seen = 0;
+        for rule in super::CLAUDE_SETTINGS.split('"') {
+            if let Some(cmd) = rule.strip_prefix("Bash(archctl ").and_then(|r| r.strip_suffix(":*)")) {
+                seen += 1;
+                assert!(forbidden.contains(&format!("`archctl {cmd}`")), "thiếu archctl {cmd}");
+            }
+        }
+        assert!(seen >= 5, "chỉ thấy {seen} lệnh bị cấm");
+    }
     #[test]
     fn verify_mac_dinh_ba_muoi_phut() {
         assert_eq!(super::VERIFY_TIMEOUT_DEFAULT, 1800);

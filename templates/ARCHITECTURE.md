@@ -11,12 +11,17 @@
 - Giữ đúng thứ tự bước và hành động bù trừ trong `flow`
 
 ## Sau khi sửa mã
-Chạy `archctl check` và sửa hết vi phạm trước khi báo hoàn thành.
+Chạy `archctl check` và sửa hết vi phạm trước khi báo hoàn thành
+(`archctl check <file>...` cho nhanh, `--json` khi cần máy đọc).
+Mỗi vi phạm có dòng `→` là hướng sửa: làm theo nó trước khi nghĩ cách khác.
+Dòng `⚠` là cảnh báo, không chặn việc; báo người dùng nếu liên quan.
 Nếu đầu ra nói kiến trúc đã thay đổi, đọc lại `.arch/system.arch` ngay.
+Mã thoát: 0 sạch, 1 có vi phạm, 2 file luật sai, 3 có đề xuất chờ người duyệt.
 
 ## TUYỆT ĐỐI KHÔNG
 - Không sửa `.arch/system.arch`. Đó là file của người.
-- Không chạy `archctl accept` hay `archctl reject`. Đó là lệnh của người.
+- Không chạy `archctl accept`, `archctl reject`, `archctl baseline`, `archctl init`
+  hay `archctl serve`. Đó là lệnh của người.
 - Không sửa `.arch/decisions.md` hay `.arch/.state`.
 - Không tìm đường lách luật, ví dụ gọi vòng qua module khác.
 
