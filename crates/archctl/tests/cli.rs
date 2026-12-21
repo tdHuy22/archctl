@@ -413,6 +413,37 @@ fn init_bo_qua_hook_khi_duoc_yeu_cau() {
     assert!(!p.0.join(".claude/settings.json").exists());
 }
 
+const SKILL: &str = ".claude/skills/archctl/SKILL.md";
+
+#[test]
+fn init_tao_skill_cho_agent() {
+    let p = Project::new("skill");
+    std::fs::remove_dir_all(p.0.join(".arch")).unwrap();
+    let out = p.run(&["init"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert!(p.read(SKILL).starts_with("---\nname: archctl\n"), "{}", p.read(SKILL));
+    assert!(text(&out).contains(SKILL), "{}", text(&out));
+}
+
+/// Skill là tài liệu cho agent như `ARCHITECTURE.md`, không phải hook.
+#[test]
+fn init_no_hooks_van_co_skill() {
+    let p = Project::new("skill-no-hooks");
+    std::fs::remove_dir_all(p.0.join(".arch")).unwrap();
+    assert_eq!(code(&p.run(&["init", "--no-hooks"])), 0);
+    assert!(p.0.join(SKILL).is_file());
+}
+
+/// Skill người dùng đã sửa là của họ, kể cả khi `init --force`.
+#[test]
+fn init_khong_de_skill_da_co() {
+    let p = Project::new("skill-keep");
+    std::fs::create_dir_all(p.0.join(".claude/skills/archctl")).unwrap();
+    std::fs::write(p.0.join(SKILL), "của tôi\n").unwrap();
+    assert_eq!(code(&p.run(&["init", "--force"])), 0);
+    assert_eq!(p.read(SKILL), "của tôi\n");
+}
+
 /// Đoạn CI mà `init` in ra có dùng `--strict`, nên nó phải chạy thật.
 #[test]
 fn strict_coi_import_khong_phan_giai_duoc_la_vi_pham() {

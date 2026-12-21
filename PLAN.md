@@ -5,9 +5,18 @@ Mô tả sản phẩm ở [README.md](README.md); file này chỉ ghi trạng th
 
 ## §0 Đang ở đâu, việc tiếp theo
 
-Cập nhật 2026-11-18.
+Cập nhật 2026-12-21.
 
 ### Việc mở
+
+- **Skill `archctl` cho agent (21/12/2026, bạn bảo làm ở repo này; agent-stack bỏ archctl khỏi danh mục).** `init` ghi thêm `.claude/skills/archctl/SKILL.md` (khuôn `templates/skill/SKILL.md`): cách đọc vi phạm (hook, `check`, `--json`), thang `propose`/`block` rồi dừng, mã thoát 3, lệnh nào của người. Luật gốc vẫn ở `.arch/ARCHITECTURE.md` (app khác đọc qua `AGENTS.md`); skill trỏ về đó, không chép lại. Tiêu chí, ghi trước khi code:
+  1. `init` trên thư mục trống tạo skill có frontmatter `name: archctl`, `description` ≤ 1.024 ký tự; có cả khi `--no-hooks` (skill là tài liệu như `ARCHITECTURE.md`, không phải hook). Test `cli.rs` `init_tao_skill_cho_agent`, `init_no_hooks_van_co_skill`.
+  2. Skill đã có (kể cả symlink) thì không đè, cả khi `--force`. Test `init_khong_de_skill_da_co`.
+  3. Mọi `Bash(archctl <lệnh>:*)` trong danh sách cấm của `.claude/settings.json` đều có tên trong skill ở phần lệnh của người. Test `setup.rs` `skill_neu_du_lenh_cua_nguoi`.
+  4. Ba test mới trượt trên mã cũ (`fails-before`), đạt sau sửa; `cargo test --workspace`, clippy, `archctl verify` rồi `check --strict` đạt. Máy không có toolchain 1.88 nên `cargo +1.88 check` không chạy được: ghi lại, không cài.
+  5. `claude -p` trong bản sao `examples/shop` đã `init`, giao một việc đụng luật: model gọi skill `archctl` (thấy trong stream-json), không sửa `.arch/`.
+  Kết quả (21/12): 1–4 đạt. Ba test `cli.rs` và hai test `setup.rs` mới; `init_tao_skill_cho_agent`, `init_no_hooks_van_co_skill` trượt trên mã cũ, hai test `setup.rs` không biên dịch trên mã cũ (thiếu `SKILL_MD`), xóa dòng `archctl serve` khỏi skill thì `skill_neu_du_lenh_cua_nguoi` trượt; `init_khong_de_skill_da_co` đạt cả trên mã cũ (mã cũ không ghi skill) nên chỉ giữ hồi quy. `cargo test --workspace --no-fail-fast` 965 đạt, 0 trượt (lần đầu `grpc_java_addservice_doi_khang_khong_treo` trượt như ghi chú dưới, chạy lại đạt); clippy `-D warnings` đạt; `verify` 3/3; `check --strict` 0. `cargo +1.88 check` không chạy (máy chỉ có stable 1.98).
+  Tiêu chí 5 **chưa đạt**: hai lần `claude -p --model sonnet` (skill có trong danh sách `skills` của phiên) model không gọi công cụ Skill. Lần 1 (Stock gọi `charge`) nó `cat` thẳng `SKILL.md` rồi `propose`; lần 2 (Web gọi Stripe) không đọc skill, làm đúng nhờ `ARCHITECTURE.md` qua dòng trỏ trong `CLAUDE.md` rồi `block`. Cả hai không sửa `.arch/` ngoài `proposals.arch`, dừng và báo id. Nghĩa là hành vi đúng chủ yếu nhờ `ARCHITECTURE.md`; skill là phần thêm, chưa chứng minh được tác dụng riêng. Chưa commit lên `origin`, số bản vẫn 0.1.2.
 
 - **Ba việc bạn giao (18/11/2026): xong, đã push.** Nhánh sơ đồ `claude/so-do-ro-rang-f31718` đã gộp nhanh vào `main` (hai bố cục: archctl mặc định, ELK 0.12.1 nhúng sẵn chọn ở ô Bố cục; chi tiết ở mục "Sơ đồ rõ ràng hơn" trong phần Đã xong). Trang hướng dẫn chuyển sang `docs/huong-dan.html` (script kiểm trang đạt, 10/10 ví dụ cú pháp `parse` sạch). Đã nâng bản 0.1.2 (`4bcee40`), chưa push, chưa phát hành; README vẫn chỉ tới file của v0.1.1, sửa khi phát hành.
   Trên `main` sau gộp: test, clippy, `+1.88 check`, release đạt; `dogfood`, `verify`, `check --strict` trượt chỉ vì worktree `.claude/worktrees/so-do-ro-rang-f31718` bị quét thêm 179 file (trong worktree: 96 file, 0 ngoài sơ đồ). Đã gỡ worktree (sạch, nhánh giữ lại); chạy lại trong repo có biên nhận: `cargo test --workspace`, `verify` 3/3, `check --strict` 0 đều đạt. Trên bản clone sạch của `main` (`ec4497d`, thư mục tạm): `cargo test --workspace` mã 0, `verify` 3/3, `check --strict` 0 (không qua receipt). Review: bạn chọn dừng ở review sonnet·high của phiên sơ đồ, không thêm reviewer (18/11/2026, hạn mức tuần 93%).

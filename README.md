@@ -159,6 +159,12 @@ thoát 0; không có vi phạm mới thì không in gì. Bản 0.1.1 trở về 
 phạm, Claude Code coi là lỗi không chặn và model không bao giờ thấy. Dự án đã
 `init` bằng bản cũ thì sửa tay hai dòng đó trong `.claude/settings.json`.
 
+`init` cũng ghi skill `.claude/skills/archctl/SKILL.md` (cả khi `--no-hooks`;
+đã có thì không đè, kể cả `--force`): cách đọc vi phạm, khi nào `propose` hay
+`block` rồi dừng, lệnh nào chỉ người được gõ. Luật gốc vẫn ở
+`.arch/ARCHITECTURE.md`, nơi `AGENTS.md` và `CLAUDE.md` trỏ tới, để agent khác
+Claude Code cũng đọc được. Khuôn ở `templates/skill/SKILL.md`.
+
 | Phạm vi | 2000 file TypeScript, 7.8 MB |
 | --- | --- |
 | `archctl check` | 58ms |

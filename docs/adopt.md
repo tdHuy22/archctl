@@ -21,6 +21,7 @@ Dựng được 20 component và 372 quan hệ, tất cả ở `#draft`.
   tạo  .arch/proposals.arch
   tạo  .arch/decisions.md
   tạo  .arch/ARCHITECTURE.md
+  tạo  .claude/skills/archctl/SKILL.md  (skill cho agent)
   sửa  AGENTS.md
   sửa  CLAUDE.md
   sửa  .gitignore
