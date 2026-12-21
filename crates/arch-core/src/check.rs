@@ -2106,6 +2106,10 @@ fn judge_expectations(
             .map(Vec::as_slice)
             .unwrap_or_default();
         match &want.expect {
+            // Kiểm một tập file chỉ thấy tên trong các file đó: không thấy
+            // không có nghĩa là không có. Kết luận "lạc hậu" hay "có khắp
+            // nơi" cần cả repo, nên để cho lần kiểm toàn bộ.
+            Expect::Exists { .. } if report.partial => {}
             Expect::Exists { within } => {
                 // Chỗ **khai báo** là bằng chứng mạnh hơn hẳn một lần gặp bất
                 // kỳ: `charge` được định nghĩa trong Payment nói rằng Payment

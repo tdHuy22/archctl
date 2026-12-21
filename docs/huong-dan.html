@@ -239,7 +239,7 @@ tr[data-skipped] td { color: var(--muted) }
  "additionalContext":"archctl: vi phạm luật kiến trúc …
  ✗ VI PHẠM  Stock -> Web  (không được phép, #accepted)
    src/stock/reserve.ts:22  import '../web/checkout-page' …"}}</code></pre>
-          <p>Lệnh luôn thoát 0 và im lặng khi không có vi phạm mới. Nếu nó thoát 1, Claude Code coi đó là lỗi của hook và model không bao giờ thấy vi phạm. Vì chỉ kiểm một file, hook có thể kèm cảnh báo "lạc hậu" nhầm (mục Giới hạn); dòng <code>✗</code> mới là thứ phải sửa.</p>
+          <p>Lệnh luôn thoát 0 và im lặng khi không có vi phạm mới. Nếu nó thoát 1, Claude Code coi đó là lỗi của hook và model không bao giờ thấy vi phạm.</p>
         </section>
         <section data-detail="prop">
           <h4>Hai lối ra hợp lệ</h4>
@@ -709,7 +709,7 @@ Lý do: Stock không được biết Payment. Để Order gọi Payment rồi tr
       <li>Chỉ thấy quan hệ đọc được tĩnh (import, một số lời gọi mạng).</li>
       <li>Agent chạy được shell vẫn ghi được file luật; cổng thật là CI và CODEOWNERS.</li>
       <li>Hook chỉ có ở Claude Code.</li>
-      <li>Kiểm một file (cả qua hook) báo nhầm bước <code>flow</code> ở file khác là "lạc hậu" (<code>confirmOrder</code>, <code>refund</code> với <code>reserve.ts</code>). Tin kết quả kiểm cả repo.</li>
+      <li>Khai báo lạc hậu chỉ hiện khi kiểm cả repo; kiểm một file hay hook không xét nó.</li>
     </ul>
   </section>
 

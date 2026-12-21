@@ -95,6 +95,9 @@ minh được rằng bước `log` của luồng này tồn tại.
 Đây là **cảnh báo**, không phải vi phạm: mã có thể đúng mà khai báo mới là thứ
 sai. `--strict` biến nó thành vi phạm, dành cho CI.
 
+Chỉ lần kiểm cả repo mới báo nó. `archctl check <file>` và hook chỉ quét vài
+file, không thấy tên ở file khác, nên không kết luận một tên là không có.
+
 Khi tên có thật nhưng nằm sai chỗ, thông báo nói rõ hơn:
 
 ```

@@ -124,6 +124,21 @@ fn buoc_cua_flow_khong_co_trong_ma_thi_bi_bao() {
     assert!(r.missing[0].source.contains("flow PlaceOrder"));
 }
 
+/// Kiểm một tập file (hook, `check <file>`) chỉ thấy tên trong các file đó,
+/// nên không kết luận được một bước "không có trong mã". `reserve.ts` không
+/// chứa `confirmOrder`, `refund`, nhưng chúng có ở file khác.
+#[test]
+fn kiem_mot_file_khong_bao_buoc_o_file_khac_la_lac_hau() {
+    let root = shop();
+    let src = std::fs::read_to_string(root.join(arch_core::ARCH_FILE)).unwrap();
+    let (doc, _) = arch_core::load(&src);
+    let r = arch_core::check::check_files(&root, &doc, &["src/stock/reserve.ts".to_string()], true);
+    assert!(r.missing.is_empty(), "nhận: {:#?}", r.missing);
+    assert!(r.vacuous.is_empty(), "nhận: {:#?}", r.vacuous);
+    // Phần xét được từng file một vẫn chạy: vi phạm import của chính file đó.
+    assert!(r.violations.iter().any(|v| v.from == "Stock" && v.to == "Payment"), "nhận: {:#?}", r.violations);
+}
+
 #[test]
 fn buoc_co_trong_ma_thi_khong_bi_bao() {
     let r = report();
