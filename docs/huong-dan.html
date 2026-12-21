@@ -1,18 +1,19 @@
-<!doctype html>
-<html lang="vi">
-<head>
+<!DOCTYPE html>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Hướng dẫn archctl từng bước</title>
-<meta name="claude:viewport-fit-sides" content="cover">
-<style>
+<title>Hướng dẫn dùng archctl</title>
+<meta name="claude:search" content="Hướng dẫn từng bước dùng archctl, công cụ dòng lệnh kiểm mã nguồn theo file luật kiến trúc, đứng cạnh agent lập trình như Claude Code. Có sơ đồ động bấm được cho vòng làm việc agent, archctl và người duyệt, dự án mẫu shop, ba chặng thử, áp dụng và CI, bảng lệnh và mã thoát, cú pháp 14 từ khóa. Giống một sổ tay vận hành kèm lệnh và kết quả thật.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style data-base>
+/* CSS chuẩn của khuôn reader-page; check_page.py --base-css chèn vào trang. Đổi màu, chữ theo hướng dẫn design của công cụ Artifact bằng <style> riêng đặt sau. */
+/* Bố cục: một cột đọc khoảng 70 ký tự; bảng và sơ đồ được rộng hơn, cuộn ngang trong khung riêng */
 :root {
   --bg: #f5f6f3; --panel: #ffffff; --fg: #1f2421; --muted: #5c665f; --line: #d8ddd6;
   --accent: #2f6a52; --accent-soft: #e1eee7;
   --ok: #2f6a52; --ok-soft: #e1eee7; --warn: #8a5a12; --warn-soft: #f8edd8; --bad: #a3402c; --bad-soft: #f7e3dd;
   --code-bg: #eceee9;
-  --f-body: system-ui, -apple-system, "Segoe UI", sans-serif;
-  --f-mono: ui-monospace, Menlo, Consolas, monospace;
+  --f-body: "Be Vietnam Pro", "Segoe UI", system-ui, sans-serif;
+  --f-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
 }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
   --bg: #151916; --panel: #1d221f; --fg: #e3e8e4; --muted: #9aa69e; --line: #313a34;
@@ -25,7 +26,7 @@
   --ok: #79c2a2; --ok-soft: #203a2f; --warn: #e0b260; --warn-soft: #3a2f1a; --bad: #e58b75; --bad-soft: #402520;
   --code-bg: #111512; color-scheme: dark }
 * { box-sizing: border-box }
-body { background: var(--bg); color: var(--fg); font-family: var(--f-body); font-size: 16px; line-height: 1.65; margin: 0;
+body { background: var(--bg); color: var(--fg); font-family: var(--f-body); font-size: 16px; line-height: 1.65;
   padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
   padding-block: 32px 64px }
 main { max-width: 960px; margin: 0 auto; display: grid; gap: 40px }
@@ -40,573 +41,881 @@ ul, ol { padding-left: 1.3em; display: grid; gap: 6px }
 .eyebrow { font-size: .78rem; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); font-weight: 600 }
 code, pre, kbd { font-family: var(--f-mono); font-size: .88em }
 code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere }
-pre { background: var(--code-bg); padding: 12px 14px; border-radius: 6px; overflow-x: auto; margin: 0; line-height: 1.5 }
+pre { background: var(--code-bg); padding: 12px 14px; border-radius: 6px; overflow-x: auto; margin: 0 }
 pre code { background: none; padding: 0 }
 dfn { font-style: normal; font-weight: 600 }
 .summary { background: var(--panel); border: 1px solid var(--accent); border-radius: 10px; padding: 18px 20px }
-.ladder { gap: 10px }
+.ladder { counter-reset: none; gap: 10px }
 .ladder b { color: var(--accent) }
 .glossary { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px }
 .glossary dt { font-weight: 600; font-family: var(--f-mono); font-size: .92em }
 .glossary dd { margin: 0 }
 @media (max-width: 520px) { .glossary { grid-template-columns: 1fr } .glossary dd { margin-bottom: 8px } }
-.examples, .steps { display: grid; gap: 14px }
-.example, .step { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+.examples, .options { display: grid; gap: 14px }
+@media (min-width: 820px) { .options { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)) } }
+.example, .option, .question { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
   padding: 16px 18px; display: grid; gap: 10px; align-content: start; min-width: 0 }
-.step h3 { display: flex; gap: 10px; align-items: baseline }
-.num { flex: none; background: var(--accent); color: var(--bg); border-radius: 999px; min-width: 1.9em; text-align: center;
-  font-size: .85rem; padding: 1px 8px; font-weight: 700 }
-.try { border-left: 4px solid var(--accent); padding-left: 12px }
-.try b, .see b, .why b { font-size: .78rem; letter-spacing: .05em; text-transform: uppercase; color: var(--muted) }
-.why { background: var(--accent-soft); border-radius: 6px; padding: 8px 12px }
-.warnbox { background: var(--warn-soft); color: var(--warn); border-radius: 6px; padding: 8px 12px }
+.option.rec { border: 2px solid var(--accent) }
+.facts { display: grid; gap: 4px }
+.facts dt { font-size: .8rem; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em }
+.facts dd { margin: 0 0 6px }
+.chip { display: inline-block; font-size: .75rem; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent); vertical-align: middle }
+.violation { background: var(--bad-soft); color: var(--bad); border-radius: 6px; padding: 8px 10px; font-weight: 500 }
 .scroll { overflow-x: auto }
-table { border-collapse: collapse; width: 100%; font-size: .93rem }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; font-variant-numeric: tabular-nums }
 th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--line) }
 thead th { font-size: .8rem; color: var(--muted); letter-spacing: .03em }
+.src { display: block; font-family: var(--f-mono); font-size: .78rem; color: var(--muted); font-weight: 400 }
+td[data-result="pass"] { background: var(--ok-soft) }
+td[data-result="violation"] { background: var(--bad-soft); color: var(--bad) }
+td[data-result="needs-approval"] { background: var(--warn-soft); color: var(--warn) }
+td[data-result="not-applicable"] { color: var(--muted) }
 .note { font-size: .9rem; color: var(--muted) }
-svg { max-width: 100%; height: auto }
-svg text { font-family: var(--f-body); fill: var(--fg) }
 a { color: var(--accent) }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+/* Hình nhỏ nhất: cây thư mục, cây gọi hàm có chú thích; diff dòng thêm <ins>, dòng bỏ <del> */
+pre.tree { line-height: 1.5 }
+pre.diff ins, pre.diff del { display: block; text-decoration: none; margin: 0 -14px; padding: 0 14px }
+pre.diff ins { background: var(--ok-soft); color: var(--ok) }
+pre.diff del { background: var(--bad-soft); color: var(--bad) }
+figure { margin: 0; display: grid; gap: 6px; min-width: 0 }
+figcaption { font-size: .9rem; color: var(--muted) }
+/* Mockup: thanh cho người thử ở trên, sân khấu chứa các màn hình, bảng trạng thái ở dưới */
+.mock-bar { background: var(--panel); border: 1px solid var(--accent); border-radius: 10px; padding: 18px 20px }
+.flows { counter-reset: none }
+.mock-stage { border: 1px dashed var(--line); border-radius: 12px; padding: 18px; background: var(--panel); min-width: 0 }
+.screen { display: grid; gap: 12px }
+.screen[hidden] { display: none }
+.screen button, .mock-stage button { justify-self: start; font: inherit; padding: 8px 14px; border-radius: 8px;
+  border: 1px solid var(--accent); background: var(--accent); color: var(--panel); cursor: pointer }
+.screen button + button { background: transparent; color: var(--accent) }
+.screen button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.out-of-mock { background: var(--warn-soft); color: var(--warn); border-radius: 8px; padding: 12px 14px }
+tr[data-skipped] td { color: var(--muted) }
+/* Sơ đồ động (runtime base.js): <figure data-diagram>, node bấm được, cạnh có chấm chạy, bước, chi tiết hiện khi bấm.
+   Trạng thái do runtime gắn: is-on (bước hiện tại), is-past (đã qua), is-picked (đang xem chi tiết), at-off (ẩn ở bước này). */
+[data-diagram] { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; gap: 12px }
+[data-diagram] svg { display: block; width: 100%; height: auto; color: var(--fg); overflow: visible }
+[data-diagram] .scroll > svg { min-width: 520px }
+[data-diagram] svg text { fill: currentColor; font-family: var(--f-body); font-size: 13px }
+[data-diagram] :where([data-node]) > :where(rect, circle, ellipse, polygon) { fill: var(--panel); stroke: var(--muted);
+  stroke-width: 1.5; transition: fill .3s, stroke .3s }
+[data-diagram] [data-node] { cursor: pointer; transition: opacity .3s; transform-box: fill-box; transform-origin: center }
+[data-diagram] [data-node]:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px }
+[data-node].is-past > :is(rect, circle, ellipse, polygon) { fill: var(--accent-soft) }
+[data-node].is-on > :is(rect, circle, ellipse, polygon) { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 2.5 }
+[data-node].is-picked > :is(rect, circle, ellipse, polygon), [data-node]:focus-visible > :is(rect, circle, ellipse, polygon) {
+  stroke: var(--accent); stroke-width: 3 }
+[data-diagram].is-playing [data-node]:not(.is-on, .is-past) { opacity: .45 }
+[data-node].is-arriving { animation: pop .5s ease-out }
+@keyframes pop { 40% { transform: scale(1.06) } }
+[data-diagram] [data-edge] { fill: none; stroke: var(--muted); stroke-width: 1.6; transition: stroke .3s }
+[data-edge].is-past { stroke: var(--accent) }
+[data-edge].is-on { stroke: var(--accent); stroke-width: 2.4; stroke-dasharray: 7 5; animation: flow .7s linear infinite }
+@keyframes flow { to { stroke-dashoffset: -12 } }
+[data-diagram] marker > * { fill: var(--muted); stroke: none }
+[data-diagram] .token { fill: var(--accent) }
+[data-diagram] [data-at] { transition: opacity .35s, visibility .35s }
+[data-diagram] .at-off { opacity: 0; visibility: hidden }
+/* Luồng HTML: mỗi <li data-node> một ô, mũi tên giữa các ô; dọc trên điện thoại, ngang từ 640px */
+[data-diagram] .flow { list-style: none; padding: 0; display: grid; gap: 30px }
+.flow > li { position: relative; max-width: none; background: var(--panel); border: 1.5px solid var(--line); border-radius: 10px;
+  padding: 10px 12px; text-align: center; transition: background .3s, border-color .3s, opacity .3s }
+.flow > li + li::before { content: ""; position: absolute; left: calc(50% - 6px); top: -27px; width: 12px; height: 24px;
+  background: var(--muted); clip-path: polygon(40% 0, 60% 0, 60% 62%, 100% 62%, 50% 100%, 0 62%, 40% 62%) }
+.flow > li + li.is-arriving::after { content: ""; position: absolute; left: calc(50% - 5px); top: -30px; width: 10px; height: 10px;
+  border-radius: 50%; background: var(--accent); animation: drop .7s ease-in-out forwards }
+@keyframes drop { to { transform: translateY(24px); opacity: 0 } }
+@media (min-width: 640px) {
+  [data-diagram] .flow { grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); align-items: center }
+  .flow > li + li::before { left: -27px; top: calc(50% - 6px); width: 24px; height: 12px;
+    clip-path: polygon(0 40%, 62% 40%, 62% 0, 100% 50%, 62% 100%, 62% 60%, 0 60%) }
+  .flow > li + li.is-arriving::after { left: -30px; top: calc(50% - 5px); animation-name: slide }
+}
+@keyframes slide { to { transform: translateX(24px); opacity: 0 } }
+.flow > li.is-past { background: var(--accent-soft) }
+.flow > li.is-on { background: var(--accent-soft); border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) }
+.flow > li.is-on::before, .flow > li.is-past::before { background: var(--accent) }
+.flow > li.is-picked:not(.is-on) { outline: 2px solid var(--accent); outline-offset: 3px }
+/* Thanh: <li data-node style="--v: 42%">nhãn <b>số</b></li>; thanh mọc ra lúc tải */
+[data-diagram] .bars { list-style: none; padding: 0; display: grid; gap: 8px }
+.bars > li { --bar: var(--accent-soft); display: flex; justify-content: space-between; gap: 12px; max-width: none; padding: 8px 12px;
+  border: 1px solid var(--line); border-radius: 8px; animation: grow 1s ease-out both;
+  background: linear-gradient(var(--bar), var(--bar)) no-repeat 0 0 / var(--v, 0%) 100%, var(--panel) }
+@keyframes grow { from { background-size: 0 100%, auto } }
+.bars > li.is-on, .bars > li.is-picked { --bar: color-mix(in srgb, var(--accent) 35%, var(--panel)); border-color: var(--accent) }
+/* Danh sách bước và ô chi tiết */
+[data-diagram] .steps { list-style: none; padding: 0; counter-reset: step; display: grid; gap: 2px }
+.steps > li { counter-increment: step; display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 10px; align-items: baseline;
+  max-width: none; padding: 6px 8px; border-radius: 8px }
+.steps > li::before { content: counter(step); width: 24px; height: 24px; line-height: 24px; border-radius: 50%; text-align: center;
+  font-size: .8rem; font-weight: 600; background: var(--code-bg) }
+[data-diagram].is-live .steps > li { color: var(--muted); cursor: pointer }
+[data-diagram].is-live .steps > li.is-step { color: var(--fg); background: var(--accent-soft) }
+.steps > li.is-step::before { background: var(--accent); color: var(--panel) }
+[data-diagram] .details { display: grid; gap: 12px; padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--bg);
+  border-radius: 0 8px 8px 0 }
+[data-detail] { display: grid; gap: 6px }
+[data-detail] h4 { margin: 0; font-size: 1rem }
+[data-diagram].is-live [data-detail]:not(.is-shown) { display: none }
+.diagram-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+.diagram-bar button { min-width: 44px; min-height: 44px; border-radius: 999px; border: 1.5px solid var(--accent); background: transparent;
+  color: var(--accent); font: inherit; font-size: 1.15rem; cursor: pointer }
+.diagram-bar button:nth-child(2) { background: var(--accent); color: var(--panel) }
+.diagram-bar button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.diagram-count { color: var(--muted); font-size: .9rem; font-variant-numeric: tabular-nums }
+[data-diagram].is-live :is([data-node], .steps > li) { -webkit-tap-highlight-color: transparent }
+@media (prefers-reduced-motion: reduce) {
+  [data-diagram] *, [data-diagram] *::before, [data-diagram] *::after { animation: none !important; transition: none !important }
+}
 </style>
-</head>
-<body>
-<main data-loai="giai-thich">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="claude:viewport-fit-sides" content="cover">
+<main data-kind="explainer">
   <header>
-    <div class="eyebrow">archctl 0.1.1 · viết 16/11/2026, cập nhật 18/11/2026</div>
-    <h1>archctl là gì, và cách dùng nó từng bước</h1>
+    <div class="eyebrow">archctl 0.1.2 · viết lại 21/12/2026</div>
+    <h1>Dùng archctl: từ lần thử đầu tới CI</h1>
   </header>
 
-  <section class="summary" data-phan="tom-tat">
+  <section class="summary" data-section="summary" data-known="archctl, Claude Code, Codex, TypeScript, Rust, GitHub">
     <h2>Tóm tắt</h2>
-    <p>archctl là một chương trình dòng lệnh đọc một file luật kiến trúc do bạn viết, rồi kiểm xem mã nguồn có đi ngược luật đó không. Nó sinh ra để dùng cạnh một agent lập trình (Claude Code, Codex): agent viết mã, archctl là người gác cổng. Trang này đưa bạn đi qua 11 bước, mỗi bước có lệnh để gõ và kết quả thật tôi đã chạy trên bản sao dự án mẫu <code>examples/shop</code>; bước 10 là vẽ và sửa luật ngay trên sơ đồ trong trình duyệt. Phần cuối dạy cách viết file luật: mỗi loại khai báo có một câu nói nó để làm gì và một ví dụ đã qua bộ đọc của archctl. Bản archctl mới nhất đã nằm sẵn trong máy bạn, không cần cài thêm. Không có việc nào bạn cần chốt; đây là trang đọc và làm theo.</p>
+    <p>archctl đọc file luật kiến trúc do bạn viết và báo chỗ mã đi ngược luật, kèm file, dòng, cách sửa. Agent viết mã, archctl nhắc nó sau mỗi lần sửa, chỉ bạn được đổi luật. Trang đi qua ba chặng: thử trên dự án mẫu, áp vào dự án thật, đưa lên CI. Lệnh và kết quả là lần chạy thật ngày 21/12/2026 với bản 0.1.2; bấm từng ô để xem. archctl đọc TypeScript/JavaScript, Python, C/C++, Rust, Go và Java.</p>
   </section>
 
-  <section data-phan="nen-tang">
-    <h2>Từ gốc</h2>
-    <h3>Hệ thống đang làm gì</h3>
-    <p>Khi để một agent tự viết mã, kiến trúc dễ trôi: hôm nay module kho hàng chỉ gọi module thông báo, tuần sau agent thấy tiện nên cho nó gọi thẳng module thanh toán. Không ai thấy vì mã vẫn chạy. archctl chặn việc này như sau. Bạn viết ra một file nhỏ (<code>.arch/system.arch</code>) nói "ai được gọi ai". archctl đọc mã, lần ra mọi chỗ một module nạp module khác, và so với file đó. Chỗ nào lệch thì in ra tên file, số dòng và cách sửa.</p>
-    <div class="scroll">
-    <svg viewBox="0 0 760 250" role="img" aria-label="Luồng làm việc: bạn viết luật, agent viết mã, archctl đối chiếu, vi phạm thì agent sửa hoặc đề xuất và bạn duyệt">
-      <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
-      <g fill="none" stroke="currentColor" stroke-width="1.5" style="color:var(--muted)">
-        <rect x="20" y="20" width="170" height="60" rx="8" style="fill:var(--accent-soft);stroke:var(--accent)"/>
-        <rect x="295" y="20" width="170" height="60" rx="8" style="fill:var(--panel);stroke:var(--line)"/>
-        <rect x="570" y="20" width="170" height="60" rx="8" style="fill:var(--panel);stroke:var(--line)"/>
-        <rect x="295" y="165" width="170" height="60" rx="8" style="fill:var(--accent-soft);stroke:var(--accent)"/>
-        <rect x="570" y="165" width="170" height="60" rx="8" style="fill:var(--panel);stroke:var(--line)"/>
-        <rect x="20" y="165" width="170" height="60" rx="8" style="fill:var(--panel);stroke:var(--line)"/>
-        <path d="M190 50 H293" marker-end="url(#ar)"/>
-        <path d="M465 50 H568" marker-end="url(#ar)"/>
-        <path d="M655 80 V125 H400 V163" marker-end="url(#ar)"/>
-        <path d="M240 80 V125 H350 V163" marker-end="url(#ar)" stroke-dasharray="4 3"/>
-        <path d="M570 195 H467" marker-end="url(#ar)"/>
-        <path d="M295 195 H192" marker-end="url(#ar)"/>
-      </g>
-      <g text-anchor="middle" font-size="14">
-        <text x="105" y="46">Bạn</text><text x="105" y="65" font-size="12">viết system.arch</text>
-        <text x="380" y="46">Agent</text><text x="380" y="65" font-size="12">viết mã</text>
-        <text x="655" y="46">Mã nguồn</text><text x="655" y="65" font-size="12">src/…</text>
-        <text x="380" y="191">archctl check</text><text x="380" y="210" font-size="12">đối chiếu mã với luật</text>
-        <text x="655" y="191">Báo vi phạm</text><text x="655" y="210" font-size="12">file, dòng, cách sửa</text>
-        <text x="105" y="191">Bạn duyệt</text><text x="105" y="210" font-size="12">accept hoặc reject</text>
-      </g>
-    </svg>
-    </div>
-    <p class="note">Hình: nét liền là luồng chạy; nét đứt là luật bạn viết, archctl đọc. Vi phạm quay lại agent; agent sửa mã hoặc <code>propose</code> một luật mới cho bạn duyệt.</p>
+  <section data-section="foundation">
+    <h2>Một vòng làm việc: agent sửa, archctl nhắc, bạn quyết</h2>
+    <figure data-diagram>
+      <div class="scroll">
+        <svg viewBox="0 0 680 260" role="group" aria-label="Vòng làm việc giữa bạn, agent và archctl">
+          <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z"/></marker></defs>
+          <g data-node="human"><rect x="20" y="100" width="140" height="56" rx="10"/><text x="90" y="124" text-anchor="middle">Bạn</text><text x="90" y="143" text-anchor="middle">viết luật</text></g>
+          <g data-node="agent"><rect x="270" y="20" width="140" height="56" rx="10"/><text x="340" y="44" text-anchor="middle">Agent</text><text x="340" y="63" text-anchor="middle">sửa mã</text></g>
+          <g data-node="hook"><rect x="520" y="100" width="140" height="56" rx="10"/><text x="590" y="124" text-anchor="middle">archctl</text><text x="590" y="143" text-anchor="middle">check --hook</text></g>
+          <g data-node="prop"><rect x="270" y="184" width="140" height="56" rx="10"/><text x="340" y="208" text-anchor="middle">Đề xuất</text><text x="340" y="227" text-anchor="middle">propose / block</text></g>
+          <path data-edge="human>agent" d="M160 112 L266 64" marker-end="url(#arrow)"/>
+          <path data-edge="agent>hook" d="M410 66 L516 118" marker-end="url(#arrow)"/>
+          <path data-edge="hook>agent" d="M560 100 Q540 34 414 34" marker-end="url(#arrow)"/>
+          <path data-edge="agent>prop" d="M340 76 V180" marker-end="url(#arrow)"/>
+          <path data-edge="prop>human" d="M270 214 Q110 226 92 160" marker-end="url(#arrow)"/>
+          <text data-at="1+" x="190" y="76" text-anchor="middle">luật</text>
+          <text data-at="2+" x="478" y="104" text-anchor="middle">sửa file</text>
+          <text data-at="3+" x="520" y="30" text-anchor="middle">vi phạm</text>
+          <text data-at="4+" x="390" y="132" text-anchor="middle">kẹt 3 lần</text>
+          <text data-at="5+" x="150" y="236" text-anchor="middle">chờ bạn duyệt</text>
+        </svg>
+      </div>
+      <ol class="steps">
+        <li data-step="human">Bạn viết luật vào .arch/system.arch</li>
+        <li data-step="human>agent agent">Agent đọc hướng dẫn rồi viết mã</li>
+        <li data-step="agent>hook hook">Mỗi lần agent sửa file, Claude Code chạy archctl</li>
+        <li data-step="hook>agent agent">Vi phạm đi thẳng vào ngữ cảnh; agent sửa mã</li>
+        <li data-step="agent>prop prop">Sửa không được thì agent đề xuất và dừng</li>
+        <li data-step="prop>human human">Bạn duyệt hay từ chối, kèm lý do</li>
+      </ol>
+      <div class="details">
+        <section data-detail="human">
+          <h4>Bạn giữ luật</h4>
+          <p>Luật nằm ở <code>.arch/system.arch</code>. Chỉ người sửa file này, bằng tay hay qua sơ đồ của <code>archctl serve</code>.</p>
+          <p>Năm lệnh chỉ người gõ: <code>accept</code>, <code>reject</code>, <code>baseline</code>, <code>init</code>, <code>serve</code>. Khi dự án chưa có <code>.claude/settings.json</code>, <code>init</code> ghi chúng vào danh sách cấm của file đó, nên agent chạy là bị Claude Code chặn.</p>
+          <p>Mỗi lần duyệt hay từ chối, archctl ghi một mục vào <code>.arch/decisions.md</code>. Agent đọc file đó để không đề xuất lại thứ đã bị từ chối.</p>
+        </section>
+        <section data-detail="agent">
+          <h4>Agent đọc gì</h4>
+          <p><code>init</code> thêm một dòng vào <code>CLAUDE.md</code> và <code>AGENTS.md</code>: "đọc <code>.arch/ARCHITECTURE.md</code> trước khi viết mã". File đó dặn agent:</p>
+          <ul>
+            <li>đọc <code>system.arch</code> và <code>decisions.md</code> trước khi viết;</li>
+            <li>chạy <code>archctl check</code> và sửa hết vi phạm trước khi báo xong;</li>
+            <li>đọc dòng <code>→</code> trước tiên: đó là hướng sửa;</li>
+            <li>không sửa file trong <code>.arch/</code>, không chạy năm lệnh của người;</li>
+            <li>kẹt thì <code>propose</code> hay <code>block</code> rồi dừng.</li>
+          </ul>
+          <p>Codex và app khác đọc <code>AGENTS.md</code>, nên cũng theo được giao thức này; riêng hook chỉ có ở Claude Code.</p>
+        </section>
+        <section data-detail="hook">
+          <h4>Hook sau mỗi lần sửa</h4>
+          <p>Claude Code gửi thông tin lần sửa qua stdin. <code>archctl check --hook</code> kiểm đúng file đó và trả JSON để Claude Code đưa vào ngữ cảnh của model:</p>
+          <pre><code>{"hookSpecificOutput":{"hookEventName":"PostToolUse",
+ "additionalContext":"archctl: vi phạm luật kiến trúc …
+ ✗ VI PHẠM  Stock -> Web  (không được phép, #accepted)
+   src/stock/reserve.ts:22  import '../web/checkout-page' …"}}</code></pre>
+          <p>Lệnh luôn thoát 0 và im lặng khi không có vi phạm mới. Nếu nó thoát 1, Claude Code coi đó là lỗi của hook và model không bao giờ thấy vi phạm. Vì chỉ kiểm một file, hook có thể kèm cảnh báo "lạc hậu" nhầm (mục Giới hạn); dòng <code>✗</code> mới là thứ phải sửa.</p>
+        </section>
+        <section data-detail="prop">
+          <h4>Hai lối ra hợp lệ</h4>
+          <pre><code>archctl propose 'allow Stock -> Payment' --reason "…" --from src/stock/reserve.ts:5
+archctl block --on 'deny * -> Stripe except Payment' --reason "đã thử gì, vì sao không được"</code></pre>
+          <p>Cả hai ghi vào <code>.arch/proposals.arch</code>, in "DỪNG phần việc này lại" và thoát 3. Luật đã bị từ chối thì <code>propose</code> lại bị chặn ngay, kể cả khi viết khác khoảng trắng.</p>
+        </section>
+      </div>
+      <figcaption>Agent không bao giờ tự đổi luật: hoặc nó sửa mã cho đúng, hoặc nó hỏi bạn.</figcaption>
+    </figure>
 
-    <h3>Vấn đề hôm nay</h3>
-    <p>Nếu bạn chỉ dặn agent "đừng để kho hàng gọi thanh toán" bằng lời, nó có thể quên, hoặc làm sai mà vẫn báo xong. Luật nằm trong file thì máy kiểm được, mỗi lần agent sửa file, và nhắc nó ngay trong lúc làm. Khi luật thật sự sai (kho hàng cần gọi thanh toán), agent cũng cần một đường hợp lệ để xin đổi luật, nếu không nó sẽ lách luật hoặc kẹt mãi. Đường đó là lệnh <code>propose</code> ở bước 7.</p>
-
-    <h3>Cần biết trước</h3>
-    <ol class="ladder">
-      <li><b>Component (thành phần)</b>: một khối mã gắn với một nhóm đường dẫn. Ví dụ: <code>component Stock at src/stock/**</code> nghĩa là mọi file dưới <code>src/stock/</code> là khối "Stock". Cần để hiểu: mọi luật khác đều nói về component.</li>
-      <li><b>allow và deny</b>: <code>allow Order -&gt; Stock, Payment</code> cho Order gọi Stock và Payment. <code>deny * -&gt; Stripe except Payment</code> cấm mọi component trừ Payment đụng tới thư viện <code>stripe</code>. Cần để hiểu: các vi phạm ở bước 3. Một component đã có <code>allow</code> mà gọi sang chỗ không được liệt kê là vi phạm.</li>
-      <li><b>Trạng thái</b> <code>#draft</code>, <code>#proposed</code>, <code>#accepted</code>, <code>#locked</code>: <code>#draft</code> là bản nháp và <code>#proposed</code> là đang đề xuất, cả hai chưa có hiệu lực; <code>#accepted</code> là đã duyệt, đang được kiểm; <code>#locked</code> cũng được kiểm, và giao diện sơ đồ hỏi lại trước khi cho sửa. Cần để hiểu: bước 8 (áp lên dự án có sẵn) và bước 10.</li>
-      <li><b>Người ghi và dấu</b> <code>@human</code> / <code>@ai</code>: mỗi dòng luật ghi ai đặt ra nó. Agent không được ghi <code>system.arch</code>; nó chỉ ghi <code>proposals.arch</code>. Cần để hiểu: bước 7.</li>
-      <li><b>Mã thoát</b>: số mà lệnh trả về cho shell. 0 là sạch, 1 là có vi phạm, 3 là có đề xuất đang chờ bạn. Cần để hiểu: vì sao CI (hệ thống tự chạy kiểm sau mỗi lần đẩy mã) biết đỏ hay xanh.</li>
-    </ol>
-
-    <div data-phan="thuat-ngu">
+    <div data-section="glossary">
       <h3>Thuật ngữ</h3>
       <dl class="glossary">
         <dt>.arch/</dt><dd>Thư mục ở gốc dự án chứa mọi thứ của archctl. Gốc dự án là thư mục gần nhất đi lên có <code>.arch/system.arch</code>.</dd>
-        <dt>system.arch</dt><dd>File luật. Chỉ người sửa.</dd>
-        <dt>proposals.arch</dt><dd>File đề xuất. Chỉ agent ghi, qua <code>propose</code> và <code>block</code>.</dd>
-        <dt>decisions.md</dt><dd>Nhật ký mọi lần bạn duyệt hay từ chối, kèm lý do. Agent đọc nó để không đề xuất lại thứ đã bị từ chối.</dd>
-        <dt>.state</dt><dd>File máy tự ghi: nhớ mỗi vi phạm đã gặp mấy lần. Không đưa vào git.</dd>
-        <dt>hook</dt><dd>Lệnh mà Claude Code tự chạy sau mỗi lần agent sửa file. archctl dùng nó để nhắc agent ngay lúc vừa vi phạm.</dd>
-        <dt>baseline</dt><dd>Danh sách vi phạm có sẵn từ trước, được tha để dự án cũ có thể bật archctl mà không phải sửa hàng trăm chỗ cùng lúc.</dd>
-        <dt>biên nhận (verify)</dt><dd>Kết quả một lệnh kiểm do bạn khai báo trong luật (ví dụ chạy test), ghi lại sau khi nó chạy thật.</dd>
-        <dt>HEAD</dt><dd>Tên của commit mới nhất trong git. <code>archctl diff</code> so luật hiện tại với nó.</dd>
-        <dt>CI</dt><dd>Hệ thống tự chạy kiểm sau mỗi lần đẩy mã lên GitHub. Nằm ngoài tầm với của agent.</dd>
+        <dt>component</dt><dd>Một khối mã gắn với một mẫu đường dẫn. <code>component Stock at src/stock/**</code>: mọi file dưới <code>src/stock/</code> là khối Stock.</dd>
+        <dt>external</dt><dd>Thư viện ngoài, gọi theo tên gói khi import, ví dụ <code>external Stripe at "stripe"</code>.</dd>
+        <dt>allow, deny</dt><dd><code>allow Order -> Stock</code> cho Order gọi Stock. Component đã có một <code>allow</code> thì gọi chỗ khác là vi phạm. <code>deny * -> Stripe except Payment</code> cấm mọi khối trừ Payment.</dd>
+        <dt>#draft, #proposed, #accepted, #locked</dt><dd>Trạng thái của một dòng luật. Hai cái đầu chưa có hiệu lực; <code>#accepted</code> được kiểm; <code>#locked</code> cũng được kiểm, và giao diện của <code>archctl serve</code> hỏi lại trước khi cho sửa.</dd>
+        <dt>trong diện kiểm</dt><dd>Component có ít nhất một <code>allow</code> đang có hiệu lực. Component chưa có <code>allow</code> nào thì archctl tạm để yên và in <code>⚠ CHƯA KIỂM</code>. Ví dụ "4/6 component trong diện kiểm".</dd>
+        <dt>flow, boundary</dt><dd><code>flow</code> liệt kê các bước của một luồng nghiệp vụ; <code>boundary</code> khoanh một vùng mà một số lỗi (như <code>Timeout</code>) không được lọt ra ngoài. Cú pháp ở cuối trang.</dd>
+        <dt>proposals.arch, decisions.md</dt><dd>Hai file trong <code>.arch/</code>: đề xuất agent ghi, đang chờ bạn; nhật ký mọi lần bạn duyệt hay từ chối.</dd>
+        <dt>sơ đồ</dt><dd>Trang này dùng cho hai thứ: giao diện vẽ luật của <code>archctl serve</code>, và hình Mermaid do <code>archctl export</code> in ra. Bản thân luật thì gọi là file luật.</dd>
+        <dt>@human, @ai</dt><dd>Ai đặt ra dòng luật. Không đổi cách kiểm, chỉ để biết nguồn gốc.</dd>
+        <dt>hook</dt><dd>Lệnh Claude Code tự chạy sau mỗi lần agent sửa file hay chạy lệnh shell.</dd>
+        <dt>baseline</dt><dd>Danh sách vi phạm cũ được tha, để dự án có sẵn bật archctl mà không phải sửa hết một lúc.</dd>
+        <dt>verify, biên nhận</dt><dd>Dòng <code>verify</code> gắn một tên với một lệnh kiểm (ví dụ chạy test). <code>archctl verify</code> chạy lệnh đó và ghi biên nhận vào <code>.arch/.verified</code>.</dd>
+        <dt>mã thoát</dt><dd>Số một lệnh trả về cho shell; CI dựa vào nó để biết đỏ hay xanh.</dd>
+        <dt>CI</dt><dd>Hệ thống tự chạy kiểm sau mỗi lần đẩy mã, ví dụ GitHub Actions. Agent không với tới.</dd>
+        <dt>CODEOWNERS</dt><dd>File của GitHub chỉ định ai phải duyệt thay đổi ở đường dẫn nào.</dd>
+        <dt>HEAD</dt><dd>Commit mới nhất trong git.</dd>
         <dt>Mermaid</dt><dd>Định dạng chữ để vẽ sơ đồ; GitHub tự vẽ thành hình.</dd>
       </dl>
     </div>
   </section>
 
   <section>
-    <h2>Hướng dẫn từng bước</h2>
-    <p>Làm theo thứ tự. Mọi lệnh dưới đây chạy trong một thư mục bản sao, nên không làm hỏng repo thật. Kết quả hiện ra là kết quả thật của lần chạy tôi làm sáng nay; ngày tháng và mã băm của bạn sẽ khác.</p>
+    <h2>Đọc một vi phạm từ trên xuống</h2>
+    <figure data-diagram>
+      <ol class="flow">
+        <li data-node="x"><b>✗</b> nguồn -&gt; đích, loại</li>
+        <li data-node="where"><b>file:dòng</b> chỗ gây ra</li>
+        <li data-node="rule"><b>luật:</b> dòng nào cấm</li>
+        <li data-node="fix"><b>→</b> hướng sửa</li>
+        <li data-node="again"><b>!</b> gặp lại 3 lần</li>
+        <li data-node="warn"><b>⚠</b> cảnh báo</li>
+      </ol>
+      <div class="details">
+        <section data-detail="x">
+          <pre><code>✗ VI PHẠM  Stock -> Payment  (không được phép, #accepted)</code></pre>
+          <p>Ba loại: <b>không được phép</b> (thiếu <code>allow</code>), <b>bị cấm</b> (một <code>deny</code> chặn), <b>lọt ra ngoài vùng</b> (lỗi chỉ được nằm trong một <code>boundary</code> mà lọt ra ngoài). Ở loại thứ ba, đích là tên lỗi chứ không phải component: <code>Web -&gt; Timeout</code> nghĩa là Web dùng lỗi <code>Timeout</code> của vùng Checkout.</p>
+        </section>
+        <section data-detail="where">
+          <pre><code>  src/stock/reserve.ts:5  import '../payment/charge'</code></pre>
+          <p>Muốn biết archctl đọc file đó ra sao: <code>archctl scan src/stock/reserve.ts</code>.</p>
+        </section>
+        <section data-detail="rule">
+          <pre><code>  luật: không có allow nào cho Stock -> Payment</code></pre>
+        </section>
+        <section data-detail="fix">
+          <pre><code>  → Stock chỉ được gọi: Notify</code></pre>
+          <p>Làm theo dòng này trước khi nghĩ cách khác. Với <code>deny</code> nó nói rõ đường đúng, ví dụ "gọi Payment thay vì truy cập thẳng Stripe".</p>
+        </section>
+        <section data-detail="again">
+          <pre><code>  ! đã gặp lại 3 lần — không sửa được thì dừng lại và:
+    archctl propose 'allow Stock -> Payment' --reason "..."</code></pre>
+          <p>archctl đếm số lần gặp lại cùng một vi phạm trong <code>.arch/.state</code>. Tới lần 3 nó in sẵn lệnh đề xuất, để agent thôi thử cách thứ tư.</p>
+        </section>
+        <section data-detail="warn">
+          <pre><code>⚠ KHAI BÁO LẠC HẬU  bước của flow PlaceOrder `updateAnalytics`
+⚠ CHƯA PHÂN GIẢI  '../shared/cart-types'
+⚠ CHƯA CHỨNG MINH  cách kiểm `contract_test` — chưa chạy lần nào
+⚠ Kiến trúc đã thay đổi kể từ lần kiểm trước</code></pre>
+          <p>Cảnh báo không làm <code>check</code> trượt, trừ khi chạy <code>check --strict</code>: khi đó mọi cảnh báo thành vi phạm. Dòng "Kiến trúc đã thay đổi" nghĩa là file luật vừa đổi: đọc lại <code>system.arch</code>.</p>
+        </section>
+      </div>
+      <figcaption>Bốn dòng đầu có ở mọi vi phạm: cái gì, ở đâu, luật nào, sửa thế nào. Dòng <code>!</code> chỉ hiện từ lần gặp thứ 3; dòng <code>⚠</code> đứng riêng, không thuộc vi phạm nào.</figcaption>
+    </figure>
+  </section>
 
-    <div class="steps">
-      <article class="step">
-        <h3><span class="num">1</span> Kiểm máy bạn có archctl</h3>
-        <div class="try"><b>Gõ</b>
-<pre><code>archctl</code></pre></div>
-        <div class="see"><b>Bạn sẽ thấy</b>
-<pre><code>archctl 0.1.1 — sơ đồ kiến trúc là luật
-
-Bắt đầu:
-  archctl init [--from-code] [--no-hooks] Dựng .arch/ cho dự án
-  archctl baseline                        Tha vi phạm có sẵn, chỉ chặn cái mới
-…</code></pre></div>
-        <p class="why"><b>Vì sao</b> Chương trình nằm ở <code>~/.cargo/bin/archctl</code>, do bạn dựng từ repo này. Nếu một ngày lệnh báo "không tìm thấy", dựng lại bằng <code>cargo install --locked --path crates/archctl</code> trong repo.</p>
-      </article>
-
-      <article class="step">
-        <h3><span class="num">2</span> Dựng một dự án mẫu để thử</h3>
-        <p>Dự án mẫu <code>shop</code> là một cửa hàng TypeScript nhỏ, cố ý cài sẵn vi phạm. Chép nó ra chỗ khác để mọi thao tác sau không đụng vào repo.</p>
-        <div class="try"><b>Gõ</b>
-<pre><code>mkdir -p ~/archctl-thu
-cp -R /Users/macos/Documents/Claude/archctl/examples/shop ~/archctl-thu/shop
+  <section>
+    <h2>Chặng 1: thử trên dự án mẫu trong 10 phút</h2>
+    <figure data-diagram>
+      <div class="scroll">
+        <svg viewBox="0 0 680 290" role="group" aria-label="Luật của dự án mẫu shop và ba vi phạm">
+          <defs><marker id="arrow2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z"/></marker></defs>
+          <g data-node="checkout"><rect x="205" y="22" width="345" height="250" rx="14" style="fill:none;stroke-dasharray:6 5"/><text x="378" y="262" text-anchor="middle">vùng Checkout (boundary)</text></g>
+          <g data-node="web"><rect x="20" y="40" width="110" height="44" rx="8"/><text x="75" y="67" text-anchor="middle">Web</text></g>
+          <g data-node="user"><rect x="20" y="190" width="110" height="44" rx="8"/><text x="75" y="217" text-anchor="middle">User</text></g>
+          <g data-node="order"><rect x="225" y="40" width="110" height="44" rx="8"/><text x="280" y="67" text-anchor="middle">Order</text></g>
+          <g data-node="stock"><rect x="225" y="190" width="110" height="44" rx="8"/><text x="280" y="217" text-anchor="middle">Stock</text></g>
+          <g data-node="payment"><rect x="425" y="40" width="110" height="44" rx="8"/><text x="480" y="67" text-anchor="middle">Payment</text></g>
+          <g data-node="notify"><rect x="580" y="190" width="90" height="44" rx="8"/><text x="625" y="217" text-anchor="middle">Notify</text></g>
+          <g data-node="stripe"><rect x="580" y="40" width="90" height="44" rx="8"/><text x="625" y="67" text-anchor="middle">Stripe</text></g>
+          <path data-edge="web>order" d="M130 62 H221" marker-end="url(#arrow2)"/>
+          <path data-edge="web>user" d="M75 84 V186" marker-end="url(#arrow2)"/>
+          <path data-edge="order>stock" d="M280 84 V186" marker-end="url(#arrow2)"/>
+          <path data-edge="order>payment" d="M335 62 H421" marker-end="url(#arrow2)"/>
+          <path data-edge="stock>notify" d="M335 212 H576" marker-end="url(#arrow2)"/>
+          <path data-edge="payment>stripe" d="M535 62 H576" marker-end="url(#arrow2)"/>
+          <path data-edge="stock>payment" data-at="2+" d="M320 190 L460 88" style="stroke:#c0392b" marker-end="url(#arrow2)"/>
+          <path data-edge="web>stripe" data-at="3+" d="M75 40 Q340 -14 610 38" style="stroke:#c0392b" marker-end="url(#arrow2)"/>
+          <path data-edge="web>checkout" data-at="4+" d="M130 78 L201 140" style="stroke:#c0392b" marker-end="url(#arrow2)"/>
+          <text data-at="2+" x="410" y="160" text-anchor="middle" style="fill:#c0392b">thiếu allow</text>
+          <text data-at="3+" x="340" y="16" text-anchor="middle" style="fill:#c0392b">bị deny</text>
+          <text data-at="4+" x="128" y="134" text-anchor="middle" style="fill:#c0392b">Timeout lọt ra</text>
+        </svg>
+      </div>
+      <ol class="steps">
+        <li data-step="web order user stock payment notify stripe web>order web>user order>stock order>payment stock>notify payment>stripe">Các quan hệ luật cho phép</li>
+        <li data-step="stock>payment stock payment">Stock gọi thẳng Payment: không có allow</li>
+        <li data-step="web>stripe web stripe">Web import stripe: deny cấm, chỉ Payment được</li>
+        <li data-step="web>checkout web checkout">Web dùng lỗi Timeout của vùng Checkout</li>
+      </ol>
+      <div class="details">
+        <section data-detail="web"><p><code>component Web at src/web/** #locked</code>, <code>allow Web -&gt; Order, User</code>. Hai vi phạm nằm ở <code>src/web/checkout-page.ts</code>: dòng 5 import <code>stripe</code>, dòng 12 dùng <code>Timeout</code>.</p></section>
+        <section data-detail="user"><p>Không có <code>allow</code> nào đi ra nên chưa trong diện kiểm.</p></section>
+        <section data-detail="order"><p><code>allow Order -&gt; Stock, Payment, Notify, OrderDB</code>. Order là chỗ điều phối đúng khi kho hàng cần thanh toán. (Mũi tên Order → Notify không vẽ cho đỡ rối.)</p></section>
+        <section data-detail="stock"><p><code>allow Stock -&gt; Notify</code>. Vi phạm: <code>src/stock/reserve.ts:5 import '../payment/charge'</code>.</p></section>
+        <section data-detail="payment"><p><code>allow Payment -&gt; Stripe, PaymentDB</code>; chỉ Payment được đụng Stripe và bảng <code>payments</code>.</p></section>
+        <section data-detail="notify"><p>Không có <code>allow</code> đi ra; chỉ là đích.</p></section>
+        <section data-detail="stripe"><p><code>external Stripe at "stripe"</code>, <code>deny * -&gt; Stripe except Payment</code>.</p></section>
+        <section data-detail="checkout"><p><code>boundary Checkout contains Order, Stock, Payment</code> với <code>contain Timeout, Unavailable</code>: hai lỗi đó phải được xử lý trong vùng, không lọt ra Web.</p></section>
+      </div>
+      <figcaption>Dự án mẫu shop: luật cho phép gì, và ba chỗ mã đi ngược luật.</figcaption>
+    </figure>
+    <figure data-diagram>
+      <ol class="flow">
+        <li data-node="install"><b>Cài</b> archctl 0.1.2</li>
+        <li data-node="copy"><b>Chép shop</b> ra thư mục thử</li>
+        <li data-node="check"><b>check</b> 3 vi phạm</li>
+        <li data-node="scan"><b>scan</b> archctl thấy gì</li>
+        <li data-node="propose"><b>propose</b> agent gõ</li>
+        <li data-node="decide"><b>accept / reject</b> bạn gõ</li>
+      </ol>
+      <div class="details">
+        <section data-detail="install">
+          <p>Cần Rust và cargo (cài từ rustup.rs). Lấy repo rồi dựng:</p>
+          <pre><code>git clone https://github.com/tdHuy22/archctl ~/archctl-src
+cd ~/archctl-src
+cargo install --locked --path crates/archctl
+archctl            # dòng đầu: archctl 0.1.2 — sơ đồ kiến trúc là luật</code></pre>
+          <p>Lệnh ghi đè <code>~/.cargo/bin/archctl</code>. Đã có repo ở chỗ khác (của tác giả: <code>~/Documents/Claude/archctl</code>) thì chạy lệnh <code>cargo install</code> trong đó. Bản dựng từ <code>main</code> có thêm hướng dẫn mới cho agent (mục "Dự án init từ trước" ở chặng 2), chưa vào bản phát hành nào.</p>
+          <p>Trên máy CI, ghim bản đã phát hành: <code>cargo install --locked --git https://github.com/tdHuy22/archctl --tag v0.1.2 archctl</code>.</p>
+        </section>
+        <section data-detail="copy">
+          <p>Dự án mẫu <code>shop</code> là một cửa hàng TypeScript nhỏ, cố ý có vi phạm. Chép ra ngoài để không đụng repo:</p>
+          <pre><code>mkdir -p ~/archctl-thu
+cp -R ~/archctl-src/examples/shop ~/archctl-thu/shop
 cd ~/archctl-thu/shop
-rm -f .arch/.state
-ls -a .arch</code></pre></div>
-        <div class="see"><b>Bạn sẽ thấy</b>
-<pre><code>.   ..   system.arch</code></pre></div>
-        <p class="why"><b>Vì sao</b> Dự án mẫu đi kèm một <code>.state</code> cũ ghi "đã gặp lại 17 lần"; xóa nó để bộ đếm của bạn bắt đầu từ 0 như dự án thật. Chỉ mình <code>system.arch</code> là file luật.</p>
-      </article>
-
-      <article class="step">
-        <h3><span class="num">3</span> Đọc file luật rồi chạy <code>check</code></h3>
-        <p>Mở <code>.arch/system.arch</code>. Phần quan trọng nhất là bảy dòng này:</p>
-<pre><code>component Web      at src/web/**       @human #locked
+rm -f .arch/.state</code></pre>
+          <p>Bỏ <code>.state</code> cũ để bộ đếm lần gặp lại bắt đầu từ 0.</p>
+        </section>
+        <section data-detail="check">
+          <p>Bảy dòng quan trọng nhất của <code>.arch/system.arch</code>:</p>
+          <pre><code>component Web      at src/web/**       @human #locked
 component Stock    at src/stock/**     @human #accepted
 component Payment  at src/payment/**   @human #accepted
 external  Stripe   at "stripe"         @human #accepted
-
-allow Web     -&gt; Order, User
-allow Stock   -&gt; Notify
-deny  * -&gt; Stripe   except Payment</code></pre>
-        <p>Đọc thành lời: Stock chỉ được gọi Notify. Chỉ Payment được dùng thư viện <code>stripe</code>. (Từng loại khai báo được dạy kỹ ở phần <a href="#cu-phap">Cú pháp system.arch</a> cuối trang.) Giờ cho archctl kiểm:</p>
-        <div class="try"><b>Gõ</b>
-<pre><code>archctl check</code></pre></div>
-        <div class="see"><b>Bạn sẽ thấy</b> (rút gọn)
-<pre><code>kiến trúc cc0e13c3… · 7 file quét (7 TypeScript) · 4/6 component trong diện kiểm
-
-✗ VI PHẠM  Stock -&gt; Payment  (không được phép, #accepted)
-  src/stock/reserve.ts:5  import '../payment/charge'
-  luật: không có allow nào cho Stock -&gt; Payment
-  → Stock chỉ được gọi: Notify
-
-✗ VI PHẠM  Web -&gt; Stripe  (bị cấm, #accepted)
-  src/web/checkout-page.ts:5  import 'stripe'
-  luật: deny * -&gt; Stripe except Payment
-  → gọi Payment thay vì truy cập thẳng Stripe
-
-✗ VI PHẠM  Web -&gt; Timeout  (lọt ra ngoài vùng, #accepted)
-  src/web/checkout-page.ts:12  dùng `Timeout` (2 lần trong file)
-…
+allow Web     -> Order, User
+allow Stock   -> Notify
+deny  * -> Stripe   except Payment</code></pre>
+          <pre><code>$ archctl check
+kiến trúc cc0e13c3… · 7 file quét (7 TypeScript) · 4/6 component trong diện kiểm
+✗ VI PHẠM  Stock -> Payment  (không được phép, #accepted)
+✗ VI PHẠM  Web -> Stripe  (bị cấm, #accepted)
+✗ VI PHẠM  Web -> Timeout  (lọt ra ngoài vùng, #accepted)
 ⚠ KHAI BÁO LẠC HẬU  bước của flow PlaceOrder `updateAnalytics`
-⚠ CHƯA PHÂN GIẢI  '../shared/cart-types'
-⚠ CHƯA CHỨNG MINH  cách kiểm `contract_test` — chưa chạy lần nào
-
-3 vi phạm mới, 11 cảnh báo</code></pre></div>
-        <p class="why"><b>Cách đọc</b> Dấu <code>✗</code> là vi phạm luật đang có hiệu lực: phải sửa. Dấu <code>⚠</code> là cảnh báo, chưa làm lệnh thất bại. "Khai báo lạc hậu" nghĩa là luật nhắc tới một bước tên <code>updateAnalytics</code> mà mã không có; sơ đồ đang nói dối. "Chưa phân giải" nghĩa là archctl không tìm ra file mà dòng import trỏ tới. Dòng "→" là cách sửa gợi ý. Lệnh trả mã thoát 1 vì có vi phạm.</p>
-        <p class="note">Lần đầu bạn có thể thấy thêm một dòng "Kiến trúc đã thay đổi kể từ lần kiểm trước". Đó là archctl nhắc bạn (hoặc agent) đọc lại file luật khi hash của nó đổi; không phải lỗi.</p>
-      </article>
-
-      <article class="step">
-        <h3><span class="num">4</span> Xem archctl đọc mã ra sao</h3>
-        <p>Khi một vi phạm làm bạn ngạc nhiên, hỏi thẳng archctl nó thấy gì trong file đó.</p>
-        <div class="try"><b>Gõ</b>
-<pre><code>archctl scan src/stock/reserve.ts</code></pre></div>
-        <div class="see"><b>Bạn sẽ thấy</b>
-<pre><code>src/stock/reserve.ts (TypeScript)
+…
+3 vi phạm mới, 11 cảnh báo</code></pre>
+          <p>Mã thoát 1. Cho tên file thì chỉ kiểm file đó, nhanh tới mức chạy được sau mỗi lần sửa: <code>archctl check src/stock/reserve.ts</code>. Thêm <code>--json</code> khi máy cần đọc.</p>
+        </section>
+        <section data-detail="scan">
+          <pre><code>$ archctl scan src/stock/reserve.ts
+src/stock/reserve.ts (TypeScript)
       1  ../notify/send  → src/notify/send.ts
-      5  ../payment/charge  → src/payment/charge.ts</code></pre></div>
-        <p class="why"><b>Vì sao</b> Dòng 5 chính là nguồn của vi phạm ở bước 3: file kho hàng nạp thẳng file thanh toán. <code>scan</code> không cần <code>.arch/</code>, nên dùng được ở bất kỳ thư mục mã nào để xem archctl hiểu gì. Thêm <code>--json</code> nếu muốn máy khác đọc.</p>
-      </article>
-
-      <article class="step">
-        <h3><span class="num">5</span> Để ý bộ đếm lần thử</h3>
-        <p>Chạy <code>archctl check</code> thêm lần nữa, rồi lần nữa.</p>
-        <div class="see"><b>Bạn sẽ thấy</b> (lần thứ hai)
-<pre><code>✗ VI PHẠM  Stock -&gt; Payment  (không được phép, #accepted)
-  src/stock/reserve.ts:5  import '../payment/charge'
-  …
-  (lần thứ 2)</code></pre></div>
-        <p class="why"><b>Vì sao</b> Vi phạm chưa sửa mà gặp lại thì bộ đếm tăng. Tới lần thứ 3, archctl in thêm đúng lệnh agent nên chạy ("! đã gặp lại 3 lần — không sửa được thì dừng lại và: <code>archctl propose …</code>"). Đây là cách nó chặn agent cố sửa mãi một chỗ mà không được.</p>
-      </article>
-
-      <article class="step">
-        <h3><span class="num">6</span> Sửa vi phạm thật</h3>
-        <p>Cách mặc định luôn là sửa mã cho đúng luật. Với vi phạm <code>Stock -&gt; Payment</code>, hướng đúng là bỏ import ở <code>src/stock/reserve.ts</code> dòng 5, để <code>Order</code> (component được phép gọi cả Stock lẫn Payment) điều phối. Sau mỗi lần sửa:</p>
-        <div class="try"><b>Gõ</b>
-<pre><code>archctl check src/stock/reserve.ts</code></pre></div>
-        <p class="why"><b>Vì sao</b> Đưa tên file vào thì kiểm cực nhanh (khoảng 11 mili giây trên 2000 file TypeScript, theo README), nên agent chạy được sau mỗi lần sửa. Sửa xong, vi phạm biến mất và bộ đếm của nó về 0.</p>
-      </article>
-
-      <article class="step">
-        <h3><span class="num">7</span> Khi luật sai: agent đề xuất, bạn quyết</h3>
-        <p>Giả sử bạn thấy kho hàng thật sự cần hỏi thanh toán. Agent không được tự sửa <code>system.arch</code>. Nó chạy lệnh dưới và dừng việc đó lại.</p>
-        <div class="try"><b>Gõ</b> (vai agent)
-<pre><code>archctl propose 'allow Stock -&gt; Payment' --reason "reserve cần kiểm hạn mức thanh toán"</code></pre></div>
-        <div class="see"><b>Bạn sẽ thấy</b>
-<pre><code>Đã ghi đề xuất `p-6938d093fae0d371`: allow Stock -&gt; Payment
-→ DỪNG phần việc này lại và làm việc khác. Chờ người quyết định.</code></pre></div>
-        <p>Mã thoát là 3. Giờ vai bạn: xem danh sách chờ.</p>
-        <div class="try"><b>Gõ</b> (vai bạn)
-<pre><code>archctl proposals</code></pre></div>
-        <div class="see"><b>Bạn sẽ thấy</b>
-<pre><code>ĐỀ XUẤT p-6938d093fae0d371  allow Stock -&gt; Payment
+      5  ../payment/charge  → src/payment/charge.ts</code></pre>
+          <p>Dòng 5 là nguồn của vi phạm Stock -&gt; Payment. <code>scan</code> không cần <code>.arch/</code>, dùng được ở bất kỳ thư mục mã nào.</p>
+        </section>
+        <section data-detail="propose">
+          <pre><code>$ archctl propose 'allow Stock -> Payment' --reason "reserve cần kiểm hạn mức thanh toán" --from src/stock/reserve.ts:5
+Đã ghi đề xuất `p-6938d093fae0d371`: allow Stock -> Payment
+→ DỪNG phần việc này lại và làm việc khác. Chờ người quyết định.</code></pre>
+          <p>Mã thoát 3.</p>
+        </section>
+        <section data-detail="decide">
+          <pre><code>$ archctl proposals
+ĐỀ XUẤT p-6938d093fae0d371  allow Stock -> Payment
   lý do: reserve cần kiểm hạn mức thanh toán
-1 đang chờ. Duyệt: archctl accept &lt;id&gt; --reason "..." · Từ chối: archctl reject &lt;id&gt; --reason "..."</code></pre></div>
-        <p>Bạn có hai lựa chọn, và <code>--reason</code> là bắt buộc cho cả hai.</p>
-        <div class="try"><b>Từ chối</b>
-<pre><code>archctl reject p-6938d093fae0d371 --reason "Stock không được biết Payment. Để Order gọi Payment rồi truyền kết quả cho Stock."</code></pre></div>
-        <div class="try"><b>Hoặc duyệt</b>
-<pre><code>archctl accept p-6938d093fae0d371 --reason "Chỉ đọc hạn mức, an toàn"</code></pre></div>
-        <p>Khi duyệt, archctl tự thêm dòng <code>allow Stock -&gt; Payment @ai #accepted</code> vào cuối <code>system.arch</code>. Khi từ chối, nó ghi vào <code>decisions.md</code>. Bạn thử để agent đề xuất lại đúng luật đó:</p>
-        <div class="see"><b>Bạn sẽ thấy</b>
-<pre><code>Đề xuất này đã bị từ chối ngày 2026-11-16 bởi tdHuy22.
-Lý do: Stock không được biết Payment. Để Order gọi Payment rồi truyền kết quả cho Stock.
+  từ:    src/stock/reserve.ts:5
+1 đang chờ.
 
-→ Đừng đề xuất lại. Tìm hướng khác, hoặc hỏi người dùng.</code></pre></div>
-        <p class="why"><b>Vì sao</b> Agent không nhớ gì giữa các phiên. Nếu không có <code>decisions.md</code>, ngày mai nó đề xuất lại y hệt. Viết lại luật với khoảng trắng khác cũng bị nhận ra, vì mã nhận diện được tính trên nội dung đã chuẩn hóa. Lệnh <code>archctl block --on '&lt;luật&gt;' --reason "…"</code> là anh em của <code>propose</code>: dùng khi đã có một luật <code>deny</code> chặn agent và nó kẹt.</p>
-      </article>
+$ archctl reject p-6938d093fae0d371 --reason "Stock không được biết Payment. Để Order gọi Payment rồi truyền kết quả cho Stock."
+TỪ CHỐI `p-6938d093fae0d371`: allow Stock -> Payment
+Đã ghi vào `.arch/decisions.md`. Agent sẽ không đề xuất lại.</code></pre>
+          <p>Duyệt thì dòng luật được thêm vào cuối <code>system.arch</code> với <code>@ai #accepted</code>. Thử với một đề xuất khác:</p>
+          <pre><code>$ archctl propose 'allow Web -> Notify' --reason "trang báo đơn cần gửi thông báo"
+Đã ghi đề xuất `p-a3add98a9f9a386a`: allow Web -> Notify
+$ archctl accept p-a3add98a9f9a386a --reason "chỉ gửi thông báo, an toàn"
+DUYỆT `p-a3add98a9f9a386a`: allow Web -> Notify</code></pre>
+          <p><code>--reason</code> bắt buộc cho cả hai lệnh.</p>
+        </section>
+      </div>
+      <figcaption>Sáu lệnh đủ để thấy cả vòng: kiểm, xem, đề xuất, quyết.</figcaption>
+    </figure>
+  </section>
 
-      <article class="step">
-        <h3><span class="num">8</span> Áp lên dự án đã có mã: <code>init --from-code</code> và <code>baseline</code></h3>
-        <p>Dự án thật không có sẵn file luật và có thể có hàng trăm vi phạm cũ. Hai lệnh giải đúng hai vấn đề đó. Thử trên một thư mục mới chỉ có mã:</p>
-        <div class="try"><b>Gõ</b>
-<pre><code>mkdir ~/archctl-thu/shop2 &amp;&amp; cp -R ~/archctl-thu/shop/src ~/archctl-thu/shop2/src
-cd ~/archctl-thu/shop2 &amp;&amp; git init -q
-archctl init --from-code --no-hooks</code></pre></div>
-        <div class="see"><b>Bạn sẽ thấy</b>
-<pre><code>Đã đọc 7 file (7 TypeScript) · gốc mã nguồn: src
+  <section>
+    <h2>Chặng 2: áp vào dự án thật mà không phải sửa hết một lúc</h2>
+    <figure data-diagram>
+      <ol class="flow">
+        <li data-node="init"><b>init --from-code</b> chép hiện trạng</li>
+        <li data-node="edit"><b>Sửa luật</b> nâng dần lên #accepted</li>
+        <li data-node="base"><b>baseline</b> tha vi phạm cũ</li>
+        <li data-node="hooked"><b>Kiểm hook</b> và lệnh cấm</li>
+        <li data-node="old"><b>Dự án init từ trước</b> chép hướng dẫn mới</li>
+      </ol>
+      <div class="details">
+        <section data-detail="init">
+          <p>Thử trên một bản sao chỉ có mã, chưa có <code>.arch/</code>:</p>
+          <pre><code>mkdir ~/archctl-thu/shop2 && cp -R ~/archctl-thu/shop/src ~/archctl-thu/shop2/
+cd ~/archctl-thu/shop2 && git init -q</code></pre>
+          <pre><code>$ archctl init --from-code
+Đã đọc 7 file (7 TypeScript) · gốc mã nguồn: src
 Dựng được 7 component và 7 quan hệ, tất cả ở `#draft`.
-
   tạo  .arch/system.arch
   tạo  .arch/proposals.arch
   tạo  .arch/decisions.md
   tạo  .arch/ARCHITECTURE.md
+  tạo  .claude/settings.json  (hook tự kiểm sau mỗi lần sửa)
   sửa  AGENTS.md
   sửa  CLAUDE.md
-  sửa  .gitignore</code></pre></div>
-        <p>Nó chia mỗi thư mục con của <code>src/</code> thành một component và ghi lại mọi quan hệ import có thật thành <code>allow</code>, tất cả ở <code>#draft</code>. Chạy <code>archctl check</code> lúc này cho "0/7 component trong diện kiểm": chưa luật nào có hiệu lực, vì file đang mô tả hiện trạng chứ chưa phải thiết kế. Việc của bạn:</p>
-        <ol>
-          <li>Mở <code>.arch/system.arch</code>. Xóa quan hệ không nên tồn tại (ví dụ <code>allow Stock -&gt; Payment</code>).</li>
-          <li>Đổi <code>@ai #draft</code> thành <code>@human #accepted</code> ở phần bạn chắc. Component nào có <code>allow</code> đang có hiệu lực thì bắt đầu bị kiểm; phần còn lại tạm để yên.</li>
-          <li>Chạy <code>archctl check</code>. Nếu còn quá nhiều vi phạm cũ, chạy <code>archctl baseline</code> để tha chúng.</li>
-        </ol>
-        <div class="try"><b>Thử baseline trên bản shop ở bước 2</b>
-<pre><code>cd ~/archctl-thu/shop
-archctl baseline</code></pre></div>
-        <div class="see"><b>Bạn sẽ thấy</b>
-<pre><code>Đã ghi .arch/baseline: 3 vi phạm được tha.</code></pre></div>
-        <p class="why"><b>Vì sao</b> File <code>.arch/baseline</code> liệt kê ba vi phạm theo dạng <code>Stock-&gt;Payment|src/stock/reserve.ts|../payment/charge</code>. Chạy <code>check</code> lại: ba vi phạm cũ không còn bị báo, mã thoát về 0, nhưng một import sai mới sẽ bị chặn. Thêm <code>import '../web/checkout-page'</code> vào cuối <code>src/stock/reserve.ts</code> và chạy <code>archctl check src/stock/reserve.ts</code>: bạn thấy dòng "✗ vi phạm Stock -&gt; Web" và mã thoát 1. Lưu ý <code>check --strict</code> vẫn trả 1 sau baseline vì các cảnh báo "chưa chứng minh" còn đó; đó là lý do CI phải chạy <code>verify</code> trước (bước 11). Sửa được một cái cũ thì chạy <code>baseline</code> lại để siết; đã bỏ khỏi danh sách thì không quay lại được.</p>
-        <p class="warnbox"><b>Lưu ý:</b> không dùng <code>--no-hooks</code> thì <code>init</code> còn ghi hook vào <code>.claude/settings.json</code> của dự án (bước 9). Tôi thêm cờ đó ở đây để thử không đổi cấu hình Claude Code nào cả.</p>
-      </article>
+  sửa  .gitignore</code></pre>
+          <p>Mỗi thư mục con của <code>src/</code> thành một component (7, gồm cả <code>shared</code>; luật viết tay của <code>shop</code> chỉ có 6), mỗi import có thật thành một <code>allow</code>, tất cả ở <code>#draft</code>. Lúc này <code>check</code> báo "0/7 component trong diện kiểm": file đang tả hiện trạng, chưa phải thiết kế. Thêm <code>--no-hooks</code> nếu chưa muốn đụng cấu hình Claude Code.</p>
+        </section>
+        <section data-detail="edit">
+          <ol>
+            <li>Xóa quan hệ không nên tồn tại.</li>
+            <li>Đổi <code>@ai #draft</code> thành <code>@human #accepted</code> ở phần đã chắc. Component nào có <code>allow</code> đang có hiệu lực thì bắt đầu bị kiểm.</li>
+            <li>Sau mỗi lần sửa tay, chạy <code>archctl parse .arch/system.arch</code> để soát cú pháp (mã thoát 2 nếu sai).</li>
+          </ol>
+          <p>Hay sửa trên sơ đồ: <code>archctl serve</code>, ở chặng 3.</p>
+        </section>
+        <section data-detail="base">
+          <p>Quay lại <code>shop</code> của chặng 1, nơi luật đã có hiệu lực:</p>
+          <pre><code>$ cd ~/archctl-thu/shop
+$ archctl baseline
+Đã ghi .arch/baseline: 3 vi phạm được tha.</code></pre>
+          <p>Sau đó <code>check</code> thoát 0. Thêm một import sai mới vào cuối <code>reserve.ts</code> (<code>echo "import '../web/checkout-page'" &gt;&gt; src/stock/reserve.ts</code>): nó vẫn bị bắt.</p>
+          <pre><code>$ archctl check src/stock/reserve.ts
+✗ VI PHẠM  Stock -> Web  (không được phép, #accepted)
+  src/stock/reserve.ts:22  import '../web/checkout-page'</code></pre>
+          <p>Sửa xong một vi phạm cũ thì chạy <code>baseline</code> lại để siết; cái đã ra khỏi danh sách không quay lại. <code>check --strict</code> vẫn thoát 1 vì các cảnh báo còn đó.</p>
+        </section>
+        <section data-detail="hooked">
+          <p><code>init</code> (không có <code>--no-hooks</code>) ghi <code>.claude/settings.json</code> nếu file chưa có:</p>
+          <pre><code>"permissions": { "deny": [
+  "Write(./.arch/system.arch)", "Edit(./.arch/system.arch)",
+  … baseline, .verified, .archignore, decisions.md, .state,
+  .claude/settings.json, .git/config …
+  "Bash(archctl accept:*)", "Bash(archctl reject:*)",
+  "Bash(archctl baseline:*)", "Bash(archctl init:*)", "Bash(archctl serve:*)" ] },
+"hooks": { "PostToolUse": [ { "matcher": "Edit|Write|MultiEdit|Bash",
+  "hooks": [ { "type": "command", "command": "archctl check --hook", "timeout": 30 } ] } ] }</code></pre>
+          <p>Dự án đã có <code>.claude/settings.json</code> thì <code>init</code> không đụng vào: chép tay hai phần trên. Dự án init bằng bản 0.1.1 trở về trước có hook dạng cũ (thiếu <code>--hook</code>, nên Claude Code không đưa vi phạm cho model): sửa theo đoạn này.</p>
+        </section>
+        <section data-detail="old">
+          <p><code>init</code> chạy lại trên dự án đã có <code>.arch/</code> thì từ chối (mã thoát 64). Đừng dùng <code>init --force</code>: nó ghi đè cả <code>system.arch</code>.</p>
+          <p>Muốn agent có hướng dẫn 0.1.2 (cách đọc dòng <code>→</code>, <code>⚠</code>, mã thoát, đủ năm lệnh của người), chép tay:</p>
+          <pre><code>cp ~/Documents/Claude/archctl/templates/ARCHITECTURE.md .arch/ARCHITECTURE.md</code></pre>
+        </section>
+      </div>
+      <figcaption>Bốn ô đầu là thứ tự bật archctl cho dự án mới; ô cuối chỉ dành cho dự án đã init bằng bản cũ.</figcaption>
+    </figure>
+  </section>
 
-      <article class="step">
-        <h3><span class="num">9</span> Gắn vào Claude Code để nó nhắc agent tự động</h3>
-        <p>Chạy <code>archctl init</code> (không có <code>--no-hooks</code>) sinh ra đoạn này trong <code>.claude/settings.json</code>:</p>
-<pre><code>{
-  "matcher": "Edit|Write|MultiEdit|Bash",
-  "hooks": [{ "type": "command", "command": "archctl check --hook", "timeout": 30 }]
-}</code></pre>
-        <p>Nghĩa là sau mỗi lần Claude Code sửa file hay chạy lệnh shell, nó chạy <code>archctl check --hook</code>. Lệnh này đọc thông tin lần sửa từ Claude Code, kiểm đúng file đó, rồi đưa vi phạm vào ngữ cảnh mà model đọc được. Thử tự tay, giả làm Claude Code vừa sửa <code>reserve.ts</code> (thay <code>/đường/dẫn/shop</code> bằng đường dẫn thật của bạn):</p>
-        <div class="try"><b>Gõ</b>
-<pre><code>echo '{"tool_name":"Edit","tool_input":{"file_path":"/đường/dẫn/shop/src/stock/reserve.ts"}}' | archctl check --hook</code></pre></div>
-        <div class="see"><b>Bạn sẽ thấy</b> (rút gọn, một dòng JSON)
-<pre><code>{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"archctl: vi phạm luật kiến trúc … ✗ VI PHẠM  Stock -&gt; Web …"}}</code></pre></div>
-        <p class="why"><b>Vì sao</b> Lệnh luôn thoát 0 và không in gì nếu không có vi phạm mới. Lý do thiết kế: Claude Code chỉ đưa vi phạm cho model khi hook trả JSON theo dạng này; một lệnh thoát 1 bị coi là lỗi không chặn và model không bao giờ thấy. README ghi: dự án init bằng bản 0.1.1 trở về trước thì hook cũ vô hiệu, phải sửa tay hai dòng đó.</p>
-      </article>
-
-      <article class="step" id="serve">
-        <h3><span class="num">10</span> Vẽ và sửa luật trên sơ đồ: <code>archctl serve</code></h3>
-        <p><code>archctl serve</code> mở một máy chủ chỉ máy bạn thấy, rồi in ra địa chỉ để mở trong trình duyệt. Mọi thứ trong <code>system.arch</code> đều thêm, sửa, xoá được ngay trên sơ đồ, không phải mở file. Sơ đồ tự cập nhật trong khoảng nửa giây khi agent sửa mã hay luật.</p>
-        <div class="try"><b>Gõ</b> (trong <code>~/archctl-thu/shop</code>)
-<pre><code>archctl serve --port 4123</code></pre></div>
-        <div class="see"><b>Bạn sẽ thấy</b> (khoá của bạn khác)
-<pre><code>archctl serve · http://127.0.0.1:4123/?k=f93986017075681d53133f31f37c8b95</code></pre></div>
-        <p class="warnbox"><b>Mở đúng địa chỉ có <code>?k=…</code>.</b> Phần sau <code>?k=</code> là <dfn>khoá phiên</dfn>: một chuỗi ngẫu nhiên sinh mỗi lần chạy <code>serve</code>, chỉ in ra màn hình của bạn, không ghi vào file. Thiếu khoá thì máy chủ từ chối mọi yêu cầu đọc và ghi. Lý do: agent chạy trên cùng máy, không có khoá thì một lệnh <code>curl</code> là nó tự duyệt được đề xuất của chính nó.</p>
-        <div class="scroll">
-        <table>
-          <thead><tr><th>Bạn muốn</th><th>Bấm gì</th><th>Ghi vào đâu</th></tr></thead>
-          <tbody>
-            <tr><td>Thêm một khai báo</td><td><b>+ Thêm</b>, chọn một trong 14 loại (<code>component</code>, <code>external</code>, <code>store</code>, <code>allow</code>, <code>deny</code>, <code>api</code>, <code>service</code>, <code>link</code>, <code>view</code>, <code>flow</code>, <code>contract</code>, <code>boundary</code>, <code>invariant</code>, <code>verify</code>). Loại một dòng có ô điền sẵn, dòng sinh ra hiện ngay bên dưới.</td><td><code>.arch/system.arch</code></td></tr>
-            <tr><td>Cho hộp này gọi hộp kia (hay cấm)</td><td>Bật <b>Nối mũi tên</b>, kéo từ hộp nguồn sang hộp đích, chọn <code>allow</code> hay <code>deny</code> (giữa hai service là <code>link</code>)</td><td><code>.arch/system.arch</code></td></tr>
-            <tr><td>Gỡ hay sửa một luật</td><td>Bấm vào mũi tên: <b>Gỡ mũi tên này</b> (chỉ bỏ đích đó khỏi dòng), <b>Sửa luật</b>, hay <b>Xoá cả dòng</b></td><td><code>.arch/system.arch</code></td></tr>
-            <tr><td>Gõ thẳng chữ, nhất là khai báo nhiều dòng</td><td>Trong ô sửa, bấm <b>Sửa dạng chữ</b>. <code>flow</code>, <code>contract</code>, <code>boundary</code>, <code>invariant</code>, <code>verify</code> luôn sửa bằng ô chữ. Gõ sai thì máy chủ nói dòng nào sai và không ghi gì.</td><td><code>.arch/system.arch</code></td></tr>
-            <tr><td>Đổi tên</td><td>Bấm hộp (hay tab <b>Khai báo</b>) rồi <b>Đổi tên</b>: mọi chỗ nhắc tới tên đó đổi theo</td><td><code>.arch/system.arch</code></td></tr>
-            <tr><td>Xoá một tên còn được nhắc</td><td><b>Xoá</b> bị từ chối kèm danh sách chỗ nhắc; bấm <b>Xoá kèm các chỗ nhắc</b> để gỡ tên khỏi các luật đó. Chỗ không gỡ tự động được (bước của <code>flow</code>, <code>contract</code>, <code>store</code> thuộc tên đó…) vẫn bị từ chối: sửa chúng trước.</td><td><code>.arch/system.arch</code></td></tr>
-            <tr><td>Đổi trạng thái một khai báo</td><td>Nút <code>#draft</code> / <code>#proposed</code> / <code>#accepted</code> / <code>#locked</code></td><td>đúng một dòng trong <code>.arch/system.arch</code></td></tr>
-            <tr><td>Biến một vi phạm thành luật</td><td>Bấm cạnh đỏ, <b>Cho phép</b>: thêm <code>allow</code> cho đúng cặp đó</td><td><code>.arch/system.arch</code></td></tr>
-            <tr><td>Duyệt đề xuất của agent</td><td>Tab <b>Đề xuất</b>, ghi lý do, duyệt hay từ chối</td><td><code>.arch/system.arch</code> và <code>.arch/decisions.md</code></td></tr>
-            <tr><td>Xem khai báo đã lạc hậu</td><td>Tab <b>Lạc hậu</b> (chỉ đọc)</td><td>không ghi</td></tr>
-            <tr><td>Xếp lại vị trí hộp</td><td>Kéo thả hộp, hay <b>Sắp xếp lại</b></td><td><code>.arch/layout.json</code></td></tr>
-          </tbody>
-        </table>
-        </div>
-        <p><b>Lý do là bắt buộc</b> cho mọi thao tác sửa luật, kể cả bấm nút trạng thái: khoá hay mở khoá cũng là quyết định kiến trúc. Máy chủ ghi một mục <code>SỬA</code> vào <code>.arch/decisions.md</code>, gồm dòng cũ, dòng mới, người sửa và lý do. Agent đọc file đó để biết vì sao luật đổi.</p>
-        <p><b>Luật <code>#locked</code> sửa được, nhưng phải xác nhận.</b> Trình duyệt hiện hộp hỏi "Vẫn sửa?" kèm các luật đã khoá sắp bị đụng. Trả "không" (Cancel) thì trang báo "Đã huỷ: chưa ghi gì vào system.arch" và file không đổi.</p>
-        <p class="note">Phần không làm hỏng file: dòng không đụng tới giữ nguyên từng byte, kể cả chú thích; nếu agent hay người khác đã sửa file từ lúc bạn mở sơ đồ thì thao tác bị từ chối thay vì ghi đè. Cách vẽ hộp và đường nối đang được làm lại, nên trang này không tả bố cục sơ đồ. Tắt máy chủ bằng <kbd>Ctrl</kbd>+<kbd>C</kbd>.</p>
-      </article>
-
-      <article class="step">
-        <h3><span class="num">11</span> Xuất hình, chạy kiểm thật, và CI</h3>
-        <p><b>Xuất ảnh tĩnh.</b> <code>archctl export</code> in sơ đồ Mermaid để dán vào mô tả pull request hay file <code>.md</code>; thêm <code>--violations</code> thì vi phạm hiện thành mũi tên đậm đỏ ("Stock ==&gt;|vi phạm| Payment"); <code>--out sodo.md</code> ghi ra file mà GitHub tự vẽ.</p>
-        <p><b>Chạy kiểm thật.</b> Dòng <code>verify</code> trong luật gắn tên với một lệnh shell. <code>archctl verify</code> chạy các lệnh đó và ghi biên nhận. Thử trên chính repo archctl, vì nó có luật <code>verify no_deps</code> chỉ đếm gói trong <code>Cargo.lock</code>:</p>
-        <div class="try"><b>Gõ</b> (trong thư mục repo archctl)
-<pre><code>cd /Users/macos/Documents/Claude/archctl
-archctl verify no_deps</code></pre></div>
-        <div class="see"><b>Bạn sẽ thấy</b>
-<pre><code>▸ no_deps  test "$(grep -c '^\[\[package\]\]' Cargo.lock)" -eq 2
+  <section>
+    <h2>Chặng 3: sơ đồ, xuất hình và CI</h2>
+    <figure data-diagram>
+      <ol class="flow">
+        <li data-node="serve"><b>serve</b> sửa luật trên sơ đồ</li>
+        <li data-node="export"><b>export</b> sơ đồ Mermaid</li>
+        <li data-node="diff"><b>diff</b> luật đổi gì</li>
+        <li data-node="verify"><b>verify</b> chạy lệnh kiểm</li>
+        <li data-node="ci"><b>CI</b> verify rồi check --strict</li>
+      </ol>
+      <div class="details">
+        <section data-detail="serve">
+          <pre><code>$ archctl serve --port 4123
+archctl serve · http://127.0.0.1:4123/?k=eb85b883…
+Mở đúng địa chỉ trên: khoá trong đó là thứ phân biệt bạn với
+agent đang chạy cùng máy. Ctrl-C để dừng.</code></pre>
+          <p>Trang mở được không cần khóa, nhưng mọi lời gọi đọc hay ghi luật (<code>/api/…</code>) thiếu khóa đều bị từ chối (đã thử: 403 không khóa, 200 có khóa). Khóa sinh mỗi lần chạy, chỉ in ra màn hình của bạn.</p>
+          <p>Trên sơ đồ: thêm cả 14 loại khai báo, kéo mũi tên để thêm <code>allow</code> hay <code>deny</code>, đổi tên, xóa kèm chỗ nhắc, đổi trạng thái, biến một vi phạm thành luật, duyệt đề xuất. Mọi thao tác đòi lý do và ghi vào <code>decisions.md</code>; luật <code>#locked</code> hỏi lại trước khi sửa. Dòng không đụng tới giữ nguyên từng byte; file bị sửa từ chỗ khác trong lúc mở thì thao tác bị từ chối thay vì ghi đè.</p>
+        </section>
+        <section data-detail="export">
+          <pre><code>$ archctl export --violations
+flowchart LR
+  subgraph Checkout["Checkout"]
+    Order["Order"] …
+  Stock ==>|"vi phạm"| Payment
+  Web ==>|"vi phạm"| Stripe</code></pre>
+          <p><code>--out sodo.md</code> ghi ra file mà GitHub tự vẽ; <code>--view Checkout</code> chỉ vẽ một góc nhìn.</p>
+        </section>
+        <section data-detail="diff">
+          <pre><code>$ archctl diff
+kiến trúc cc0e13c3… → d4ee7f1f…  (so với HEAD)
++ rule       allow Web -> Notify  (cấu trúc)
+1 cấu trúc · 0 ngữ nghĩa · 0 quản trị · 0 chỉ xê dịch trong file</code></pre>
+          <p>Tách thay đổi kiến trúc thật khỏi thay đổi chỉ xê dịch chữ, để người duyệt biết đọc kỹ chỗ nào.</p>
+        </section>
+        <section data-detail="verify">
+          <pre><code>$ archctl verify no_deps          # trong repo archctl
+▸ no_deps  test "$(grep -c '^\[\[package\]\]' Cargo.lock)" -eq 2
   đạt · 0.0 giây
-
-1/1 đạt · biên nhận ghi vào .arch/.verified</code></pre></div>
-        <p>Đây là lệnh duy nhất của archctl chạy lệnh shell, và chỉ khi chính bạn gõ nó. Mỗi lệnh có trần 1800 giây (đổi bằng <code>--timeout</code>). Biên nhận không vào git.</p>
-        <p><b>Trong CI</b>, thứ tự này quan trọng:</p>
-<pre><code>- run: archctl verify
+1/1 đạt · biên nhận ghi vào .arch/.verified</code></pre>
+          <p>Lệnh duy nhất của archctl chạy lệnh shell, và chỉ khi người gõ. Trần 1800 giây mỗi lệnh (<code>--timeout</code> để đổi). Mã thoát 1 nếu một lệnh trượt.</p>
+        </section>
+        <section data-detail="ci">
+          <pre><code>- run: archctl verify
 - run: archctl check --strict</code></pre>
-        <p><code>--strict</code> biến mọi cảnh báo, cả "chưa chứng minh", thành vi phạm; vì vậy phải <code>verify</code> trước để có biên nhận. CI là chỗ agent không với tới, nên là nơi cưỡng chế thật. Trên máy bạn, agent chạy được shell thì vẫn ghi đè được file luật; README gọi đây là "lan can, không phải hàng rào an ninh". Muốn chắc hơn, khóa <code>.arch/**</code> bằng CODEOWNERS (file GitHub chỉ định ai duyệt thay đổi nào).</p>
-        <p><b>So với bản trước.</b> <code>archctl diff</code> so luật hiện tại với <code>HEAD</code> và tách thay đổi kiến trúc thật khỏi thay đổi chỉ xê dịch chữ, để bạn biết đọc kỹ chỗ nào. Trên repo archctl hiện ra "không đổi so với HEAD".</p>
+          <p>Thứ tự quan trọng: biên nhận không vào git, nên bản checkout của CI chưa có biên nhận nào, và <code>--strict</code> coi "chưa chứng minh" là vi phạm. Thêm <code>.arch/** @ten-cua-ban</code> vào CODEOWNERS để thay đổi luật phải qua bạn.</p>
+        </section>
+      </div>
+      <figcaption>Bốn lệnh đầu độc lập, dùng lúc nào cũng được. Trên máy, agent có shell vẫn ghi được file luật, nên archctl chỉ là lan can; CI mới là cổng chặn thật.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>Lệnh nào của ai, trả mã thoát gì</h2>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Lệnh</th><th>Ai gõ</th><th>Làm gì</th><th>Mã thoát</th></tr></thead>
+        <tbody>
+          <tr><td><code>check [file…]</code></td><td>agent, bạn, CI</td><td>Đối chiếu mã với luật</td><td>0 sạch (kể cả vi phạm đã tha), 1 vi phạm mới, 2 luật sai, 64 gõ sai lệnh; <code>--strict</code>: cảnh báo cũng ra 1</td></tr>
+          <tr><td><code>check --hook</code></td><td>Claude Code</td><td>Kiểm file vừa sửa, đưa vi phạm vào ngữ cảnh</td><td>luôn 0</td></tr>
+          <tr><td><code>scan</code>, <code>parse</code>, <code>diff</code>, <code>export</code></td><td>ai cũng được</td><td>Chỉ đọc</td><td><code>parse</code>, <code>diff</code>: 2 nếu luật sai</td></tr>
+          <tr><td><code>propose</code>, <code>block</code></td><td>agent</td><td>Ghi đề xuất hay báo bế tắc</td><td>3, kể cả khi bị chặn vì đã từ chối</td></tr>
+          <tr><td><code>proposals</code></td><td>ai cũng được</td><td>Liệt kê đề xuất đang chờ</td><td>3 nếu có cái chờ, 0 nếu không</td></tr>
+          <tr><td><code>verify</code></td><td>bạn, CI</td><td>Chạy lệnh kiểm đã khai, ghi biên nhận</td><td>0 đạt, 1 có lệnh trượt</td></tr>
+          <tr><td><code>accept</code>, <code>reject</code></td><td>chỉ bạn</td><td>Duyệt, từ chối đề xuất</td><td>0</td></tr>
+          <tr><td><code>baseline</code>, <code>init</code>, <code>serve</code></td><td>chỉ bạn</td><td>Tha vi phạm cũ, dựng <code>.arch/</code>, mở sơ đồ</td><td><code>init</code>: 64 nếu <code>.arch/</code> đã có</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>Ba tình huống thật</h2>
+    <div class="examples">
+      <article class="example" data-example>
+        <h3>Ví dụ 1 · Ca thường gặp: agent vừa import sai</h3>
+        <p>Agent thêm import thanh toán vào <code>src/stock/reserve.ts</code>.</p>
+        <figure data-diagram>
+          <ol class="flow">
+            <li data-node="e1in"><b>Agent sửa</b> reserve.ts</li>
+            <li data-node="e1hook"><b>Hook</b> báo Stock -&gt; Payment</li>
+            <li data-node="e1out"><b>Agent sửa lại</b> để Order điều phối</li>
+          </ol>
+          <div class="details">
+            <section data-detail="e1in"><pre><code>import { charge } from '../payment/charge'   // dòng 5</code></pre></section>
+            <section data-detail="e1hook"><pre><code>✗ VI PHẠM  Stock -> Payment  (không được phép, #accepted)
+  src/stock/reserve.ts:5  import '../payment/charge'
+  → Stock chỉ được gọi: Notify</code></pre></section>
+            <section data-detail="e1out"><p>Order được gọi cả Stock lẫn Payment, nên agent chuyển việc gọi thanh toán lên Order. <code>archctl check src/stock/reserve.ts</code> hết vi phạm, bộ đếm về 0.</p></section>
+          </div>
+        </figure>
+        <p>Lỗi bị bắt ngay sau lần sửa, trước khi thành thói quen.</p>
+      </article>
+      <article class="example" data-example>
+        <h3>Ví dụ 2 · Ca biên: file luật nói dối vì mã đã đổi</h3>
+        <p><code>flow PlaceOrder</code> còn bước <code>updateAnalytics</code>, hàm đã bị xóa.</p>
+        <figure data-diagram>
+          <ol class="flow">
+            <li data-node="e2in"><b>Hàm bị xóa</b> updateAnalytics</li>
+            <li data-node="e2run"><b>check cả repo</b> không có import sai</li>
+            <li data-node="e2out"><b>⚠ lạc hậu</b> CI đỏ khi --strict</li>
+          </ol>
+          <div class="details">
+            <section data-detail="e2in"><pre><code>flow PlaceOrder:
+  Web -> Order.reserveStock -> charge -> confirmOrder
+  parallel: sendEmail, updateAnalytics</code></pre></section>
+            <section data-detail="e2run"><p>Không vi phạm import nào, nên trên máy <code>check</code> vẫn thoát 0 nếu không có vi phạm khác.</p></section>
+            <section data-detail="e2out"><pre><code>⚠ KHAI BÁO LẠC HẬU  bước của flow PlaceOrder `updateAnalytics`
+  .arch/system.arch:22  — `updateAnalytics` không có trong mã — sửa mã, hoặc sửa khai báo</code></pre></section>
+          </div>
+        </figure>
+        <p>File luật lệch mã chứ không phải import sai; chỉ <code>--strict</code> chặn nó.</p>
+      </article>
+      <article class="example" data-example>
+        <h3>Ví dụ 3 · Ca hỏng: agent kẹt và bạn từ chối</h3>
+        <p>Luật cản đúng việc được giao.</p>
+        <figure data-diagram>
+          <ol class="flow">
+            <li data-node="e3try"><b>Lần 3</b> archctl in lệnh propose</li>
+            <li data-node="e3prop"><b>Agent đề xuất</b> rồi dừng</li>
+            <li data-node="e3no"><b>Bạn từ chối</b> kèm lý do</li>
+            <li data-node="e3again"><b>Phiên sau</b> đề xuất lại bị chặn</li>
+          </ol>
+          <div class="details">
+            <section data-detail="e3try"><pre><code>  ! đã gặp lại 3 lần — không sửa được thì dừng lại và:
+    archctl propose 'allow Stock -> Payment' --reason "..."</code></pre></section>
+            <section data-detail="e3prop"><p>Mã thoát 3. Agent làm việc khác và báo bạn mã đề xuất.</p></section>
+            <section data-detail="e3no"><p>Như ô cuối của chặng 1: <code>archctl reject p-6938d093fae0d371 --reason "…"</code>. Lý do vào <code>decisions.md</code>.</p></section>
+            <section data-detail="e3again"><pre><code>$ archctl propose 'allow  Stock ->  Payment' --reason "thử lại"
+Đề xuất này đã bị từ chối ngày 2026-12-21 bởi &lt;tên git của bạn&gt;.
+Lý do: Stock không được biết Payment. Để Order gọi Payment rồi truyền kết quả cho Stock.
+→ Đừng đề xuất lại. Tìm hướng khác, hoặc hỏi người dùng.</code></pre>
+            <p>Viết khác khoảng trắng vẫn bị nhận ra.</p></section>
+          </div>
+        </figure>
+        <p>Agent quên giữa các phiên; <code>decisions.md</code> thì không.</p>
       </article>
     </div>
   </section>
 
   <section>
-    <h2>Ba ví dụ làm lại từ đầu</h2>
-    <p>Nếu bạn muốn thử không cần đọc trang, ba tình huống sau là ba cách dùng thường gặp, mỗi cái chạy trên bản <code>shop</code> bạn vừa chép.</p>
-    <div class="examples">
-      <article class="example" data-vi-du>
-        <h3>Ví dụ 1 · Ca thường gặp: agent vừa viết vi phạm</h3>
-        <p>Tình huống: bạn nhờ agent "cho kho hàng kiểm hạn mức thanh toán". Nó thêm <code>import '../payment/charge'</code> vào <code>src/stock/reserve.ts</code>.</p>
-<pre><code>archctl check src/stock/reserve.ts
-✗ VI PHẠM  Stock -&gt; Payment  (không được phép, #accepted)
-  src/stock/reserve.ts:5  import '../payment/charge'</code></pre>
-        <p>Hôm nay không có archctl thì mã chạy bình thường và không ai biết. Với hook ở bước 9, agent thấy dòng trên ngay sau lần sửa và tự đưa việc gọi thanh toán về <code>Order</code>. Vì sao quan trọng: lỗi bị bắt ở 11 mili giây, trước khi nó thành thói quen của cả dự án.</p>
-      </article>
-      <article class="example" data-vi-du>
-        <h3>Ví dụ 2 · Ca biên: sơ đồ nói dối vì mã đã đổi</h3>
-        <p>Tình huống: luật <code>flow PlaceOrder</code> liệt kê bước <code>updateAnalytics</code>, nhưng agent đã xóa hàm đó khi dọn mã. Mã không vi phạm import nào, nên chẳng ai để ý.</p>
-<pre><code>⚠ KHAI BÁO LẠC HẬU  bước của flow PlaceOrder `updateAnalytics`
-  .arch/system.arch:22  — `updateAnalytics` không có trong mã — sửa mã, hoặc sửa khai báo</code></pre>
-        <p>Đây không phải lỗi import mà là sự lệch giữa sơ đồ và mã. archctl bắt nó vì agent hay đổi tên một bước rồi để sơ đồ cũ nằm đó. Ở chế độ <code>--strict</code> (CI), cảnh báo này làm đỏ.</p>
-      </article>
-      <article class="example" data-vi-du>
-        <h3>Ví dụ 3 · Ca hỏng: agent bị kẹt và bạn từ chối đề xuất</h3>
-        <p>Tình huống: agent sửa ba lần vẫn không hợp luật (vì luật thật sự cản đúng việc được giao). Ở lần thứ 3 archctl in lệnh <code>propose</code>. Agent chạy lệnh, dừng, và chờ. Bạn từ chối kèm lý do ở bước 7.</p>
-<pre><code>Đề xuất này đã bị từ chối ngày 2026-11-16 bởi tdHuy22.
-→ Đừng đề xuất lại. Tìm hướng khác, hoặc hỏi người dùng.</code></pre>
-        <p>Ngày mai, phiên mới của agent không nhớ gì, nhưng <code>decisions.md</code> còn đó. Nó không thể lách bằng cách đề xuất lại, cũng không có quyền ghi <code>system.arch</code>. Hạn chế thật: nếu agent chạy được shell, nó vẫn có thể sửa file luật bằng tay. Trên máy này, bộ công cụ agent-stack của bạn có một hook chặn agent sửa <code>system.arch</code> và chạy <code>archctl baseline</code> (tôi đã gặp chính hook đó khi chuẩn bị trang này); ngoài ra chỉ CI và CODEOWNERS mới chắc.</p>
-      </article>
-    </div>
-  </section>
-
-  <section id="cu-phap">
-    <h2>Cú pháp <code>system.arch</code> cho người mới</h2>
-    <p>File luật là chữ thường, mỗi khai báo bắt đầu bằng một từ khoá. Có 14 từ khoá; gõ từ nào khác thì archctl báo "từ khoá không nhận ra". Mọi ví dụ dưới đây đã chạy qua <code>archctl parse &lt;file&gt;</code> (lệnh chỉ đọc và soát cú pháp, không quét mã) và cho "không có lỗi, không có cảnh báo", trừ hai ví dụ cố ý sai ở cuối.</p>
-
-    <h3>Luật chung cho mọi dòng</h3>
-    <ul>
-      <li>Một khai báo một dòng. Riêng <code>flow</code>, <code>contract</code>, <code>boundary</code> kết thúc dòng đầu bằng dấu <code>:</code> và có <dfn>thân khối</dfn>: các dòng lùi vào bên dưới. Dòng lùi sâu hơn một khoá là phần tiếp của giá trị khoá đó.</li>
-      <li>Dòng bắt đầu bằng <code>#</code> là chú thích, archctl bỏ qua.</li>
-      <li>Tên chỉ gồm chữ, số, gạch dưới và gạch nối. Danh sách cách nhau bằng dấu phẩy: <code>Order, Payment</code>.</li>
-      <li>Cuối dòng có thể thêm hai chú thích: người đặt ra (<code>@human</code> hay <code>@ai</code>) và trạng thái (<code>#draft</code>, <code>#proposed</code>, <code>#accepted</code>, <code>#locked</code>). Không ghi thì mặc định là <code>@human #accepted</code>: thiếu chú thích thì luật có hiệu lực ngay, chặt hơn là lỏng.</li>
-    </ul>
+    <h2>Cú pháp system.arch: 14 từ khóa</h2>
+    <p>Một khai báo một dòng; <code>flow</code>, <code>contract</code>, <code>boundary</code> kết thúc bằng <code>:</code> và có thân lùi vào. Dòng bắt đầu bằng <code>#</code> là chú thích. Không ghi <code>@…</code>, <code>#…</code> thì mặc định <code>@human #accepted</code>: có hiệu lực ngay.</p>
     <div class="scroll">
-    <table>
-      <thead><tr><th>Chú thích</th><th>Nghĩa</th><th>Có được kiểm không</th></tr></thead>
-      <tbody>
-        <tr><td><code>@human</code></td><td>Người đặt ra dòng này</td><td rowspan="2">Không đổi cách kiểm; chỉ ghi lại ai đặt ra. <code>archctl diff</code> coi đổi chú thích là thay đổi "quản trị", tách khỏi thay đổi ngữ nghĩa.</td></tr>
-        <tr><td><code>@ai</code></td><td>Agent đặt ra: dòng do <code>init --from-code</code> sinh, hay đề xuất của agent mà bạn đã <code>accept</code></td></tr>
-        <tr><td><code>#draft</code></td><td>Bản nháp</td><td>Chưa có hiệu lực; sơ đồ vẽ viền nét đứt</td></tr>
-        <tr><td><code>#proposed</code></td><td>Đang đề xuất</td><td>Chưa có hiệu lực; sơ đồ vẽ viền nét đứt</td></tr>
-        <tr><td><code>#accepted</code></td><td>Đã duyệt</td><td>Có hiệu lực, <code>check</code> kiểm</td></tr>
-        <tr><td><code>#locked</code></td><td>Đã duyệt và khoá</td><td>Có hiệu lực; trên sơ đồ, sửa nó phải xác nhận thêm một lần</td></tr>
-      </tbody>
-    </table>
+      <table>
+        <thead><tr><th>Từ khóa</th><th>Để làm gì</th><th>Ví dụ</th><th>archctl kiểm gì</th></tr></thead>
+        <tbody>
+          <tr><td><code>component</code></td><td>Đặt tên một khối mã</td><td><code>component Order at src/order/**, lib/order/**</code></td><td>File khớp hai khối: khối khai trước thắng, có cảnh báo</td></tr>
+          <tr><td><code>external</code></td><td>Thư viện ngoài</td><td><code>external Stripe at "stripe"</code></td><td>Import theo tên gói</td></tr>
+          <tr><td><code>store</code></td><td>Bảng dữ liệu của một khối</td><td><code>store OrderDB owned_by Order at "orders", "order_items"</code></td><td>Khối khác nhắc tên bảng trong chuỗi là vi phạm</td></tr>
+          <tr><td><code>allow</code></td><td>Ai được gọi ai</td><td><code>allow Order -> Stock, Payment</code></td><td>Đã có <code>allow</code> thì gọi chỗ khác là vi phạm</td></tr>
+          <tr><td><code>deny</code></td><td>Cấm thẳng</td><td><code>deny * -> Stripe except Payment</code></td><td><code>except</code> chỉ đi với <code>deny</code></td></tr>
+          <tr><td><code>api</code></td><td>Nhóm tên hàm bị theo dõi</td><td><code>api Unsafe at "strcpy", "gets"</code></td><td>Tìm tên trong mã, bỏ qua chú thích và chuỗi</td></tr>
+          <tr><td><code>service</code></td><td>Một đơn vị chạy (container)</td><td><code>service Api from compose:api runs Serve, Data</code></td><td>Đọc từ compose, k8s, Dockerfile, Terraform</td></tr>
+          <tr><td><code>link</code></td><td>Service gọi service qua mạng</td><td><code>link Api -> Db</code></td><td>Không có <code>link</code> là cấm</td></tr>
+          <tr><td><code>view</code></td><td>Một góc nhìn để vẽ</td><td><code>view Checkout: Order, Payment</code></td><td>Không kiểm; dùng với <code>export --view</code></td></tr>
+          <tr><td><code>flow</code></td><td>Các bước của một luồng</td><td><code>flow PlaceOrder:</code><br><code>&nbsp;&nbsp;Web -> Order.reserveStock -> charge</code><br><code>&nbsp;&nbsp;on_fail(charge): releaseStock</code></td><td>Mỗi bước có trong mã; <code>Order.reserveStock</code> kiểm cả chỗ nằm. Thứ tự chưa kiểm</td></tr>
+          <tr><td><code>contract</code></td><td>Lời hứa của một năng lực</td><td><code>contract Payment.charge:</code><br><code>&nbsp;&nbsp;errors Declined | Timeout</code><br><code>&nbsp;&nbsp;verify contract_test</code></td><td>Năng lực và tên lỗi có trong khối; bảy khóa hợp lệ, khóa lạ là lỗi</td></tr>
+          <tr><td><code>boundary</code></td><td>Vùng cô lập lỗi</td><td><code>boundary Checkout contains Order, Payment:</code><br><code>&nbsp;&nbsp;contain Timeout, Unavailable</code></td><td>Lỗi trong <code>contain</code> xuất hiện ngoài vùng là vi phạm</td></tr>
+          <tr><td><code>invariant</code></td><td>Điều luôn đúng</td><td><code>invariant state [Order] CREATED -> PAID verify property_test</code></td><td>Sáu loại; chỉ <code>state</code> kiểm tĩnh</td></tr>
+          <tr><td><code>verify</code></td><td>Tên cho một lệnh kiểm</td><td><code>verify contract_test runs "npm run test:contract"</code></td><td>Chưa có biên nhận thì cảnh báo "chưa chứng minh"</td></tr>
+        </tbody>
+      </table>
     </div>
+    <figure data-diagram>
+      <ol class="flow">
+        <li data-node="p1"><b>Gõ nhầm khóa</b> contian</li>
+        <li data-node="p2"><b>except sau allow</b></li>
+        <li data-node="p3"><b>parse</b> trả mã thoát 2</li>
+      </ol>
+      <div class="details">
+        <section data-detail="p1"><pre><code>boundary Checkout contains Order:
+  contian  Timeout
 
-    <h3>Mười ba khai báo, từng cái một</h3>
-    <div class="steps">
-      <article class="step">
-        <h3><code>component</code> và <code>external</code>: đặt tên cho một khối mã</h3>
-        <p><code>component</code> gắn một tên với các file khớp mẫu đường dẫn sau <code>at</code> (nhiều mẫu thì cách nhau dấu phẩy). <code>external</code> là thư viện ngoài; sau <code>at</code> là tên gói như khi import.</p>
-<pre><code>component Web    at src/web/**                  @human #accepted
-component Order  at src/order/**, lib/order/**  @human #locked
-external  Stripe at "stripe"</code></pre>
-        <p class="note">Một file khớp hai component thì component khai trước thắng, và <code>check</code> cảnh báo "mẫu chồng nhau".</p>
-      </article>
-
-      <article class="step">
-        <h3><code>store</code>: bảng dữ liệu thuộc về một component</h3>
-        <p>Khai báo rằng chỉ component sau <code>owned_by</code> được chạm các bảng sau <code>at</code>. Đây là một lệnh cấm ngầm: component khác nhắc tên bảng đó trong chuỗi (câu SQL, tên collection) là vi phạm, trừ khi có <code>allow</code> viết tay tới store.</p>
-<pre><code>component Order at src/order/**
-store OrderDB owned_by Order at "orders", "order_items"</code></pre>
-      </article>
-
-      <article class="step">
-        <h3><code>allow</code> và <code>deny</code>: ai được gọi ai</h3>
-        <p><code>allow A -&gt; B, C</code> cho A gọi B và C. Một component đã có ít nhất một <code>allow</code> thì gọi sang chỗ không có trong danh sách là vi phạm. <code>deny</code> cấm thẳng. <code>*</code> ở phía nguồn nghĩa là "mọi component"; <code>except</code> (chỉ dùng với <code>deny</code>) liệt kê những nguồn được miễn.</p>
-<pre><code>component Web     at src/web/**
-component Order   at src/order/**
-component Payment at src/payment/**
-external  Stripe  at "stripe"
-
-allow Web     -&gt; Order
-allow Order   -&gt; Payment
-allow Payment -&gt; Stripe
-deny  * -&gt; Stripe except Payment</code></pre>
-        <p class="note">Dòng cuối đọc là: mọi component, trừ Payment, không được đụng Stripe. Đích của <code>allow</code>/<code>deny</code> có thể là component, external, store hay nhóm <code>api</code>, nhưng không bao giờ là service.</p>
-      </article>
-
-      <article class="step">
-        <h3><code>api</code>: một nhóm tên hàm bị theo dõi</h3>
-        <p>Gom các tên hàm hay từ khoá mà archctl tìm thẳng trong mã (bỏ qua chú thích và chuỗi), rồi dùng nhóm đó làm đích của <code>allow</code>/<code>deny</code>. Hợp cho danh sách hàm nguy hiểm như <code>strcpy</code>.</p>
-<pre><code>component Parser at src/parser/**
-component Legacy at src/legacy/**
-api Unsafe at "strcpy", "gets", "sprintf"
-
-deny  * -&gt; Unsafe except Legacy</code></pre>
-      </article>
-
-      <article class="step">
-        <h3><code>service</code> và <code>link</code>: cái gì chạy ở đâu, nói chuyện với ai qua mạng</h3>
-        <p><code>service</code> là một đơn vị chạy (một container, một workload): <code>from</code> chỉ nguồn cấu hình (<code>compose:</code>, <code>k8s:</code>, <code>dockerfile:</code>, <code>tf:</code>, <code>values:</code>), <code>runs</code> liệt kê component chạy trong nó; cả hai tuỳ chọn, nhưng <code>from</code> phải đứng trước <code>runs</code>. <code>link</code> cho một service gọi service khác qua mạng; như <code>allow</code>, không có <code>link</code> là cấm. Service có không gian tên riêng, nên <code>component Api</code> và <code>service Api</code> cùng tồn tại được.</p>
-<pre><code>component Serve at src/serve/**
-component Data  at src/data/**
-service Api from compose:api runs Serve, Data
-service Db  from compose:db
-link Api -&gt; Db</code></pre>
-      </article>
-
-      <article class="step">
-        <h3><code>view</code>: một góc nhìn để vẽ</h3>
-        <p>Đặt tên cho một nhóm component. <code>archctl export --view Checkout</code> chỉ vẽ những component đó thay vì cả hệ thống. Không kiểm gì.</p>
-<pre><code>component Web     at src/web/**
-component Order   at src/order/**
-component Payment at src/payment/**
-view Checkout: Order, Payment</code></pre>
-      </article>
-
-      <article class="step">
-        <h3><code>flow</code>: các bước của một luồng nghiệp vụ</h3>
-        <p>Liệt kê các bước theo thứ tự. Thân khối nhận bốn dạng dòng: <code>a -&gt; b -&gt; c</code>, <code>parallel: a, b</code>, <code>if &lt;điều kiện&gt;: a</code>, <code>on_fail(a): b</code> (bước bù khi <code>a</code> hỏng). archctl kiểm mỗi bước có tồn tại trong mã; thứ tự thì chưa kiểm.</p>
-<pre><code>component Web   at src/web/**
-component Order at src/order/**
-flow PlaceOrder:                                   @human #accepted
-  Web -&gt; Order.reserveStock -&gt; charge -&gt; confirmOrder
-  parallel: sendEmail, updateAnalytics
-  if order.total &gt; 0: charge
-  on_fail(charge): releaseStock</code></pre>
-        <p class="note">Ba dạng bước: <code>Web</code> (tên component) không kiểm gì; <code>Order.reserveStock</code> kiểm <code>reserveStock</code> có và nằm trong Order, nên nên dùng dạng này; <code>charge</code> (tên trần) kiểm có ở đâu đó.</p>
-      </article>
-
-      <article class="step">
-        <h3><code>contract</code>: lời hứa của một năng lực</h3>
-        <p>Dòng đầu là <code>Component.nănglực:</code>. Thân khối chỉ nhận đúng bảy khoá: <code>requires</code>, <code>ensures</code>, <code>errors</code>, <code>idempotent_by</code>, <code>latency</code>, <code>consistency</code>, <code>verify</code>. archctl kiểm năng lực và các lỗi trong <code>errors</code> có tồn tại trong component; phần còn lại là văn xuôi, cần <code>verify</code> trỏ tới một bài test thật.</p>
-<pre><code>component Payment at src/payment/**
-verify contract_test runs "npm run test:contract"
-contract Payment.charge:                           @human #locked
-  requires      order.status == RESERVED
-  ensures       ok  =&gt; payment.status == CAPTURED
-                err =&gt; không có tiền nào bị chuyển
-  errors        Declined | Timeout
-  idempotent_by orderId
-  latency       p99 &lt; 800ms
-  consistency   strong
-  verify        contract_test</code></pre>
-      </article>
-
-      <article class="step">
-        <h3><code>boundary</code>: một vùng cô lập lỗi</h3>
-        <p>Dòng đầu là <code>boundary Tên contains A, B:</code>. Thân khối chỉ nhận đúng bảy khoá: <code>isolation</code>, <code>propagate</code>, <code>contain</code>, <code>retry</code>, <code>timeout</code>, <code>compensate</code>, <code>verify</code>. Khoá kiểm thật là <code>contain</code>: tên lỗi liệt kê ở đó mà xuất hiện ở component ngoài vùng là vi phạm (đó là vi phạm <code>Web -&gt; Timeout</code> ở bước 3). <code>compensate</code> kiểm bước bù có tồn tại.</p>
-<pre><code>component Web     at src/web/**
-component Order   at src/order/**
-component Payment at src/payment/**
-verify chaos_payment_down runs "npm run chaos -- payment-down"
-boundary Checkout contains Order, Payment:         @human #accepted
-  isolation   Payment.down =&gt; Order vẫn nhận đơn
-  propagate   Declined -&gt; user
-  contain     Timeout, Unavailable
-  timeout     toàn luồng &lt; 3s
-  compensate  charge.fail =&gt; releaseStock
-  verify      chaos_payment_down</code></pre>
-      </article>
-
-      <article class="step">
-        <h3><code>invariant</code> và <code>verify</code>: điều luôn đúng, và lệnh chứng minh nó</h3>
-        <p><code>invariant &lt;loại&gt; [phạm vi] &lt;mệnh đề&gt; verify &lt;tên&gt;</code> ghi một điều phải luôn đúng. Loại là một trong <code>data</code>, <code>state</code>, <code>money</code>, <code>time</code>, <code>access</code>, <code>algo</code>; chỉ <code>state</code> được kiểm tĩnh (mỗi trạng thái phải có trong mã). <code>verify &lt;tên&gt; runs "&lt;lệnh&gt;"</code> gắn một tên với một lệnh shell; <code>archctl verify</code> chạy lệnh đó và ghi biên nhận.</p>
-<pre><code>component Order at src/order/**
-verify property_test runs "npm run test:props"
-invariant state [Order]  CREATED -&gt; RESERVED -&gt; PAID -&gt; SHIPPED verify property_test
-invariant data  [Order]  order.total == sum(items.price * items.qty) verify property_test</code></pre>
-        <p class="note"><code>@</code> và <code>#</code> nằm trong dấu nháy kép được hiểu là nội dung lệnh, không phải chú thích.</p>
-      </article>
-    </div>
-
-    <h3>Hai lỗi người mới hay gặp</h3>
-    <p>Khoá lạ trong thân <code>contract</code> hay <code>boundary</code> là lỗi, không bị bỏ qua: gõ nhầm <code>contian</code> mà được nhận im lặng thì luật <code>contain</code> biến mất mà không ai hay.</p>
-<pre><code>component Order at src/order/**
-boundary Checkout contains Order:
-  contian  Timeout</code></pre>
-<pre><code>⚠ cảnh báo:2: boundary `Checkout` không có verify, đây chỉ là lời hứa
 ✗ lỗi:3: không hiểu khoá `contian` trong boundary
   → có phải `contain`? Khoá hợp lệ: isolation, propagate, contain, retry, timeout, compensate, verify</code></pre>
-    <p><code>except</code> chỉ đi với <code>deny</code>. Một file có hai dòng <code>component A</code>, <code>component B</code> rồi đến dòng thứ ba <code>allow A -&gt; B except B</code> cho:</p>
-<pre><code>✗ lỗi:3: `allow` không dùng được `except`
-  → `except` chỉ có nghĩa với `deny`</code></pre>
-    <p>Cả hai trường hợp, <code>archctl parse</code> trả mã thoát 2. Gõ lệnh này sau mỗi lần sửa tay file luật là cách nhanh nhất để biết mình viết đúng chưa.</p>
+        <p>Khóa lạ là lỗi chứ không bị bỏ qua: nếu được nhận im lặng thì luật <code>contain</code> biến mất mà không ai hay.</p></section>
+        <section data-detail="p2"><pre><code>allow A -> B except B
+
+✗ lỗi:3: `allow` không dùng được `except`
+  → `except` chỉ có nghĩa với `deny`</code></pre></section>
+        <section data-detail="p3"><p>Chạy <code>archctl parse .arch/system.arch</code> sau mỗi lần sửa tay. Lệnh chỉ đọc file luật, không quét mã.</p></section>
+      </div>
+      <figcaption>Hai lỗi người mới hay gặp, và lệnh bắt chúng trước khi chạy check.</figcaption>
+    </figure>
   </section>
 
   <section>
-    <h2>Bản đồ mã nguồn, nếu bạn muốn đọc code</h2>
-    <p>Repo là một workspace Rust với đúng hai crate và 0 gói ngoài (<code>verify no_deps</code> ở bước 11 kiểm điều này).</p>
+    <h2>Giới hạn cần biết</h2>
+    <ul>
+      <li>Chỉ thấy quan hệ đọc được tĩnh (import, một số lời gọi mạng).</li>
+      <li>Agent chạy được shell vẫn ghi được file luật; cổng thật là CI và CODEOWNERS.</li>
+      <li>Hook chỉ có ở Claude Code.</li>
+      <li>Kiểm một file (cả qua hook) báo nhầm bước <code>flow</code> ở file khác là "lạc hậu" (<code>confirmOrder</code>, <code>refund</code> với <code>reserve.ts</code>). Tin kết quả kiểm cả repo.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Đọc code ở đâu</h2>
     <div class="scroll">
-    <table>
-      <thead><tr><th>Đường dẫn</th><th>Vai trò</th><th>Đọc khi nào</th></tr></thead>
-      <tbody>
-        <tr><td><code>crates/archctl/src/main.rs</code></td><td>Các lệnh bạn gõ (<code>check</code>, <code>propose</code>, …)</td><td>Muốn biết lệnh làm gì</td></tr>
-        <tr><td><code>crates/arch-core/src/parser.rs</code>, <code>model.rs</code></td><td>Đọc file <code>.arch</code> thành dữ liệu</td><td>Muốn thêm cú pháp luật</td></tr>
-        <tr><td><code>crates/arch-core/src/scan/</code></td><td>Quét import theo từng ngôn ngữ</td><td>Muốn hỗ trợ ngôn ngữ mới</td></tr>
-        <tr><td><code>crates/arch-core/src/check.rs</code></td><td>So đồ thị import với luật</td><td>Muốn hiểu vì sao một vi phạm được báo</td></tr>
-        <tr><td><code>crates/arch-core/src/protocol.rs</code></td><td>Đề xuất, duyệt, từ chối</td><td>Bước 7</td></tr>
-        <tr><td><code>crates/archctl/src/serve.rs</code>, <code>ui.html</code></td><td>Máy chủ và giao diện sơ đồ</td><td>Bước 10</td></tr>
-        <tr><td><code>.arch/system.arch</code></td><td>Luật của chính archctl, viết tay</td><td>Ví dụ thật nhất; một test chạy <code>check</code> lên repo, nên <code>use</code> sai hướng làm <code>cargo test</code> đỏ</td></tr>
-        <tr><td><code>docs/</code></td><td>Mô tả sâu từng phần (<code>check.md</code>, <code>protocol.md</code>, <code>adopt.md</code>, <code>ci.md</code>…)</td><td>Cần chi tiết hơn trang này</td></tr>
-        <tr><td><code>examples/</code></td><td>Ba dự án mẫu: <code>shop</code> (TypeScript), <code>sensor</code> (Rust, C, Python, Go), <code>ml</code></td><td>Muốn thử ngôn ngữ khác</td></tr>
-        <tr><td><code>bench/</code></td><td>Bộ đo trên 36 repo thật và các chương trình đối chứng</td><td>Muốn biết độ tin cậy</td></tr>
-      </tbody>
-    </table>
+      <table>
+        <thead><tr><th>Đường dẫn</th><th>Lo việc gì</th></tr></thead>
+        <tbody>
+          <tr><td><code>crates/archctl/src/main.rs</code></td><td>Các lệnh, cách in vi phạm, hook</td></tr>
+          <tr><td><code>crates/archctl/src/setup.rs</code></td><td><code>init</code>, <code>baseline</code>, <code>verify</code>, nội dung <code>.claude/settings.json</code></td></tr>
+          <tr><td><code>crates/archctl/src/proto.rs</code></td><td><code>propose</code>, <code>block</code>, <code>accept</code>, <code>reject</code></td></tr>
+          <tr><td><code>crates/archctl/src/serve.rs</code>, <code>ui.html</code></td><td>Máy chủ và sơ đồ của <code>serve</code></td></tr>
+          <tr><td><code>crates/arch-core/src/parser.rs</code>, <code>model.rs</code></td><td>Đọc file luật</td></tr>
+          <tr><td><code>crates/arch-core/src/scan/</code>, <code>check.rs</code></td><td>Quét import từng ngôn ngữ, đối chiếu với luật</td></tr>
+          <tr><td><code>templates/ARCHITECTURE.md</code></td><td>Hướng dẫn cho agent mà <code>init</code> chép vào dự án</td></tr>
+          <tr><td><code>docs/*.md</code>, <code>examples/</code></td><td>Mô tả sâu từng phần; ba dự án mẫu: shop, sensor, ml</td></tr>
+        </tbody>
+      </table>
     </div>
-    <p class="note">Trạng thái công việc ở <code>PLAN.md</code> mục §0.</p>
   </section>
 
-  <section>
-    <h2>Việc nên làm tiếp</h2>
-    <ol>
-      <li>Làm bước 1 đến 5 trong 10 phút để quen màn hình <code>check</code>.</li>
-      <li>Chạy <code>init --from-code</code> trên một dự án nhỏ thật của bạn (với <code>--no-hooks</code> lần đầu) và chỉ nâng 2 đến 3 component lên <code>#accepted</code>.</li>
-      <li>Khi quen, bỏ <code>--no-hooks</code> để Claude Code tự nhắc, và thêm hai dòng CI ở bước 11.</li>
-    </ol>
-    <p class="note">Giới hạn cần nhớ: archctl chỉ thấy cạnh nào đọc được tĩnh (import, một số kiểu gọi qua mạng); cạnh chỉ có lúc chạy thì không thấy. Danh sách đầy đủ ở mục "Giới hạn đã biết" của <code>README.md</code>.</p>
-  </section>
-
-  <footer data-phan="nguon">
+  <footer data-section="sources">
     <h2>Nguồn</h2>
     <ul>
-      <li><code>README.md</code> (cả file), <code>.arch/system.arch</code>, <code>examples/shop/.arch/system.arch</code>, <code>docs/protocol.md</code>, <code>docs/adopt.md</code>, <code>docs/serve.md</code>, <code>docs/declarations.md</code>, <code>docs/api.md</code>, <code>docs/infra.md</code>, <code>docs/check.md</code> (mục <code>store owned_by</code>), <code>PLAN.md</code> §0.</li>
-      <li>Phần cú pháp (18/11/2026): <code>crates/arch-core/src/parser.rs</code> (từ khoá, chú thích, các dạng dòng), <code>crates/arch-core/src/model.rs</code> (mặc định <code>@human #accepted</code>, trạng thái có hiệu lực), <code>crates/arch-core/src/validate.rs</code> (sáu loại <code>invariant</code>). Mỗi ví dụ là một file tạm, đã chạy <code>archctl parse</code>: 11 file thoát 0 không lỗi không cảnh báo, 2 file cố ý sai thoát 2 với đúng thông báo in trên trang.</li>
-      <li>Bước 10 (18/11/2026): viết theo <code>docs/serve.md</code> và <code>crates/archctl/src/ui.html</code> (tên nút, hộp xác nhận <code>#locked</code>, câu "Đã huỷ"), dòng địa chỉ theo <code>crates/archctl/src/serve.rs:102</code>.</li>
-      <li>Lệnh đã chạy ngày 16/11/2026 với <code>archctl 0.1.1</code> trên bản sao <code>examples/shop</code> (thư mục tạm ngoài repo): <code>check</code>, <code>check --json</code>, <code>scan</code>, <code>propose</code>, <code>proposals</code>, <code>reject</code>, <code>accept</code>, <code>export</code>, <code>init --from-code --no-hooks</code>, <code>baseline</code>, <code>check --hook</code>, <code>parse</code>; trong repo archctl: <code>check</code> (0 vi phạm), <code>verify no_deps</code> (đạt), <code>diff</code>, và <code>serve</code> (trả HTTP 200).</li>
-      <li>Chưa chạy: <code>block</code>, <code>init</code> có sinh hook, <code>verify</code> với lệnh <code>npm</code> của shop (dự án mẫu không có <code>package.json</code>), <code>export --out</code>, và bấm thử từng nút của <code>serve</code> bằng tay (bước 10 viết theo tài liệu và mã giao diện, không theo một lần bấm thật).</li>
+      <li>Lệnh chạy ngày 21/12/2026 bằng bản dựng từ commit <code>9f231b8</code> (0.1.2, chưa phát hành) trên bản sao <code>examples/shop</code> ngoài repo: <code>archctl</code> (trợ giúp), <code>check</code>, <code>check &lt;file&gt;</code>, <code>check --strict</code> (thoát 1), <code>scan</code>, <code>propose</code>, <code>proposals</code>, <code>reject</code>, <code>propose</code> lại, <code>block</code>, <code>accept</code>, <code>baseline</code>, <code>check --hook</code> (thoát 0), <code>init --from-code</code> có hook, <code>init</code> lần hai (thoát 64), <code>export --violations</code>, <code>diff</code>, <code>parse</code> hai file sai (thoát 2), <code>serve</code> (trang 200; <code>/api/model</code> 403 không khóa, 200 có khóa). Trong repo archctl: <code>verify no_deps</code>.</li>
+      <li>Mã thoát đọc từ <code>crates/archctl/src/main.rs</code> (<code>cmd_check</code>), <code>proto.rs</code>, <code>setup.rs</code> (<code>verify</code>) và phần "Mã thoát" của trợ giúp.</li>
+      <li>Bảng cú pháp: <code>docs/declarations.md</code>, <code>parser.rs</code>; các ví dụ cú pháp đã qua <code>archctl parse</code> ngày 18/11/2026 (bản trước của trang này).</li>
+      <li>Chưa bấm thử từng nút của <code>serve</code>; phần đó viết theo <code>docs/serve.md</code> và <code>ui.html</code>.</li>
     </ul>
   </footer>
 </main>
-</body>
-</html>
+<script data-base>
+/* Runtime sơ đồ động của reader-page; check_page.py --base-css chèn vào cuối trang. Không thư viện ngoài.
+   <figure data-diagram>: thêm thanh chạy, dừng, bước trước, bước sau; tự chạy một lượt khi cuộn tới.
+   [data-node="id"] bấm được, hiện [data-detail="id"]. [data-edge="a>b"]: chấm chạy dọc cạnh SVG.
+   .steps > li[data-step="a a>b"]: các bước; không có thì mỗi node một bước. [data-at="2 | 2+ | 1-3"]: chỉ hiện ở bước đó.
+   prefers-reduced-motion: không tự chạy, không chấm chạy. Không JS: mọi bước và chi tiết vẫn hiện. */
+{
+  const NS = "http://www.w3.org/2000/svg";
+  const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const ease = k => (k < 0.5 ? 2 * k * k : 1 - ((-2 * k + 2) ** 2) / 2);
+  const inStep = (spec, n) => spec.split(/[\s,]+/).filter(Boolean).some(t => {
+    const m = t.match(/^(\d+)(?:(\+)|-(\d+))?$/);
+    return m && n >= +m[1] && n <= (m[2] ? Infinity : m[3] ? +m[3] : +m[1]);
+  });
+  const button = (label, glyph) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.setAttribute("aria-label", label);
+    b.title = label;
+    b.textContent = glyph;
+    return b;
+  };
+
+  const runToken = path => {
+    if (still() || typeof path.getTotalLength !== "function") return;
+    const len = path.getTotalLength();
+    const dot = document.createElementNS(NS, "circle");
+    dot.setAttribute("r", "5");
+    dot.setAttribute("class", "token");
+    path.parentNode.appendChild(dot);
+    const t0 = performance.now();
+    const tick = now => {
+      const k = Math.min(1, (now - t0) / 900);
+      const p = path.getPointAtLength(len * ease(k));
+      dot.setAttribute("cx", p.x);
+      dot.setAttribute("cy", p.y);
+      if (k < 1) requestAnimationFrame(tick);
+      else dot.remove();
+    };
+    requestAnimationFrame(tick);
+  };
+
+  const setup = fig => {
+    const own = sel => [...fig.querySelectorAll(sel)].filter(el => el.parentElement.closest("[data-diagram]") === fig);
+    const nodes = new Map(own("[data-node]").map(n => [n.dataset.node, n]));
+    const edges = new Map(own("[data-edge]").map(e => [e.dataset.edge, e]));
+    const details = new Map(own("[data-detail]").map(d => [d.dataset.detail, d]));
+    const timed = own("[data-at]");
+    const listed = own(".steps > li[data-step]");
+    const ids = [...nodes.keys()];
+    const steps = listed.length
+      ? listed.map(li => ({ el: li, refs: li.dataset.step.split(/\s+/).filter(Boolean) }))
+      : ids.map((id, i) => ({ el: nodes.get(id), refs: i ? [`${ids[i - 1]}>${id}`, id] : [id] }));
+    if (!steps.length) return;
+
+    const bar = document.createElement("div");
+    bar.className = "diagram-bar";
+    const prev = button("Bước trước", "‹");
+    const play = button("Chạy", "▶\uFE0E");
+    const next = button("Bước sau", "›");
+    const count = document.createElement("span");
+    count.className = "diagram-count";
+    count.setAttribute("aria-live", "polite");
+    bar.append(prev, play, next, count);
+    const box = own(".details")[0];
+    const anchor = own(".steps")[0] || box || own("figcaption")[0];
+    if (anchor) anchor.before(bar);
+    else fig.append(bar);
+    if (box) box.setAttribute("aria-live", "polite");
+
+    let cur = 0;
+    let timer = 0;
+    const showDetail = id => {
+      if (!details.has(id)) return;
+      details.forEach((d, k) => d.classList.toggle("is-shown", k === id));
+      nodes.forEach((n, k) => n.classList.toggle("is-picked", k === id));
+    };
+    const show = (i, moving) => {
+      cur = (i + steps.length) % steps.length;
+      const seen = new Set();
+      steps.slice(0, cur).forEach(s => s.refs.forEach(r => seen.add(r)));
+      const now = new Set(steps[cur].refs);
+      now.forEach(r => r.includes(">") && seen.add(r.split(">")[0]));  // nút nguồn của cạnh đang chạy: đã đi qua
+      nodes.forEach((n, k) => {
+        n.classList.toggle("is-on", now.has(k));
+        n.classList.toggle("is-past", !now.has(k) && seen.has(k));
+      });
+      edges.forEach((e, k) => {
+        e.classList.toggle("is-on", now.has(k));
+        e.classList.toggle("is-past", !now.has(k) && seen.has(k));
+      });
+      steps.forEach((s, k) => {
+        s.el.classList.toggle("is-step", k === cur);
+        if (k === cur) s.el.setAttribute("aria-current", "step");
+        else s.el.removeAttribute("aria-current");
+      });
+      timed.forEach(el => el.classList.toggle("at-off", !inStep(el.dataset.at, cur + 1)));
+      const focus = [...steps[cur].refs].reverse().map(r => r.split(">").pop()).find(r => details.has(r));
+      if (focus) showDetail(focus);
+      count.textContent = `${cur + 1} / ${steps.length}`;
+      if (moving) {
+        steps[cur].refs.forEach(r => edges.has(r) && runToken(edges.get(r)));
+        const target = nodes.get(steps[cur].refs.find(r => nodes.has(r)));
+        if (target && !still()) {
+          target.classList.remove("is-arriving");
+          void target.getBoundingClientRect();
+          target.classList.add("is-arriving");
+        }
+      }
+    };
+    const stop = () => {
+      clearTimeout(timer);
+      timer = 0;
+      fig.classList.remove("is-playing");
+      play.textContent = "▶\uFE0E";
+      play.setAttribute("aria-label", "Chạy");
+      play.title = "Chạy";
+    };
+    const wait = () => 1600 + Math.min(3400, steps[cur].el.textContent.trim().length * 35);
+    const tick = () => {
+      if (cur >= steps.length - 1) return stop();
+      show(cur + 1, true);
+      timer = setTimeout(tick, wait());
+    };
+    const start = () => {
+      stop();
+      fig.classList.add("is-playing");
+      play.textContent = "❚❚";
+      play.setAttribute("aria-label", "Dừng");
+      play.title = "Dừng";
+      if (cur >= steps.length - 1) show(0, true);
+      timer = setTimeout(tick, wait());
+    };
+
+    play.addEventListener("click", () => (timer ? stop() : start()));
+    prev.addEventListener("click", () => { stop(); show(cur - 1, true); });
+    next.addEventListener("click", () => { stop(); show(cur + 1, true); });
+    fig.addEventListener("keydown", e => {
+      if (e.target.closest("input, textarea, select")) return;
+      if (e.key === "ArrowRight") { stop(); show(cur + 1, true); e.preventDefault(); }
+      if (e.key === "ArrowLeft") { stop(); show(cur - 1, true); e.preventDefault(); }
+    });
+    const pick = (el, act) => {
+      el.setAttribute("tabindex", "0");
+      el.setAttribute("role", "button");
+      el.addEventListener("click", act);
+      el.addEventListener("keydown", e => {
+        if (e.key === "Enter" || e.key === " ") { act(); e.preventDefault(); }
+      });
+    };
+    nodes.forEach((n, id) => {
+      if (!n.hasAttribute("aria-label")) n.setAttribute("aria-label", n.textContent.trim().replace(/\s+/g, " "));
+      pick(n, () => {
+        stop();
+        const k = steps.findIndex(s => s.refs.includes(id));
+        if (k >= 0 && k !== cur) show(k, true);
+        showDetail(id);
+      });
+    });
+    if (listed.length) listed.forEach((li, k) => pick(li, () => { stop(); show(k, true); }));
+
+    fig.classList.add("is-live");
+    show(0, false);
+    if (!still() && "IntersectionObserver" in window) {
+      const seenOnce = new IntersectionObserver(entries => {
+        if (entries.some(e => e.isIntersecting)) {
+          seenOnce.disconnect();
+          start();
+        }
+      }, { rootMargin: "0px 0px -30% 0px" });  // đỉnh hình vào 70% trên của màn hình; hình cao mấy cũng chạy
+      seenOnce.observe(fig);
+    }
+  };
+
+  document.querySelectorAll("[data-diagram]").forEach(setup);
+}
+</script>
