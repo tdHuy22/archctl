@@ -418,6 +418,8 @@ impl Lexer<'_> {
             }
             self.i += 1;
         }
+        // `\` là ký tự cuối file.
+        self.i = self.i.min(self.cs.len());
     }
 
     /// Rust `r"..."`, `r#"..."#`, `r##"..."##`.

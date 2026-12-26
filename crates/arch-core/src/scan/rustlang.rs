@@ -237,12 +237,12 @@ impl Scopes {
 
     /// `mod x;` nằm trong một khối thì khối đó là macro (`cfg_if!`), vì trong
     /// thân hàm không khai được module có file riêng: tên thuộc về module.
-    fn declare_in_module(&mut self, name: &str, target: Target) {
+    fn declare_in_module(&mut self, name: &str, public: bool, target: Target) {
         let mut at = self.current();
         while let Some(outer) = self.outer[at] {
             at = outer;
         }
-        self.names[at].entry(name.to_string()).or_insert(Entry { target: Some(target), public: true });
+        self.names[at].entry(name.to_string()).or_insert(Entry { target: Some(target), public });
     }
 
     fn in_block(&self) -> bool {
@@ -425,11 +425,12 @@ fn walk(toks: &[Token]) -> Walked {
                 };
                 let path = from_file_module(&format!("self::{name}"), &names);
                 let target = Target { path: path.clone(), used: false };
-                scopes.declare(name, is_public(toks, i), Some(target.clone()));
+                let public = is_public(toks, i);
+                scopes.declare(name, public, Some(target.clone()));
                 i += 2;
                 if scopes.in_block() {
                     if is_punct(toks, i, ';') {
-                        scopes.declare_in_module(name, target);
+                        scopes.declare_in_module(name, public, target);
                     } else {
                         scopes.loose.insert(name.to_string());
                     }
@@ -564,6 +565,10 @@ fn path_start(toks: &[Token], i: usize, word: &str) -> Option<bool> {
     if i >= 2 && is_punct(toks, i - 1, ':') && is_punct(toks, i - 2, ':') {
         // `<T>::a::b`, `Vec::<T>::a::b` nối tiếp một kiểu; `::a::b` là crate `a`.
         return (i < 3 || !closes_type(toks, i - 3)).then_some(true);
+    }
+    // `#krate::x` trong `quote!`.
+    if i >= 1 && is_punct(toks, i - 1, '#') {
+        return None;
     }
     let crate_like = first.starts_with(|c: char| c.is_lowercase() || c == '_');
     (crate_like && !PRIMITIVES.contains(&first) && !TOOLS.contains(&first)).then_some(false)

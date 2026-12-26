@@ -213,6 +213,10 @@ function over(a: string): void
 if (1) {
   x() // §-
 }
+const h = function (a)
+{
+  y() // §h
+}
 setup(x)
 {
   y() // §-
@@ -228,6 +232,9 @@ class A {
     kiem(
         "a.rs",
         "impl Tr for (P, Q) {
+    fn f() { } // §Tr::f
+}
+impl Tr for fn(u8) -> u8 {
     fn f() { } // §Tr::f
 }
 impl Tr for [P] {

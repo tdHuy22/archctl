@@ -936,3 +936,18 @@ fn rust_ham_trung_ten_khong_che_module() {
     assert!(Lang::Rust.imports("fn z() { if x > ::b::C {} }").iter().any(|i| i.spec == "::b::C"));
     assert!(Lang::Rust.imports("fn z() { <Vec<[u8; 3]>>::b::c(); }").is_empty());
 }
+
+/// File cụt ở mọi chỗ trong `${…}` thì không sập.
+#[test]
+fn ts_file_cut_trong_template_khong_sap() {
+    let src = "import './z'\nconst s = `${/a\\[b]\\/c/.test(`x${'\\n'}`) /* c */ // d\n / 2}\\``";
+    for end in 13..=src.len() {
+        assert_eq!(Lang::TypeScript.imports(&src[..end]).len(), 1, "{}", &src[..end]);
+    }
+}
+
+/// `#ident::x` trong `quote!` là biến của macro, không phải crate.
+#[test]
+fn rust_bien_cua_quote_khong_phai_crate() {
+    assert!(Lang::Rust.imports("fn f() { quote! { #krate::x() } }").is_empty());
+}

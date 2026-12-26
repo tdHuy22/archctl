@@ -652,7 +652,7 @@ cho `null`. Tên này chỉ để tìm chỗ, không quyết định vi phạm n
 | --- | --- | --- |
 | Python | `ast` của CPython | 508 file, 7 826 hàm: khớp hết |
 | Go | Universal Ctags 6.2.1 | 27 file, 225 hàm: khớp hết |
-| JS, TS | parser của TypeScript 5.9.3 | 6 000 file: khớp 36 220 hàm, thiếu 305, thừa 250 (phần lớn là `f: () => () => { … }`, hàm trong mang tên hàm ngoài) |
+| JS, TS | parser của TypeScript 5.9.3 | 6 000 file: khớp 36 018 hàm, thiếu 290, thừa 241 (phần lớn là `f: () => () => { … }`, hàm trong mang tên hàm ngoài) |
 | C, C++ | Universal Ctags | 31 file, 231 hàm: thiếu 1 |
 | Rust | Universal Ctags, chỉ tên và dòng đầu | 673 file: khớp 14 848; phần lệch còn lại xem qua mẫu là khai báo không có thân và chỗ ctags đọc sót |
 | Java | Universal Ctags | mới 12 file, chủ yếu là file mẫu: lệch còn lại là phương thức không có thân và lớp ẩn danh |

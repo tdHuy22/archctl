@@ -7,7 +7,7 @@
 
 use crate::jsonc;
 use crate::scan::lexer::{Tok, Token};
-use crate::scan::{Import, Lang, ModuleNames};
+use crate::scan::{Import, Lang, ModuleName, ModuleNames};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -833,16 +833,28 @@ impl Resolver {
             other => self.rust_crates.iter().find(|c| c.name == other).map(|c| format!("{}/lib.rs", c.src)),
         };
         let from_root = start.is_some();
-        if let Some(root) = start
-            && let Some(first) = parts.get(1)
-            && let Some(path) = self.alias_in(&root, "self", first)
+        // `mod q; pub use q::*;`, `mod q { … } use q::*;`: tính từ module này.
+        if !from_root
+            && !matches!(parts[0], "self" | "super")
+            && let Some(ModuleName { path: Some(path), .. }) =
+                self.module_names_of(from).modules.get("self").and_then(|m| m.names.get(parts[0]))
+            && path != parts[0]
         {
-            return GlobTarget::Alias(root, [&[path.as_str()], &parts[2..]].concat().join("::"));
+            return GlobTarget::Alias(from.to_string(), [&[path.as_str()], &parts[1..]].concat().join("::"));
+        }
+        if let Some(root) = &start
+            && let Some(first) = parts.get(1)
+            && let Some(path) = self.alias_in(root, "self", first)
+        {
+            return GlobTarget::Alias(root.clone(), [&[path.as_str()], &parts[2..]].concat().join("::"));
         }
         let Resolved::Path(file) = self.glob_module(from, glob) else { return GlobTarget::Unknown };
-        if !file.ends_with(".rs") {
-            return GlobTarget::Unknown;
-        }
+        // Crate anh em mà không ra module nào có file: tìm trong file gốc của nó.
+        let file = match start {
+            Some(root) if !file.ends_with(".rs") => root,
+            _ if !file.ends_with(".rs") => return GlobTarget::Unknown,
+            _ => file,
+        };
         let skip = parts.iter().take_while(|p| matches!(**p, "self" | "super")).count().max(usize::from(from_root));
         parts.drain(..skip);
         // Bao nhiêu đoạn đầu đã là đường dẫn của chính file.

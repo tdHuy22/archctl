@@ -333,7 +333,7 @@ fn rust_edition_2015_hai_cham_dan_dau_la_goc_crate() {
 /// Glob trỏ vào `mod` viết lồng thì lấy tên của `mod` đó, không phải của file.
 #[test]
 fn rust_glob_vao_mod_long_va_mod_trong_macro() {
-    let law = "component A at src/a.rs, src/m.rs, src/x.rs, src/p.rs @human #accepted\n\
+    let law = "component A at src/a.rs, src/m.rs, src/x.rs, src/p.rs, src/q.rs @human #accepted\n\
                component B at src/b.rs @human #accepted\n\
                component L at src/log.rs @human #accepted\n\
                component R at src/m/redis.rs @human #accepted\n\
@@ -343,7 +343,7 @@ fn rust_glob_vao_mod_long_va_mod_trong_macro() {
         ("Cargo.toml", "[package]\nname = \"app\"\nedition = \"2021\"\n[dependencies]\nlog = \"1\"\n"),
         (
             "src/lib.rs",
-            "extern crate redis as r;\nmod a; mod b; mod c; mod m; mod x; mod log; mod p; mod real;\n\
+            "extern crate redis as r;\nmod a; mod b; mod c; mod m; mod x; mod log; mod p; mod q; mod real;\n\
              pub mod prelude { pub use crate::c::q; pub use crate::b as store; use crate::b as hidden; }\n\
              pub use real as other;\n",
         ),
@@ -359,8 +359,45 @@ fn rust_glob_vao_mod_long_va_mod_trong_macro() {
         ("src/x.rs", "fn z() {\n    r::x();\n}\n"),
         ("src/real.rs", "pub use crate::b as store;\n"),
         ("src/p.rs", "use crate::other::*;\nfn z() {\n    store::g();\n}\n"),
+        // `mod redis;` riêng tư của `m`: glob không đưa ra, nên đây là crate.
+        ("src/q.rs", "use crate::m::*;\nfn z() {\n    redis::x();\n}\n"),
     ];
-    let want = [("src/a.rs", "B", 4), ("src/m.rs", "R", 3), ("src/p.rs", "B", 3), ("src/x.rs", "Redis", 2)];
+    let want = [("src/a.rs", "B", 4), ("src/m.rs", "R", 3), ("src/p.rs", "B", 3), ("src/q.rs", "Redis", 3), ("src/x.rs", "Redis", 2)];
     let want: Vec<_> = want.iter().map(|(f, t, l)| (f.to_string(), t.to_string(), *l)).collect();
     assert_eq!(vi_pham("rust-glob-long", &files, law), want);
+}
+
+/// `mod q; pub use q::*;`: glob tính từ module viết nó, không phải từ gốc crate.
+#[test]
+fn rust_glob_tuong_doi_va_glob_ca_crate() {
+    let law = "component A at src/a.rs, src/e.rs, src/i.rs, src/main.rs @human #accepted\n\
+               component B at src/b.rs @human #accepted\n\
+               component C at src/c.rs @human #accepted\n\
+               deny A -> B, C @human #accepted\n";
+    let files = [
+        ("Cargo.toml", "[package]\nname = \"app\"\nedition = \"2021\"\n"),
+        (
+            "src/lib.rs",
+            "mod a; pub mod b; mod c; mod e; mod i; mod p; mod types;\n\
+             mod real { pub use crate::b as store; }\npub use real as prelude;\n",
+        ),
+        ("src/main.rs", "use app::*;\nfn main() {\n    b::g();\n}\n"),
+        ("src/p/mod.rs", "mod types; mod q; pub use types::*; pub use q::*;\n"),
+        ("src/p/types.rs", "pub mod inner { pub fn g() {} }\n"),
+        ("src/p/q.rs", "pub use crate::b as shop;\n"),
+        // Trùng tên với `p::types`, và cũng có `inner`.
+        ("src/types.rs", "pub use crate::c as inner;\n"),
+        ("src/a.rs", "use crate::p::*;\nfn z() {\n    inner::g();\n    shop::g();\n}\n"),
+        ("src/e.rs", "use crate::prelude::*;\nfn z() {\n    store::g();\n}\n"),
+        ("src/i.rs", "mod own { pub use crate::b as mine; }\nuse own::*;\nfn z() {\n    mine::g();\n}\n"),
+        ("src/b.rs", ""),
+        ("src/c.rs", ""),
+    ];
+    let want = [("src/a.rs", 4), ("src/e.rs", 3), ("src/main.rs", 3)];
+    let mut got = vi_pham("rust-glob-tuong-doi", &files, law);
+    // Cùng đích với câu `use` ở dòng 1 thì gộp vào dòng đó.
+    assert!(got.iter().any(|v| v.0 == "src/i.rs"), "{got:?}");
+    let want: Vec<_> = want.iter().map(|(f, l)| (f.to_string(), "B".to_string(), *l)).collect();
+    got.retain(|v| v.0 != "src/i.rs");
+    assert_eq!(got, want);
 }

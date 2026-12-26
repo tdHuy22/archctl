@@ -459,7 +459,7 @@ pub fn rust_bindings(src: &str) -> Vec<(String, String)> {
     rustlang::bindings(&lexer::lex(src, &Lang::Rust.config()))
 }
 
-pub use rustlang::ModuleNames;
+pub use rustlang::{ModuleName, ModuleNames};
 
 /// Mọi tên ở tầng ngoài cùng của một file Rust mà `use …::*` từ nơi khác có
 /// thể lấy: module con, tên nhập bằng `use`, và glob của chính nó.

@@ -236,6 +236,7 @@ fn impl_type(toks: &[Token], from: usize) -> Option<String> {
             // `for (A, B)`, `for [T]`: kiểu không có tên, gọi theo trait.
             Tok::Punct('(' | '[') if angle == 0 && name.is_none() => break,
             Tok::Word(w) if angle == 0 => match w.as_str() {
+                "fn" => break,
                 "for" => tr = name.take(),
                 "where" => break,
                 "dyn" | "mut" | "const" | "unsafe" => {}
@@ -258,6 +259,8 @@ fn before_brace(lang: Lang, toks: &[Token], brace: usize, member: bool) -> Open 
         && brace > 0
         && is(toks, brace - 1, ')')
         && toks[brace - 1].line != toks[brace].line
+        && !opening(toks, brace - 1, brace.saturating_sub(MAX_BACK))
+            .is_some_and(|p| (p.saturating_sub(2)..p).any(|k| word(toks, k) == Some("function")))
     {
         return Open::Other;
     }
