@@ -3061,8 +3061,8 @@ fn plan_paths(root: &str, single: bool) -> Vec<String> {
 fn apply_plans(shared: &Shared<'_>, files: &[String], names: &[String], t: &mut terraform::Out) {
     let roots = t.roots.clone();
     let single = roots.len() == 1;
-    let receipts = read_in(shared.root, crate::verify::RECEIPTS_FILE, 1 << 20)
-        .map(|s| crate::verify::parse(&s))
+    let receipts = read_in(shared.root, super::receipt::RECEIPTS_FILE, 1 << 20)
+        .map(|s| super::receipt::parse(&s))
         .unwrap_or_default();
     // Biên nhận đạt của một lệnh khai là ghi plan, mang băm `.tf` hiện tại và
     // băm plan cùng mã module tải về hiện tại. Lệnh khác ghi đè plan sau đó

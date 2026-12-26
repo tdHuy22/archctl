@@ -857,3 +857,19 @@ fn fields_text(fields: &[Field]) -> String {
         .collect::<Vec<_>>()
         .join("; ")
 }
+
+/// Dấu vân tay của luật. Mọi đầu ra đều in nó ra, để agent biết kiến trúc đã
+/// đổi kể từ lần kiểm trước và cần đọc lại.
+///
+/// Băm **mô hình đã chuẩn hoá**, không phải văn bản: thêm một dòng chú thích
+/// hay đổi thứ tự khai báo thì hash phải giữ nguyên. Báo "kiến trúc đã đổi"
+/// khi không có gì đổi là kêu sói, và agent sẽ học cách phớt lờ cảnh báo.
+///
+/// 128 bit đầu của SHA-256: biên nhận `verify` và `diff` dựa vào nó, nên phải
+/// không dò được bản luật khác cùng hash. FNV gập 32 bit thì vài phút trên
+/// laptop (claude-security F8, F10).
+pub fn arch_hash(doc: &Document) -> String {
+    let mut digest = crate::base::sha256::hex(doc.canonical().as_bytes());
+    digest.truncate(32);
+    digest
+}

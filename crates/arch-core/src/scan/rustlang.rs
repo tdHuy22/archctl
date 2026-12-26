@@ -13,6 +13,7 @@
 
 use super::Import;
 use super::lexer::{Tok, Token};
+use std::collections::{HashMap, HashSet};
 
 /// Một lá của cây `use`: đường dẫn tới thứ được nhập, và tên nó mang trong phạm
 /// vi. `None` khi là `*` hoặc `as _` — không đưa tên nào vào.
@@ -26,12 +27,29 @@ struct Leaf {
 }
 
 pub fn extract(toks: &[Token]) -> Vec<Import> {
-    leaves(toks)
-        .into_iter()
-        .filter(|l| !l.path.is_empty())
-        .map(|l| Import::local(l.path, l.line))
-        .collect()
+    let (leaves, direct) = walk(toks);
+    let mut out: Vec<Import> =
+        leaves.into_iter().filter(|l| !l.path.is_empty()).map(|l| Import::local(l.path, l.line)).collect();
+    let mut seen: HashSet<String> = out.iter().map(|i| i.spec.clone()).collect();
+    for import in direct {
+        // `use a::b` đã nói thì `::a::b()` viết thẳng không nói thêm gì.
+        if !seen.contains(import.spec.trim_start_matches(':')) && seen.insert(import.spec.clone()) {
+            out.push(import);
+        }
+    }
+    // Sắp ổn định: các lá của cùng một `use` giữ thứ tự viết.
+    out.sort_by_key(|i| i.line);
+    out
 }
+
+/// Kiểu có sẵn cũng viết được `u32::MAX`, `str::from_utf8`.
+const PRIMITIVES: &[&str] = &[
+    "bool", "char", "str", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
+    "f16", "f32", "f64", "f128",
+];
+
+/// `#[rustfmt::skip]`, `#[allow(clippy::all)]`: tên công cụ, không phải crate.
+const TOOLS: &[&str] = &["rustfmt", "clippy", "rustdoc", "miri", "diagnostic"];
 
 /// `(tên, đường dẫn)` cho mọi tên mà một `use` đưa vào phạm vi, kể cả `use`
 /// trong thân hàm hay `mod` lồng, sau khi bung ngoặc nhọn: `use
@@ -48,7 +66,94 @@ pub fn bindings(toks: &[Token]) -> Vec<(String, String)> {
 }
 
 fn leaves(toks: &[Token]) -> Vec<Leaf> {
-    let mut out = Vec::new();
+    walk(toks).0
+}
+
+/// Tên khai trong từng cặp `{ }`. Tên ở khối trong che tên ở khối ngoài, và
+/// dừng ở ranh giới module: tên của `mod t { }` không thấy được từ ngoài, và
+/// `mod t { }` không thấy tên của module chứa nó.
+///
+/// Không theo ranh giới này thì một mock cùng tên trong `mod tests` đủ để che
+/// một crate ở cả file.
+struct Scopes {
+    /// Phạm vi ngoài của mỗi phạm vi; `None` ở gốc file và ở thân `mod`.
+    outer: Vec<Option<usize>>,
+    open: Vec<usize>,
+    /// Tên → đường dẫn mà nó đại diện (tên nhập bằng `use`, module con), hay
+    /// `None`: kiểu khai tại chỗ.
+    names: Vec<HashMap<String, Option<Target>>>,
+}
+
+#[derive(Clone)]
+struct Target {
+    path: String,
+    /// Do `use` đưa vào, và câu `use` đó đã là một phụ thuộc.
+    used: bool,
+}
+
+impl Scopes {
+    fn new() -> Self {
+        Scopes { outer: vec![None], open: vec![0], names: vec![HashMap::new()] }
+    }
+
+    fn current(&self) -> usize {
+        self.open.last().copied().unwrap_or(0)
+    }
+
+    /// Quá [`MAX_SCOPES`] tầng thì dùng chung phạm vi đang mở, để việc tra tên
+    /// không dài theo độ lồng của mã đối kháng.
+    fn enter(&mut self, module: bool) {
+        let mut at = self.current();
+        if self.open.len() < MAX_SCOPES {
+            self.outer.push((!module).then_some(at));
+            self.names.push(HashMap::new());
+            at = self.outer.len() - 1;
+        }
+        self.open.push(at);
+    }
+
+    fn leave(&mut self) {
+        if self.open.len() > 1 {
+            self.open.pop();
+        }
+    }
+
+    fn declare(&mut self, name: &str, target: Option<Target>) {
+        let at = self.current();
+        let slot = self.names[at].entry(name.to_string()).or_default();
+        if target.is_some() {
+            *slot = target;
+        }
+    }
+
+    fn find(&self, from: usize, name: &str) -> Option<&Option<Target>> {
+        let mut at = Some(from);
+        while let Some(scope) = at {
+            if let Some(found) = self.names[scope].get(name) {
+                return Some(found);
+            }
+            at = self.outer[scope];
+        }
+        None
+    }
+}
+
+/// Lá của mọi câu `use`, và mọi đường dẫn viết thẳng ngoài `use`:
+/// `crate::b::g()`, `x: super::T`, `serde_json::json!(…)`.
+///
+/// Với `crate::`, `self::`, `super::` thì chắc chắn. Với `a::b`, tra `a` theo
+/// phạm vi: tên nhập bằng `use` thì thay bằng đường dẫn đã nhập (`use
+/// crate::net; net::http::f()` là `crate::net::http::f`), module con thì
+/// thành `self::a`, kiểu khai tại chỗ thì bỏ, còn lại là crate `a`. Tên mở đầu
+/// bằng chữ hoa là kiểu, không phải crate.
+///
+/// Còn sót một loại không phân biệt được trong một file: tên tới từ `use
+/// super::*`. Nên `a::b` được ghi là `::a::b` — "crate `a`" — để bước phân
+/// giải đối chiếu với `Cargo.toml` và bỏ khi không có crate nào như vậy.
+fn walk(toks: &[Token]) -> (Vec<Leaf>, Vec<Import>) {
+    let mut out: Vec<Leaf> = Vec::new();
+    let mut direct: Vec<Direct> = Vec::new();
+    let mut scopes = Scopes::new();
     let mut depth = 0usize;
     // `mod tên { ... }` đang mở, kèm độ sâu ngoặc ngay bên ngoài nó.
     let mut inline: Vec<(String, usize)> = Vec::new();
@@ -57,11 +162,13 @@ fn leaves(toks: &[Token]) -> Vec<Leaf> {
         let word = match &toks[i].tok {
             Tok::Punct('{') => {
                 depth += 1;
+                scopes.enter(false);
                 i += 1;
                 continue;
             }
             Tok::Punct('}') => {
                 depth = depth.saturating_sub(1);
+                scopes.leave();
                 if inline.last().is_some_and(|(_, outer)| *outer == depth) {
                     inline.pop();
                 }
@@ -74,16 +181,34 @@ fn leaves(toks: &[Token]) -> Vec<Leaf> {
                 continue;
             }
         };
+        let names: Vec<&str> = inline.iter().map(|(n, _)| n.as_str()).collect();
         let start = out.len();
         match word {
+            "struct" | "enum" | "union" | "type" | "trait" => {
+                if let Some(name) = next_word(toks, i + 1) {
+                    scopes.declare(name, None);
+                }
+                i += 1;
+                continue;
+            }
             // `mod x;` khai một module file; chỉ `mod x {` mới mở một module
             // viết lồng.
-            "mod" if is_punct(toks, i + 2, '{') => {
-                if let Some(name) = next_word(toks, i + 1) {
-                    inline.push((name.to_string(), depth));
+            "mod" => {
+                let Some(name) = next_word(toks, i + 1) else {
+                    i += 1;
+                    continue;
+                };
+                let path = from_file_module(&format!("self::{name}"), &names);
+                scopes.declare(name, Some(Target { path, used: false }));
+                i += 2;
+                if is_punct(toks, i, '{') {
+                    if inline.len() < MAX_MODS {
+                        inline.push((name.to_string(), depth));
+                    }
+                    scopes.enter(true);
+                    depth += 1;
+                    i += 1;
                 }
-                depth += 1;
-                i += 3;
                 continue;
             }
             "use" => i = tree(toks, i + 1, "", &mut out),
@@ -104,16 +229,105 @@ fn leaves(toks: &[Token]) -> Vec<Leaf> {
                 }
                 i += 3;
             }
-            _ => i += 1,
+            _ => {
+                if let Some(rooted) = path_start(toks, i, word) {
+                    // `$crate` trong `macro_rules!` là crate định nghĩa macro.
+                    let path = from_file_module(word.strip_prefix('$').unwrap_or(word), &names);
+                    direct.push(Direct { path, line: toks[i].line, rooted, scope: scopes.current() });
+                }
+                i += 1;
+                continue;
+            }
         }
-        let names: Vec<&str> = inline.iter().map(|(n, _)| n.as_str()).collect();
         for leaf in &mut out[start..] {
             leaf.path = from_file_module(&leaf.path, &names);
             leaf.top = depth == 0;
+            if let Some(name) = &leaf.name {
+                scopes.declare(name, Some(Target { path: leaf.path.clone(), used: true }));
+            }
         }
     }
-    out
+    // Tra tên sau khi đọc hết file: item trong Rust dùng được trước chỗ khai.
+    let direct = direct.into_iter().filter_map(|d| d.import(&scopes)).collect();
+    (out, direct)
 }
+
+/// Một đường dẫn viết thẳng ngoài `use`.
+struct Direct {
+    path: String,
+    line: usize,
+    /// Đoạn đầu nói rõ gốc: `crate`, `self`, `super`, hay `::` dẫn đầu.
+    rooted: bool,
+    scope: usize,
+}
+
+impl Direct {
+    fn import(self, scopes: &Scopes) -> Option<Import> {
+        let (first, rest) = self.path.split_once("::").unwrap_or((&self.path, ""));
+        if matches!(first, "crate" | "self" | "super") {
+            return Some(Import::local(self.path, self.line));
+        }
+        let found = if self.rooted { None } else { scopes.find(self.scope, first) };
+        match found {
+            None => Some(Import::local(format!("::{}", self.path), self.line)),
+            Some(None) => None,
+            Some(Some(target)) => {
+                let mut import = Import::local(format!("{}::{rest}", target.path), self.line);
+                import.via = target.used.then(|| target.path.clone());
+                Some(import)
+            }
+        }
+    }
+}
+
+/// Từ ở `i` có mở đầu một đường dẫn phụ thuộc không; nếu có thì gốc của nó đã
+/// rõ chưa (xem [`Direct::rooted`]).
+fn path_start(toks: &[Token], i: usize, word: &str) -> Option<bool> {
+    let (first, _) = word.split_once("::")?;
+    // `pub(in crate::a)` chỉ nói ai nhìn thấy.
+    if i >= 2 && next_word(toks, i - 1) == Some("in") && is_punct(toks, i - 2, '(') {
+        return None;
+    }
+    if matches!(first, "crate" | "$crate" | "self" | "super") {
+        return Some(true);
+    }
+    if i >= 2 && is_punct(toks, i - 1, ':') && is_punct(toks, i - 2, ':') {
+        // `<T>::a::b`, `Vec::<T>::a::b` nối tiếp một kiểu; `::a::b` là crate `a`.
+        return (i < 3 || !closes_type(toks, i - 3)).then_some(true);
+    }
+    let crate_like = first.starts_with(|c: char| c.is_lowercase() || c == '_');
+    (crate_like && !PRIMITIVES.contains(&first) && !TOOLS.contains(&first)).then_some(false)
+}
+
+/// Token ở `at` có phải `>` đóng một kiểu, chứ không phải `->`, `=>`, hay dấu
+/// đóng tham số của `impl<T>`, `for<'a>`.
+fn closes_type(toks: &[Token], at: usize) -> bool {
+    /// Danh sách tham số dài hơn thế này thì coi như kiểu.
+    const MAX_BACK: usize = 256;
+
+    let arrow = |i: usize| i > 0 && (is_punct(toks, i - 1, '-') || is_punct(toks, i - 1, '='));
+    if !is_punct(toks, at, '>') || arrow(at) {
+        return false;
+    }
+    let mut level = 0usize;
+    for i in (at.saturating_sub(MAX_BACK)..=at).rev() {
+        if is_punct(toks, i, '>') && !arrow(i) {
+            level += 1;
+        } else if is_punct(toks, i, '<') {
+            level -= 1;
+            if level == 0 {
+                return !(i > 0 && matches!(next_word(toks, i - 1), Some("impl" | "for")));
+            }
+        }
+    }
+    true
+}
+
+/// Trần cho mã đối kháng; mã thật chỉ vài tầng, vài đoạn. Quá trần thì `mod`
+/// lồng thêm được coi như không có, và các đoạn cuối đường dẫn bị cắt.
+const MAX_MODS: usize = 64;
+const MAX_SEGMENTS: usize = 64;
+const MAX_SCOPES: usize = 256;
 
 /// Đường dẫn viết bên trong các `mod` lồng `inline`, đổi về đường dẫn tính từ
 /// module của chính file.
@@ -122,6 +336,10 @@ fn leaves(toks: &[Token]) -> Vec<Leaf> {
 /// file. `self` là tầng lồng trong cùng — không có file riêng, nên về sau nó
 /// phân giải ra chính file này.
 fn from_file_module(path: &str, inline: &[&str]) -> String {
+    let path = match path.match_indices("::").nth(MAX_SEGMENTS - 1) {
+        Some((end, _)) => &path[..end],
+        None => path,
+    };
     if inline.is_empty() {
         return path.to_string();
     }

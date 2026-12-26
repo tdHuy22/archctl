@@ -24,10 +24,12 @@ mod notebook;
 mod python;
 pub mod pipeline;
 pub mod queue;
+pub mod receipt;
 pub mod terraform;
 pub mod tfplan;
 mod rustlang;
 mod ts;
+pub mod walk;
 pub mod yaml;
 
 use lexer::{Backtick, CharLit, LexConfig, Tok, Token};
@@ -66,6 +68,10 @@ pub struct Import {
     /// đã thêm vào đường tìm module, tính tĩnh từ `__file__`. Chỉ Python điền.
     /// Thứ tự là thứ tự Python tìm: mục `insert` mới nhất trước.
     pub py_path: Vec<PyPath>,
+    /// Rust: `use` đã đưa đoạn đầu của đường dẫn này vào phạm vi. `net::http::f()`
+    /// sau `use crate::net` có `spec` là `crate::net::http::f`, `via` là
+    /// `crate::net`: chỉ là phụ thuộc mới khi tới một đích khác `via`.
+    pub via: Option<String>,
 }
 
 /// Một thư mục trong `sys.path` do chính file thêm vào.
@@ -101,7 +107,7 @@ impl Import {
             line,
             system: false,
             names: Vec::new(),
-            py_path: Vec::new(),
+            py_path: Vec::new(), via: None,
         }
     }
 }

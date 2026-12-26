@@ -131,7 +131,7 @@ pub struct Resolver {
     /// Crate trong cùng workspace: tên dùng trong `use` → thư mục `src` của nó.
     /// Thiếu bản đồ này thì mọi phụ thuộc giữa các crate anh em đều bị coi là
     /// gói ngoài, và Rust workspace nào cũng hiện ra là không có quan hệ nào.
-    rust_crates: Vec<(String, String)>,
+    rust_crates: Vec<RustCrate>,
     /// Mọi `tsconfig.json` trong dự án, gần nhất trước. Monorepo có nhiều cấu
     /// hình, và alias chỉ có hiệu lực trong phạm vi cấu hình chứa file gọi.
     ts_configs: Vec<TsConfig>,
@@ -167,6 +167,8 @@ pub struct Resolver {
     listing: RefCell<Listing>,
     /// File gốc crate của từng gói Rust, theo thư mục gói. Đọc một lần.
     rust_roots: RefCell<HashMap<String, Rc<Vec<RootFile>>>>,
+    /// Tên crate mà mỗi gói dùng được, theo thư mục `src` của gói. Đọc một lần.
+    rust_deps: RefCell<HashMap<String, HashSet<String>>>,
     /// Gốc crate của từng file đã hỏi. Một file có nhiều câu `use`.
     crate_of: RefCell<HashMap<String, Option<CrateRoot>>>,
     /// Tên mà một file gốc crate đưa vào phạm vi bằng `use`. Đọc một lần.
@@ -266,6 +268,7 @@ impl Resolver {
             java_packages: RefCell::new(HashMap::new()),
             listing: RefCell::new(HashMap::new()),
             rust_roots: RefCell::new(HashMap::new()),
+            rust_deps: RefCell::new(HashMap::new()),
             crate_of: RefCell::new(HashMap::new()),
             root_bindings: RefCell::new(HashMap::new()),
         }
@@ -277,7 +280,14 @@ impl Resolver {
             Lang::TypeScript => self.typescript(importer, spec),
             Lang::Python => self.python(importer, spec, &import.py_path),
             Lang::C => self.c(importer, spec, import.system),
-            Lang::Rust => self.rust(importer, spec),
+            Lang::Rust => {
+                let found = self.rust(importer, spec);
+                // `use` đã tính đích này rồi: không báo lần hai.
+                match &import.via {
+                    Some(via) if self.rust(importer, via) == found => Resolved::Internal,
+                    _ => found,
+                }
+            }
             Lang::Go => self.go(spec),
             Lang::Java => self.java(importer, spec),
         }
@@ -722,6 +732,23 @@ impl Resolver {
     }
 
     fn rust_at(&self, importer: &str, spec: &str, depth: usize) -> Resolved {
+        // `::a::b` chỉ có thể là crate `a`. Bộ quét ghi mọi đường dẫn viết
+        // thẳng `a::b()` theo dạng này, dù `a` có thể tới từ `use super::*`:
+        // không phải crate mà `Cargo.toml` khai thì không có cạnh, và không
+        // đoán sang module trùng tên ở gốc crate.
+        let spec = match spec.strip_prefix("::") {
+            Some(rest) => {
+                let name = rest.split("::").next().unwrap_or_default();
+                if !self.names_crate(importer, name) {
+                    return Resolved::Internal;
+                }
+                if !self.rust_crates.iter().any(|c| c.name == name) {
+                    return Resolved::Package(name.to_string());
+                }
+                rest
+            }
+            None => spec,
+        };
         // `split` luôn trả ít nhất một phần tử, kể cả với chuỗi rỗng.
         let mut parts: Vec<&str> = spec.split("::").collect();
         let root = self.crate_root(importer);
@@ -757,8 +784,8 @@ impl Resolver {
             // `use some_module::x` trỏ vào chính crate. Hết hai cách đó mới
             // coi là crate bên ngoài.
             other => {
-                if let Some((_, src)) = self.rust_crates.iter().find(|(n, _)| n == other) {
-                    let src = src.clone();
+                if let Some(c) = self.rust_crates.iter().find(|c| c.name == other) {
+                    let src = c.src.clone();
                     parts.remove(0);
                     return match self.rust_module(&src, &parts, None, depth) {
                         Some(found) => found,
@@ -794,32 +821,33 @@ impl Resolver {
         root: Option<&CrateRoot>,
         depth: usize,
     ) -> Option<Resolved> {
-        // `take == 0` là chính `base`: `use super::Import` không có đoạn module
-        // nào sau `super`, nên đích là chính module cha.
-        for take in (0..=parts.len()).rev() {
-            let joined = parts[..take].join("/");
-            let path = match (base.is_empty(), take) {
-                (true, 0) => String::new(),
-                (true, _) => joined,
-                (false, 0) => base.to_string(),
-                (false, _) => format!("{base}/{joined}"),
-            };
-            if take == 0
-                && let Some(r) = root
-                && r.dir == path
-            {
-                return r.file.as_deref().map(|f| self.root_item(f, parts.first().copied(), depth));
+        // Đi từ ngắn tới dài và dừng ở thư mục không có thật: file của đoạn
+        // sau nằm trong thư mục của đoạn trước, nên chi phí theo độ sâu thật
+        // của cây thư mục, không theo số đoạn mà người viết bịa ra.
+        let module_file = |path: &str| self.first_file([format!("{path}.rs"), format!("{path}/mod.rs")]);
+        let mut path = base.to_string();
+        let mut longest = None;
+        for part in parts {
+            if !path.is_empty() {
+                path.push('/');
             }
-            if path.is_empty() {
-                continue;
-            }
-            if let Some(found) =
-                self.first_file([format!("{path}.rs"), format!("{path}/mod.rs")])
-            {
-                return Some(Resolved::Path(found));
+            path.push_str(part);
+            longest = module_file(&path).or(longest);
+            if !self.dir_exists(&path) {
+                break;
             }
         }
-        None
+        if let Some(found) = longest {
+            return Some(Resolved::Path(found));
+        }
+        // Không đoạn nào là module: đích là chính `base` — `use super::Import`
+        // trỏ vào module cha.
+        if let Some(r) = root
+            && r.dir == base
+        {
+            return r.file.as_deref().map(|f| self.root_item(f, parts.first().copied(), depth));
+        }
+        if base.is_empty() { None } else { module_file(base).map(Resolved::Path) }
     }
 
     /// `name` là một item ở gốc crate. Đích là nơi nó được định nghĩa: viết
@@ -907,6 +935,24 @@ impl Resolver {
         // Không có gốc nào ở chỗ quen thuộc: vẫn tìm module trong `src/`.
         let src = at("src");
         inside(&src).then_some(CrateRoot { file: None, dir: src })
+    }
+
+    /// `name` có phải crate mà gói chứa `importer` dùng được không: thư viện
+    /// chuẩn, chính gói đó, hay một dependency khai trong `Cargo.toml` của nó.
+    fn names_crate(&self, importer: &str, name: &str) -> bool {
+        if matches!(name, "std" | "core" | "alloc" | "proc_macro" | "test") {
+            return true;
+        }
+        let src = self.crate_src(importer);
+        if let Some(found) = self.rust_deps.borrow().get(&src) {
+            return found.contains(name);
+        }
+        let mut names = cargo_crates(&self.root.join(dir_of(&src)).join("Cargo.toml"));
+        // Crate anh em đặt `[lib] name` khác tên gói: mã gọi bằng tên thư viện.
+        names.extend(self.rust_crates.iter().filter(|c| names.contains(&c.package)).map(|c| c.name.clone()).collect::<Vec<_>>());
+        let yes = names.contains(name);
+        self.rust_deps.borrow_mut().insert(src, names);
+        yes
     }
 
     /// Mọi file gốc crate của gói ở `pkg`, đã lọc còn những file có thật.
@@ -1137,7 +1183,7 @@ impl Resolver {
         let read = |max: u64| read_prefix(&self.root.join(file), max).and_then(|src| crate::scan::java_package(&Lang::Java.tokens(&crate::scan::source_view(file, &src))));
         let found = read(1 << 16).or_else(|| {
             let big = std::fs::metadata(self.root.join(file)).is_ok_and(|m| m.len() > 1 << 16);
-            if big { read(crate::check::MAX_FILE_BYTES) } else { None }
+            if big { read(crate::base::MAX_FILE_BYTES) } else { None }
         });
         self.java_packages.borrow_mut().insert(file.to_string(), found.clone());
         found
@@ -1211,7 +1257,7 @@ impl JavaIndex {
     fn read(root: &Path) -> Self {
         const MAX_FILES: usize = 200_000;
         let mut index = JavaIndex::default();
-        let files = crate::check::source_files(root, &crate::read_ignores(root));
+        let files = crate::scan::walk::source_files(root, &crate::read_ignores(root));
         let mut seen = 0;
         let mut samples: HashMap<String, String> = HashMap::new();
         for rel in files.into_iter().filter(|f| f.ends_with(".java")) {
@@ -1239,15 +1285,23 @@ impl JavaIndex {
     }
 }
 
+/// Một crate trong repo. Tên viết như trong mã, tức với gạch dưới.
+struct RustCrate {
+    /// Tên thư viện: `[lib] name`, không có thì là tên gói.
+    name: String,
+    package: String,
+    src: String,
+}
+
 /// Quét `Cargo.toml` để biết workspace có những crate nào. Chỉ cần tên gói,
 /// nên đọc bằng cách dò dòng thay vì kéo thêm một thư viện TOML.
-fn find_rust_crates(root: &Path) -> Vec<(String, String)> {
+fn find_rust_crates(root: &Path) -> Vec<RustCrate> {
     let mut out = Vec::new();
     collect_manifests(root, "", 0, &mut out);
     out
 }
 
-fn collect_manifests(root: &Path, prefix: &str, depth: usize, out: &mut Vec<(String, String)>) {
+fn collect_manifests(root: &Path, prefix: &str, depth: usize, out: &mut Vec<RustCrate>) {
     const MAX_DEPTH: usize = 4;
     const SKIP: &[&str] = &["target", "node_modules", ".git", ".arch", "vendor"];
 
@@ -1255,11 +1309,13 @@ fn collect_manifests(root: &Path, prefix: &str, depth: usize, out: &mut Vec<(Str
         return;
     }
     let dir = if prefix.is_empty() { root.to_path_buf() } else { root.join(prefix) };
-    if let Some(name) = package_name(&dir.join("Cargo.toml")) {
+    let manifest = dir.join("Cargo.toml");
+    if let Some(package) = table_name(&manifest, "[package]") {
         let src = if prefix.is_empty() { "src".to_string() } else { format!("{prefix}/src") };
         if root.join(&src).is_dir() {
             // `use` viết tên crate với gạch dưới, Cargo.toml viết gạch nối.
-            out.push((name.replace('-', "_"), src));
+            let name = table_name(&manifest, "[lib]").unwrap_or_else(|| package.clone());
+            out.push(RustCrate { name: name.replace('-', "_"), package: package.replace('-', "_"), src });
         }
     }
     let Ok(entries) = std::fs::read_dir(&dir) else { return };
@@ -1308,21 +1364,47 @@ fn cargo_targets(manifest: &Path) -> Vec<(&'static str, String)> {
     out
 }
 
-fn package_name(manifest: &Path) -> Option<String> {
+/// Tên crate, viết như trong mã, mà gói này dùng được: chính nó và mọi mục
+/// trong các bảng `dependencies` (kể cả `dev-`, `build-`, `target.'…'.`), viết
+/// `a = "1"`, `a.workspace = true` hay `[dependencies.a]`.
+fn cargo_crates(manifest: &Path) -> HashSet<String> {
+    let mut out: HashSet<String> = table_name(manifest, "[package]").into_iter().collect();
+    let text = crate::read_config(manifest).unwrap_or_default();
+    let mut in_deps = false;
+    for line in crate::strip_bom(&text).lines() {
+        let line = line.trim();
+        if let Some(table) = line.strip_prefix('[') {
+            let table = table.split(']').next().unwrap_or_default().trim();
+            in_deps = table.ends_with("dependencies");
+            if let Some((head, name)) = table.rsplit_once('.')
+                && head.ends_with("dependencies")
+            {
+                out.insert(name.trim_matches(['"', '\'']).to_string());
+            }
+        } else if in_deps && let Some((key, _)) = line.split_once('=') {
+            let key = key.split('.').next().unwrap_or_default().trim();
+            out.insert(key.trim_matches(['"', '\'']).to_string());
+        }
+    }
+    out.into_iter().map(|n| n.replace('-', "_")).collect()
+}
+
+/// Khoá `name` của một bảng: `[package]` hay `[lib]`.
+fn table_name(manifest: &Path, table: &str) -> Option<String> {
     let text = crate::read_config(manifest)?;
     let text = crate::strip_bom(&text);
-    let mut in_package = false;
+    let mut in_table = false;
     for line in text.lines() {
-        let line = line.trim();
+        let line = line.split('#').next().unwrap_or_default().trim();
         if line.starts_with('[') {
-            in_package = line == "[package]";
+            in_table = line == table;
             continue;
         }
-        if in_package && let Some(value) = line.strip_prefix("name") {
-            return value
-                .trim_start()
-                .strip_prefix('=')
-                .map(|v| v.trim().trim_matches('"').to_string())
+        if in_table
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim() == "name"
+        {
+            return Some(value.trim().trim_matches(['"', '\'']).to_string())
                 .filter(|v| !v.is_empty());
         }
     }

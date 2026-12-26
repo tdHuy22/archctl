@@ -5,6 +5,7 @@
 //! này chạy trong repo của người dùng và trong vòng lặp của agent, nên mỗi
 //! dependency thêm vào là một bề mặt tấn công thêm.
 
+pub mod base;
 pub mod baseline;
 pub mod cbuild;
 pub mod check;
@@ -26,14 +27,15 @@ pub mod verify;
 #[cfg(test)]
 pub(crate) mod testclock;
 
+pub use base::{IGNORE_FILE, read_config, read_ignores, strip_bom};
 pub use diag::{Diag, Severity};
-pub use model::{Document, Owner, Status};
+pub use model::{Document, Owner, Status, arch_hash};
+pub use validate::load;
 
 use std::path::{Path, PathBuf};
 
 /// Đường dẫn file luật, tính từ gốc dự án.
 pub const ARCH_FILE: &str = ".arch/system.arch";
-pub const IGNORE_FILE: &str = ".arch/.archignore";
 
 /// Ghi file một cách nguyên tử: ra file tạm cùng thư mục, rồi đổi tên.
 ///
@@ -57,42 +59,6 @@ pub fn write_atomic(path: &Path, body: &str) -> std::io::Result<()> {
     std::fs::rename(&tmp, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
-}
-
-/// Bỏ dấu BOM đầu file.
-///
-/// Trình soạn thảo trên Windows hay ghi UTF-8 kèm BOM. Ba byte đó dính vào
-/// token đầu tiên và làm mọi bộ đọc hỏng ngay dòng 1 — tệ nhất là thông báo
-/// lỗi khi đó tự mâu thuẫn: "từ khoá không nhận ra: `component`".
-///
-/// Áp ở từng bộ đọc chứ không ở từng chỗ gọi `read_to_string`: như vậy nó
-/// đúng cả khi chuỗi tới từ nơi khác, không chỉ từ đĩa.
-pub fn strip_bom(src: &str) -> &str {
-    src.strip_prefix('\u{feff}').unwrap_or(src)
-}
-
-/// Đọc nguồn rồi kiểm tra luôn. Chẩn đoán của cả hai bước gộp làm một.
-pub fn load(src: &str) -> (Document, Vec<Diag>) {
-    let (doc, mut diags) = parser::parse(src);
-    diags.extend(validate::validate(&doc));
-    diags.sort_by_key(|d| d.line);
-    (doc, diags)
-}
-
-/// Dấu vân tay của luật. Mọi đầu ra đều in nó ra, để agent biết kiến trúc đã
-/// đổi kể từ lần kiểm trước và cần đọc lại.
-///
-/// Băm **mô hình đã chuẩn hoá**, không phải văn bản: thêm một dòng chú thích
-/// hay đổi thứ tự khai báo thì hash phải giữ nguyên. Báo "kiến trúc đã đổi"
-/// khi không có gì đổi là kêu sói, và agent sẽ học cách phớt lờ cảnh báo.
-///
-/// 128 bit đầu của SHA-256: biên nhận `verify` và `diff` dựa vào nó, nên phải
-/// không dò được bản luật khác cùng hash. FNV gập 32 bit thì vài phút trên
-/// laptop (claude-security F8, F10).
-pub fn arch_hash(doc: &Document) -> String {
-    let mut digest = protocol::sha256::hex(doc.canonical().as_bytes());
-    digest.truncate(32);
-    digest
 }
 
 /// Tìm gốc dự án: thư mục gần nhất đi lên có chứa `.arch/system.arch`.
@@ -138,21 +104,6 @@ fn trusted_root(_dir: &Path) -> bool {
     true
 }
 
-/// Một file cấu hình do repo kiểm soát (`Cargo.toml`, `go.mod`, `tsconfig.json`,
-/// `.archignore`…): chỉ file thường, không qua symlink, tối đa trần cỡ file
-/// của bộ quét. Git commit được symlink, nên `Cargo.toml -> /dev/zero` từng làm
-/// mọi lần `check` đọc mãi không dừng (claude-security F14).
-pub fn read_config(path: &Path) -> Option<String> {
-    use std::io::Read as _;
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    if !meta.file_type().is_file() || meta.len() > check::MAX_FILE_BYTES {
-        return None;
-    }
-    let mut text = String::new();
-    std::fs::File::open(path).ok()?.take(check::MAX_FILE_BYTES + 1).read_to_string(&mut text).ok()?;
-    (text.len() as u64 <= check::MAX_FILE_BYTES).then_some(text)
-}
-
 /// Đọc một file sắp được ghi lại. Chưa có thì rỗng; có mà [`read_config`]
 /// không nhận (symlink, không phải file thường, quá cỡ) thì lỗi, để nơi gọi
 /// không ghi đè nội dung nó chưa đọc được (review opus: `system.arch` là
@@ -165,17 +116,6 @@ pub fn read_for_update(path: &Path) -> Result<String, String> {
             format!("`{}` là symlink, không phải file thường hay quá 4 MB: không ghi đè", path.display())
         }),
     }
-}
-
-/// Mẫu glob trong `.arch/.archignore`. Thiếu file thì danh sách rỗng.
-pub fn read_ignores(root: &Path) -> Vec<String> {
-    let text = read_config(&root.join(IGNORE_FILE)).unwrap_or_default();
-    strip_bom(&text)
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(str::to_string)
-        .collect()
 }
 
 #[cfg(test)]

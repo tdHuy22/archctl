@@ -468,6 +468,85 @@ fn rust_ten_trong_ham_hay_mod_long_khong_vao_pham_vi_file() {
     assert_eq!(arch_core::scan::rust_bindings(src), [("D".to_string(), "c::D".to_string())]);
 }
 
+/// Đường dẫn viết thẳng trong thân mã phụ thuộc y như `use`: trình biên dịch
+/// không phân biệt hai cách. Bỏ qua chúng thì `deny A -> B` lách được bằng
+/// cách viết `crate::b::g()` thay vì `use crate::b;`.
+#[test]
+fn rust_duong_dan_viet_thang_cung_la_phu_thuoc() {
+    let cases: &[(&str, &[&str])] = &[
+        ("fn f() { crate::b::g(); }", &["crate::b::g"]),
+        ("fn f(x: crate::b::T) -> super::c::U { todo!() }", &["crate::b::T", "super::c::U"]),
+        ("impl crate::b::Tr for X {}", &["crate::b::Tr"]),
+        ("fn f() { <X as crate::b::Tr>::g(); crate::b::h::<u8>(); }", &["crate::b::Tr", "crate::b::h"]),
+        ("fn f() { stripe::charge(1); ::reqwest::get(2); }", &["::stripe::charge", "::reqwest::get"]),
+        ("#[tokio::main]\nfn main() {}", &["::tokio::main"]),
+        ("fn f() { crate::b::m!(1); for x in crate::c::all() {} }", &["crate::b::m", "crate::c::all"]),
+        // Trong `mod` viết lồng, `super` là module của chính file.
+        ("mod t { fn f() { super::g(); super::super::h(); } }", &["self::g", "super::h"]),
+        // Module con khai trong file này, không phải crate ngoài.
+        ("mod a;\nfn f() { a::g(); }", &["self::a::g"]),
+        // Nhiều lần cùng một đường dẫn là một phụ thuộc, ghi ở chỗ đầu tiên.
+        ("fn f() { crate::b::g(); crate::b::g(); }", &["crate::b::g"]),
+        ("use crate::b::g;\nfn f() { crate::b::g(); }", &["crate::b::g"]),
+        ("use a::b;\nfn f() { ::a::b(); }", &["a::b"]),
+        // Đi sâu hơn cái `use` đã nhập: ghi đường dẫn đầy đủ.
+        ("use crate::net;\nfn f() { net::http::send(); }", &["crate::net", "crate::net::http::send"]),
+        ("use crate as root;\nfn f() { root::b::x(); }", &["crate", "crate::b::x"]),
+        ("fn f() { use super::net; net::db::x(); }", &["super::net", "super::net::db::x"]),
+        // `::` dẫn đầu sau mũi tên, từ khoá, lifetime, `impl<T>`.
+        ("fn f() -> ::a::T { return ::b::g(); }", &["::a::T", "::b::g"]),
+        ("impl ::a::Tr for ::b::X {}", &["::a::Tr", "::b::X"]),
+        ("impl<T: Into<u8>> ::a::Tr for X {}", &["::a::Tr"]),
+        ("fn f(x: &'static ::a::T) { match x { _ => ::b::z() } }", &["::a::T", "::b::z"]),
+        // Tên ở module khác không che được tên ở đây.
+        ("fn f() { stripe::g(); }\nmod t { use crate::fake::stripe; }", &["::stripe::g", "crate::fake::stripe"]),
+        ("fn f() { stripe::g(); }\nmod t { mod stripe {} }", &["::stripe::g"]),
+        ("fn f() { stripe::g(); }\nfn h() { use crate::fake::stripe; }", &["::stripe::g", "crate::fake::stripe"]),
+        ("mod log;\nmod t { fn g() { log::info(); } }", &["::log::info"]),
+        ("macro_rules! m { () => { $crate::b::x() } }", &["crate::b::x"]),
+        ("use crate::r#as::X;\nfn f() { crate::r#type::x(); }", &["crate::as::X", "crate::type::x"]),
+    ];
+    for (src, want) in cases {
+        assert_eq!(specs(Lang::Rust, src), *want, "{src}");
+    }
+    assert_eq!(Lang::Rust.imports("\n\nfn f() { crate::b::g(); }")[0].line, 3);
+}
+
+/// Có `::` nhưng không phải phụ thuộc mới, hoặc `use` đã nói rồi.
+#[test]
+fn rust_duong_dan_khong_phai_phu_thuoc_thi_khong_tinh() {
+    let cases: &[(&str, &[&str])] = &[
+        ("fn f() { Vec::new(); Self::g(); u32::max_value(); str::from_utf8(b); }", &[]),
+        ("use crate::b::T;\nfn f() { T::g(); }", &["crate::b::T"]),
+        // Phạm vi nhìn thấy, không phải lời gọi.
+        ("pub(in crate::b) fn f() {}", &[]),
+        ("#[rustfmt::skip]\n#[allow(clippy::all)]\nfn f() {}", &[]),
+        ("enum kind { A }\nfn f() { kind::A; }", &[]),
+        ("fn f() { <Vec<u8>>::x::y(); }", &[]),
+        ("// crate::b::g()\nfn f() { let s = \"crate::b::g()\"; }", &[]),
+    ];
+    for (src, want) in cases {
+        assert_eq!(specs(Lang::Rust, src), *want, "{src}");
+    }
+}
+
+/// `mod` lồng hàng chục nghìn tầng, đường dẫn hàng chục nghìn đoạn: hook chạy
+/// sau mỗi lần sửa, không được treo.
+#[test]
+fn rust_duong_dan_doi_khang_khong_treo() {
+    let n = 40_000;
+    let paths: String = (0..n / 2).map(|i| format!("self::x{i}::y;")).collect();
+    let nested = format!("{}{paths}{}", "mod a{".repeat(n), "}".repeat(n));
+    let blocks = format!("fn f() {}{}{}", "{".repeat(n), "zz::y;".repeat(n), "}".repeat(n));
+    let long = format!("fn f() {{ crate{}; super{}; }}", "::a".repeat(n), "::super".repeat(n));
+    let start = std::time::Instant::now();
+    for src in [nested, blocks, long] {
+        let longest = Lang::Rust.imports(&src).iter().map(|i| i.spec.split("::").count()).max();
+        assert!(longest.is_some_and(|m| m <= 200), "{longest:?}");
+    }
+    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+}
+
 #[test]
 fn rust_lifetime_khong_bi_nham_la_chuoi() {
     // `'a` không đóng. Nếu lexer coi nó là chuỗi thì sẽ nuốt hết phần sau và

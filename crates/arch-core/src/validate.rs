@@ -4,11 +4,20 @@
 
 use crate::diag::Diag;
 use crate::model::*;
+use crate::parser;
 use std::collections::HashMap;
 
 /// Các loại invariant mà hệ thống hiểu. `algo` nằm trong danh sách nhưng không
 /// kiểm được bằng máy, nên luôn bị cảnh báo riêng.
 const INVARIANT_KINDS: &[&str] = &["data", "state", "money", "time", "access", "algo"];
+
+/// Đọc nguồn rồi kiểm tra luôn. Chẩn đoán của cả hai bước gộp làm một.
+pub fn load(src: &str) -> (Document, Vec<Diag>) {
+    let (doc, mut diags) = parser::parse(src);
+    diags.extend(validate(&doc));
+    diags.sort_by_key(|d| d.line);
+    (doc, diags)
+}
 
 pub fn validate(doc: &Document) -> Vec<Diag> {
     let mut diags = Vec::new();

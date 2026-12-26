@@ -33,7 +33,9 @@ Thước đo, chạy trên repo mà `bench.py` đã tải về `target/bench/rep
   giống archctl (`{self}` là tiền tố, `*` là chính tiền tố, `self`/`super`
   trong `mod x { }` đổi về module của file). `syn` không đọc vào thân macro,
   nên import archctl đọc được bên trong `macro_rules!`, `quote! { }`... không
-  tính là thừa; chúng được đếm riêng.
+  tính là thừa; chúng được đếm riêng. Đường dẫn viết thẳng (`crate::b::g()`):
+  cái archctl ghi phải có trong cây `syn`, và mọi cái bắt đầu bằng `crate`,
+  `self`, `super` trong cây phải được archctl ghi.
 
 - Notebook (`.ipynb`): `TransformerManager` của IPython biến đổi từng ô code
   đúng như Jupyter, rồi `ast` đọc import; dòng của từng phần tử `source` lấy
@@ -188,6 +190,9 @@ use syn::UseTree;
 struct V {
     inline: Vec<String>,
     imports: Vec<(usize, String)>,
+    /// Đường dẫn viết thẳng ngoài `use`, từ hai đoạn trở lên, dừng ở đoạn đầu
+    /// tiên có `<…>`; `::` dẫn đầu được giữ.
+    paths: Vec<(usize, String)>,
     macros: Vec<(usize, usize)>,
     /// Module mở rộng PyO3: `(dòng của tên, tên Python thấy)`.
     pymodules: Vec<(usize, String)>,
@@ -285,10 +290,16 @@ impl V {
 impl<'a> Visit<'a> for V {
     fn visit_item_use(&mut self, u: &'a syn::ItemUse) {
         self.tree(&u.tree, "", None);
+        for a in &u.attrs {
+            self.visit_attribute(a);
+        }
     }
 
     fn visit_item_extern_crate(&mut self, e: &'a syn::ItemExternCrate) {
         self.push(e.extern_token.span.start().line, e.ident.to_string());
+        for a in &e.attrs {
+            self.visit_attribute(a);
+        }
     }
 
     fn visit_item_fn(&mut self, f: &'a syn::ItemFn) {
@@ -314,11 +325,70 @@ impl<'a> Visit<'a> for V {
         }
     }
 
+    fn visit_path(&mut self, p: &'a syn::Path) {
+        self.path(p, usize::MAX);
+        visit::visit_path(self, p);
+    }
+
+    /// `<T as a::B>::c`: `a::B` là đường dẫn, `c` là thành viên của nó.
+    fn visit_type_path(&mut self, t: &'a syn::TypePath) {
+        match &t.qself {
+            Some(q) => self.qualified(q, &t.path),
+            None => self.visit_path(&t.path),
+        }
+    }
+
+    fn visit_expr_path(&mut self, e: &'a syn::ExprPath) {
+        for a in &e.attrs {
+            self.visit_attribute(a);
+        }
+        match &e.qself {
+            Some(q) => self.qualified(q, &e.path),
+            None => self.visit_path(&e.path),
+        }
+    }
+
+    /// `pub(in crate::a)` chỉ nói ai nhìn thấy, không phải phụ thuộc.
+    fn visit_vis_restricted(&mut self, _: &'a syn::VisRestricted) {}
+
+    /// Đối số của thuộc tính là token thô với `syn`, như thân macro.
+    fn visit_attribute(&mut self, a: &'a syn::Attribute) {
+        let end = a.bracket_token.span.close().end().line;
+        self.macros.push((a.pound_token.span.start().line, end));
+        visit::visit_attribute(self, a);
+    }
+
     fn visit_macro(&mut self, m: &'a syn::Macro) {
         let start = m.bang_token.span.start().line;
         let end = m.delimiter.span().close().end().line;
         self.macros.push((start, end));
         visit::visit_macro(self, m);
+    }
+}
+
+impl V {
+    fn path(&mut self, p: &syn::Path, take: usize) {
+        let mut names = Vec::new();
+        for s in p.segments.iter().take(take) {
+            names.push(s.ident.to_string());
+            if !s.arguments.is_none() {
+                break;
+            }
+        }
+        if names.len() < 2 {
+            return;
+        }
+        let line = p.segments[0].ident.span().start().line;
+        let path = from_file_module(&names.join("::"), &self.inline);
+        self.paths.push((line, if p.leading_colon.is_some() { format!("::{path}") } else { path }));
+    }
+
+    fn qualified<'a>(&mut self, q: &'a syn::QSelf, p: &'a syn::Path) {
+        self.visit_type(&q.ty);
+        self.path(p, q.position);
+        for s in &p.segments {
+            self.visit_path_segment(s);
+        }
     }
 }
 
@@ -342,13 +412,15 @@ fn main() {
             .iter()
             .map(|(l, p)| format!("[{l},\"{}\"]", p.replace('\\', "\\\\").replace('"', "\\\"")))
             .collect();
+        let paths: Vec<String> = v.paths.iter().map(|(l, p)| format!("[{l},\"{p}\"]")).collect();
         let macros: Vec<String> = v.macros.iter().map(|(a, b)| format!("[{a},{b}]")).collect();
         let pymodules: Vec<String> =
             v.pymodules.iter().map(|(l, n)| format!("[{l},\"py:{}\"]", n.replace('\\', "\\\\").replace('"', "\\\""))).collect();
         writeln!(
             out,
-            "{file}\t{{\"imports\":[{}],\"macros\":[{}],\"pymodules\":[{}]}}",
+            "{file}\t{{\"imports\":[{}],\"paths\":[{}],\"macros\":[{}],\"pymodules\":[{}]}}",
             imports.join(","),
+            paths.join(","),
             macros.join(","),
             pymodules.join(",")
         )
@@ -637,8 +709,9 @@ def build_syn_helper(cache):
 
 
 def syn_truth(helper, root, files):
-    """file → (Counter `(dòng, đường dẫn)`, các khoảng dòng của macro, Counter `(dòng, py:tên)`
-    của `#[pymodule]`); None nếu syn không đọc được."""
+    """file → (Counter `(dòng, đường dẫn)` của `use`, tập `(dòng, đường dẫn)` viết thẳng, các
+    khoảng dòng của macro, Counter `(dòng, py:tên)` của `#[pymodule]`); None nếu syn không đọc
+    được."""
     feed = "".join(f"{root}\t{f}\n" for f in files)
     p = subprocess.run([helper], input=feed, capture_output=True, text=True, timeout=900)
     if p.returncode != 0:
@@ -650,7 +723,8 @@ def syn_truth(helper, root, files):
             out[file] = None
             continue
         v = json.loads(value)
-        out[file] = (collections.Counter((line, spec) for line, spec in v["imports"]), v["macros"],
+        out[file] = (collections.Counter((line, spec.replace("r#", "")) for line, spec in v["imports"]),
+                     {(line, spec.replace("r#", "")) for line, spec in v["paths"]}, v["macros"],
                      collections.Counter((line, key) for line, key in v.get("pymodules", [])))
     unanswered = sorted(set(files) - set(out))
     if unanswered:
@@ -1701,6 +1775,25 @@ class Tally:
         return f"{head}{tail}: {verdict}"
 
 
+def check_paths(tally, file, want, paths, have):
+    """Đường dẫn Rust viết thẳng ngoài `use`. Bớt khỏi `have` những cái có thật trong mã, phần
+    còn lại `check_lines` báo thừa. Archctl ghi mỗi đường dẫn một lần mỗi file, và `a::b` thành
+    `::a::b` (crate) hay `self::a::b` (module con). Đường dẫn gốc `crate`, `self`, `super` không
+    phụ thuộc vào tên trong phạm vi, nên thiếu một cái là lệch."""
+    specs = {spec for _, spec in have}
+    for line, spec in list(have - want):
+        bare = spec.removeprefix("::")
+        # `net::http::f` sau `use crate::net` được ghi là `crate::net::http::f`; `mod a;` cho
+        # `self::a::f`. Phần sau đoạn đầu giữ nguyên.
+        tails = [p.split("::", 1)[1] for l, p in paths if l == line and not p.startswith("::")]
+        if (line, spec) in paths or (line, bare) in paths or any(spec.endswith("::" + t) for t in tails):
+            have[(line, spec)] = want[(line, spec)]
+            tally.imports += 1
+    for line, spec in sorted(paths):
+        if spec.split("::")[0] in ("crate", "self", "super") and spec not in specs:
+            tally.note(f"{file}:{line} thiếu đường dẫn viết thẳng: {spec!r}")
+
+
 def check_lines(tally, file, want, have):
     tally.files += 1
     tally.imports += sum(want.values())
@@ -1952,12 +2045,13 @@ def main():
                 if truth is None:
                     rs.unparsed += 1
                     continue
-                want, macros, modules = truth
+                want, paths, macros, modules = truth
                 have = collections.Counter(got[file])
                 for (line, spec), n in (have - want).items():
                     if any(a <= line <= b for a, b in macros):
                         have[(line, spec)] -= n
                         rs.in_macro += n
+                check_paths(rs, file, want, paths, have)
                 check_lines(rs, file, want, +have)
                 # `#[pymodule]` trong thân macro thì `syn` không thấy, như import.
                 have_modules = crossings(file, "provides")

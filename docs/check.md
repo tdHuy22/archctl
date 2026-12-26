@@ -9,7 +9,7 @@ Hiện kiểm **luật phụ thuộc giữa component** cho năm ngôn ngữ.
 | TypeScript, JavaScript | `.ts .tsx .mts .cts .js .jsx .mjs .cjs`, `.vue` (chỉ phần `<script>`) | `import`, `import type`, `import { type A, b }`, `export … from`, `import x = require()`, `require()`, `import()` | tương đối, `index.*`, `.js`→`.ts`, alias `paths` trong tsconfig, **gói anh em trong workspace npm** |
 | Python | `.py .pyi`, Cython `.pyx .pxd .pxi`, notebook `.ipynb` (chỉ ô code) | `import a.b`, `import a as b, c`, `from .x import y`, `cimport`, `from x cimport y` | tương đối theo số dấu chấm; tuyệt đối thử gốc repo và **mọi thư mục có `pyproject.toml`, `setup.py`, `setup.cfg`, `manage.py`** (cùng `src/`, `lib/` của chúng), package chứa file gọi trước; **gói không gian tên (PEP 420)**; `from pkg import sub` với `sub` là module con thì đích là **cả `pkg` lẫn `pkg/sub`** |
 | C, C++ | `.c .h .cc .cpp .cxx .hpp .hh .hxx .inl`, CUDA `.cu .cuh` | `#include "x"`, `#include <x>` | **thư mục `-I` đọc từ build**; `"…"` ưu tiên thư mục file gọi; không có build thì khớp tên **duy nhất** trong repo |
-| Rust | `.rs` | `use`, `pub use`, cây `use a::{b::{c, d as e}, self}`, `use {a, b}`, `extern crate` | theo cây module; **gốc crate của từng file** (thư viện, binary, test, đường dẫn khai trong `Cargo.toml`); nhìn xuyên re-export ở gốc; các crate anh em trong workspace |
+| Rust | `.rs` | `use`, `pub use`, cây `use a::{b::{c, d as e}, self}`, `use {a, b}`, `extern crate`; **đường dẫn viết thẳng** `crate::a::f()`, `super::T`, `serde_json::json!` | theo cây module; **gốc crate của từng file** (thư viện, binary, test, đường dẫn khai trong `Cargo.toml`); nhìn xuyên re-export ở gốc; các crate anh em trong workspace |
 | Go | `.go` | `import "x"`, khối `import ( … )` | đọc `module` trong mọi `go.mod` tới độ sâu 4 (trừ `testdata/`, `vendor/`, thư mục ẩn) để tách nội bộ với bên ngoài; module dài nhất thắng |
 | Java | `.java` | `import a.b.C;`, `import a.b.*;`, `import static a.b.C.m;`; **lớp dùng không qua import**: tên đầy đủ viết trong mã (`com.acme.Util.f()`, kể cả viết tách dòng) và tên trần của lớp cùng package (package tách đôi giữa hai module) | file `a/b/C.java` **khai đúng `package a.b;`** dưới gốc nguồn bất kỳ (`src/main/java`, `src`, …); `a.b.*` là thư mục của package; có ở nhiều module thì ưu tiên module của file gọi, gốc test của module khác chỉ khi không còn bản nào khác, các bản cùng một component (biến thể `src/debug`, `src/release`) là một đích, vẫn nhiều thì báo chưa phân giải; không có trong repo là gói ngoài, `external` khớp theo tiền tố package (`external Guava at com.google.common`). Tên trần thử lớp cùng package rồi từng `import p.*` (JLS 6.4.1); `\uXXXX` được giải trước như javac. Tham chiếu không qua import thành cạnh khi ra file trong repo, hay khi tên đầy đủ khớp `external`; ra nhiều module thì báo như import. Không thấy: `Class.forName("…")` và reflection |
 
@@ -348,6 +348,35 @@ Trước đây cả ba đều trượt im lặng: `crate::X` với `X` ở gốc
 cạnh", không cảnh báo. Ở năm repo Rust của bộ đo có khoảng 470 câu `use` như
 vậy; ở `rusqlite`, `deny Blob -> Core` cho 0 vi phạm trong khi `src/blob/`
 dùng `Connection` của Core.
+
+### Đường dẫn viết thẳng, không qua `use`
+
+`crate::b::g()` trong thân hàm là phụ thuộc y như `use crate::b;`. Trước đây chỉ
+`use` được đọc, nên viết thẳng là lách được `deny A -> B`; chính archctl có 23
+chỗ như vậy. Luật đọc:
+
+| Viết | Tính là |
+| --- | --- |
+| `crate::…`, `self::…`, `super::…` | luôn là phụ thuộc |
+| `a::b`, `a` là `mod a;` khai trong file | module con |
+| `a::b`, `a` là crate khai trong `Cargo.toml` của gói, hay thư viện chuẩn | crate `a` |
+| `net::http::f()` sau `use crate::net` | `crate::net::http::f`; cùng đích với câu `use` thì không báo lần hai |
+| `$crate::b::f()` trong `macro_rules!` | `crate::b::f` |
+| `a::b`, `a` không rõ từ đâu | **không tính, không báo** — xem dưới |
+| `pub(in crate::a)`, `u32::MAX`, `#[rustfmt::skip]` | không phải phụ thuộc |
+
+Tên tra theo phạm vi: tên nhập trong `mod tests` hay trong một hàm khác không
+che được crate ở chỗ đang đọc. Mỗi đường dẫn ghi một lần mỗi file, ở dòng đầu
+tiên gặp. Đường dẫn trong thân macro cũng được đọc.
+
+Còn sót, và không báo:
+
+- Tên tới từ glob: `use crate::*; net::http::f()`.
+- Crate ngoài có tên thư viện khác tên gói (`md-5` gọi là `md5`): `Cargo.toml`
+  của repo không cho biết. `use md5::…` thì vẫn thấy. Crate trong workspace đặt
+  `[lib] name` riêng thì đọc được.
+- Khoảng trắng hay chú thích giữa đường dẫn: `crate :: b :: f()`.
+- `::b::f()` của edition 2015, khi `b` là module ở gốc crate.
 
 Hai chỗ đọc mã đi kèm, vì thiếu chúng thì bản sửa trên sinh cạnh giả:
 

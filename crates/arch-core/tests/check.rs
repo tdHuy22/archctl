@@ -189,3 +189,72 @@ fn ten_nam_dung_trong_vung_thi_khong_bi_bao() {
         r.violations
     );
 }
+
+/// `deny A -> B` phải bắt cả lời gọi viết đường dẫn đầy đủ, trong cùng crate
+/// lẫn sang crate anh em, và cả gói ngoài.
+#[test]
+fn rust_goi_thang_bang_duong_dan_day_du_van_bi_deny() {
+    let root = std::env::temp_dir().join(format!("archctl-rust-inline-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for (file, body) in [
+        ("app/Cargo.toml", "[package]\nname = \"app\"\n[dependencies]\nother-kit = { path = \"../kit\" }\n[target.'cfg(unix)'.dependencies.stripe]\nversion = \"1\"\n"),
+        ("app/src/lib.rs", "mod a;\nmod b;\n"),
+        ("app/src/a.rs", "pub fn f() {\n    crate::b::g();\n    other_kit::h();\n    stripe::charge();\n}\nmod t {\n    use super::super::*;\n    fn g() { b::g(); kit::z(); }\n}\n"),
+        ("app/src/b.rs", "pub fn g() {}\n"),
+        ("kit/Cargo.toml", "[package]\nname = \"other-kit\"\n"),
+        ("kit/src/lib.rs", "pub fn h() {}\n"),
+    ] {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+    let law = "component A at app/src/a.rs @human #accepted\n\
+               component B at app/src/b.rs @human #accepted\n\
+               component Kit at kit/src/** @human #accepted\n\
+               external Stripe at stripe @human #accepted\n\
+               deny A -> B, Kit, Stripe @human #accepted\n";
+    let (doc, diags) = arch_core::load(law);
+    assert!(!arch_core::diag::has_errors(&diags), "{diags:#?}");
+    let r = check(&root, &doc, &[]);
+    let _ = std::fs::remove_dir_all(&root);
+    let mut found: Vec<(&str, usize)> = r.violations.iter().map(|v| (v.to.as_str(), v.line)).collect();
+    found.sort();
+    assert_eq!(found, [("B", 2), ("Kit", 3), ("Stripe", 4)], "{:#?}", r.violations);
+}
+
+/// Hai phía của việc gọi thẳng: crate ngoài trùng tên một module ở gốc không
+/// thành cạnh giả, còn `use` một module rồi gọi sâu hơn thì vẫn bị bắt. Gọi
+/// đúng thứ `use` đã nhập không bị báo hai lần.
+#[test]
+fn rust_goi_thang_phan_giai_dung_dich() {
+    let root = std::env::temp_dir().join(format!("archctl-rust-inline2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for (file, body) in [
+        ("app/Cargo.toml", "[package]\nname = \"app\"\n[dependencies]\nlog = \"1\"\nother-kit = { path = \"../kit\" }\n"),
+        ("app/src/lib.rs", "mod a;\nmod log;\nmod net;\n"),
+        ("app/src/a.rs", "use crate::net;\npub fn f() {\n    log::info!(1);\n    net::up();\n    net::http::send();\n    kitlib::h();\n}\n"),
+        ("app/src/log.rs", ""),
+        ("app/src/net/mod.rs", "pub mod http;\n"),
+        ("app/src/net/http.rs", ""),
+        ("kit/Cargo.toml", "[package]\nname = \"other-kit\" # tên gói\n[lib]\nname = \"kitlib\"\n"),
+        ("kit/src/lib.rs", "pub fn h() {}\n"),
+    ] {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+    let law = "component A at app/src/a.rs @human #accepted\n\
+               component Log at app/src/log.rs @human #accepted\n\
+               component Net at app/src/net/mod.rs @human #accepted\n\
+               component Http at app/src/net/http.rs @human #accepted\n\
+               component Kit at kit/src/** @human #accepted\n\
+               external LogCrate at log @human #accepted\n\
+               deny A -> Log, Net, Http, Kit, LogCrate @human #accepted\n";
+    let (doc, diags) = arch_core::load(law);
+    assert!(!arch_core::diag::has_errors(&diags), "{diags:#?}");
+    let r = check(&root, &doc, &[]);
+    let _ = std::fs::remove_dir_all(&root);
+    let mut found: Vec<(&str, usize)> = r.violations.iter().map(|v| (v.to.as_str(), v.line)).collect();
+    found.sort();
+    assert_eq!(found, [("Http", 5), ("Kit", 6), ("LogCrate", 3), ("Net", 1)], "{:#?}", r.violations);
+}

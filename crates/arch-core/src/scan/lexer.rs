@@ -996,11 +996,24 @@ impl Lexer<'_> {
         self.step(Prev::Punct(first));
     }
 
-    fn word(&mut self) {
-        let start = self.i;
+    /// Một định danh. `r#type` của Rust là tên `type`, và module đó nằm ở
+    /// `type.rs`.
+    fn ident(&mut self) {
+        if self.cfg.raw_hash_strings
+            && self.cs[self.i] == 'r'
+            && self.cs.get(self.i + 1) == Some(&'#')
+            && self.cs.get(self.i + 2).copied().is_some_and(is_ident_start)
+        {
+            self.i += 2;
+        }
         while self.i < self.cs.len() && is_ident_part(self.cs[self.i]) {
             self.i += 1;
         }
+    }
+
+    fn word(&mut self) {
+        let start = self.i;
+        self.ident();
         // Gộp `a.b.c` hoặc `a::b::c` thành một từ.
         if let Some(sep) = self.cfg.path_separator {
             loop {
@@ -1013,12 +1026,13 @@ impl Lexer<'_> {
                     self.i = save;
                     break;
                 }
-                while self.i < self.cs.len() && is_ident_part(self.cs[self.i]) {
-                    self.i += 1;
-                }
+                self.ident();
             }
         }
-        let word: String = self.cs[start..self.i].iter().collect();
+        let mut word: String = self.cs[start..self.i].iter().collect();
+        if self.cfg.raw_hash_strings && word.contains('#') {
+            word = word.replace("r#", "");
+        }
         self.out.push(Token { tok: Tok::Word(word.clone()), line: self.line });
         self.word_end = self.i;
         self.step(Prev::Word(word));
