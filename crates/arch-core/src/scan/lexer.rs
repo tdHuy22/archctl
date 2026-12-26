@@ -837,6 +837,10 @@ impl Lexer<'_> {
     fn char_or_lifetime(&mut self) {
         if self.cfg.char_literals == CharLit::QuotedOrLifetime && !self.looks_like_char() {
             self.i += 1;
+            // `&'a ::b::T`: `a` không phải một tên đứng trước `::b`.
+            while self.i < self.cs.len() && is_ident_part(self.cs[self.i]) {
+                self.i += 1;
+            }
             self.step(Prev::Punct('\''));
             return;
         }
@@ -907,22 +911,82 @@ impl Lexer<'_> {
     }
 
     fn skip_interpolation(&mut self) {
-        let mut depth = 1;
+        // Mã và template lồng nhau: `${a ? `b ${c}` : d}`. Ngăn xếp thay cho đệ
+        // quy, vì độ lồng do người viết file quyết định.
+        enum In {
+            Code(usize),
+            Template,
+        }
+        let mut stack = vec![In::Code(0)];
         self.i += 2;
-        while self.i < self.cs.len() && depth > 0 {
-            match self.cs[self.i] {
-                '\n' => self.line += 1,
-                '{' => depth += 1,
-                '}' => depth -= 1,
-                '"' | '\'' => {
-                    let quote = self.cs[self.i];
-                    self.read_until(quote);
+        let mut from = self.i;
+        while self.i < self.cs.len() {
+            let c = self.cs[self.i];
+            let next = self.cs.get(self.i + 1).copied();
+            match (stack.last_mut(), c) {
+                (None, _) => return,
+                (Some(In::Template), '\\') if next != Some('\n') => self.i += 1,
+                (Some(In::Template), '`') => {
+                    stack.pop();
+                }
+                (Some(In::Template), '$') if next == Some('{') => {
+                    stack.push(In::Code(0));
+                    self.i += 1;
+                    from = self.i + 1;
+                }
+                (Some(In::Code(depth)), '{') => *depth += 1,
+                (Some(In::Code(0)), '}') => {
+                    stack.pop();
+                }
+                (Some(In::Code(depth)), '}') => *depth -= 1,
+                (Some(In::Code(_)), '`') => stack.push(In::Template),
+                (Some(In::Code(_)), '"' | '\'') => {
+                    self.read_until(c);
+                    continue;
+                }
+                (Some(In::Code(_)), '/') if next == Some('/') => {
+                    while self.i < self.cs.len() && self.cs[self.i] != '\n' {
+                        self.i += 1;
+                    }
+                    continue;
+                }
+                (Some(In::Code(_)), '/') if next == Some('*') => {
+                    self.i += 2;
+                    while self.i < self.cs.len() && !self.rest_starts_with("*/") {
+                        self.line += usize::from(self.cs[self.i] == '\n');
+                        self.i += 1;
+                    }
+                    self.i += 2;
+                    continue;
+                }
+                (Some(In::Code(_)), '/') if self.regex_in_interpolation(from) => {
+                    self.skip_regex();
                     continue;
                 }
                 _ => {}
             }
+            self.line += usize::from(c == '\n');
             self.i += 1;
         }
+    }
+
+    /// Như [`Self::regex_allowed`], cho mã trong `${…}` bắt đầu ở `from`: phần
+    /// đó không phát token nên nhìn thẳng vào ký tự đứng trước.
+    fn regex_in_interpolation(&self, from: usize) -> bool {
+        const MAX_WORD: usize = 12;
+        let mut at = self.i;
+        while at > from && self.cs[at - 1].is_whitespace() {
+            at -= 1;
+        }
+        if at == from {
+            return true;
+        }
+        if !is_ident_part(self.cs[at - 1]) {
+            return "(,=:[!&|?{};+-*%~^<>".contains(self.cs[at - 1]);
+        }
+        let start = (from.max(at.saturating_sub(MAX_WORD))..at).rev().find(|&k| !is_ident_part(self.cs[k])).map_or(from, |k| k + 1);
+        let word: String = self.cs[start..at].iter().collect();
+        REGEX_AFTER_WORD.contains(&word.as_str())
     }
 
     /// Chuỗi thô C++11: `R"delim(...)delim"`, có thể kèm tiền tố `u8`, `u`,

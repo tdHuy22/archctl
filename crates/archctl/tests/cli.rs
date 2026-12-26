@@ -940,3 +940,24 @@ fn khong_tim_goc_qua_ranh_gioi_git() {
     let inside = Command::new(env!("CARGO_BIN_EXE_archctl")).arg("check").current_dir(p.0.join("src/web")).output().unwrap();
     assert_ne!(code(&inside), 64, "trong cùng repo vẫn tìm được gốc: {}", text(&inside));
 }
+
+/// Vi phạm trong thân hàm thì nói tên hàm; ở đầu file thì không.
+#[test]
+fn vi_pham_noi_ro_nam_trong_ham_nao() {
+    let p = Project::new("function");
+    std::fs::create_dir_all(p.0.join("src")).unwrap();
+    std::fs::write(p.0.join("Cargo.toml"), "[package]\nname = \"app\"\n").unwrap();
+    std::fs::write(p.0.join("src/lib.rs"), "mod a;\nmod b;\nmod c;\n").unwrap();
+    std::fs::write(p.0.join("src/a.rs"), "struct S;\nimpl S {\n    fn total() {\n        crate::b::g();\n    }\n}\n").unwrap();
+    std::fs::write(p.0.join("src/b.rs"), "").unwrap();
+    std::fs::write(p.0.join("src/c.rs"), "use crate::b;\n").unwrap();
+    let law = "component A at src/a.rs, src/c.rs @human #accepted\n\
+               component B at src/b.rs @human #accepted\n\
+               deny A -> B @human #accepted\n";
+    std::fs::write(p.0.join(".arch/system.arch"), law).unwrap();
+    let human = text(&p.run(&["check"]));
+    assert!(human.contains("src/a.rs:4  import 'crate::b::g'  (trong `S::total`)\n"), "{human}");
+    assert!(human.contains("src/c.rs:1  import 'crate::b'\n"), "{human}");
+    let json = text(&p.run(&["check", "--json"]));
+    assert!(json.contains(r#""function":"S::total""#) && json.contains(r#""function":null"#), "{json}");
+}

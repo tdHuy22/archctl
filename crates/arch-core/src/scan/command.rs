@@ -54,6 +54,9 @@ const SCRIPT_RUNNERS: &[&str] = &[
 /// Giới hạn lồng `sh -c "sh -c ..."`: chuỗi người khác viết, không tin được.
 const MAX_NESTING: usize = 4;
 
+/// Mỗi `sh -c` đi qua hai hàm, `words` rồi `shell`, nên tính hai bậc.
+const MAX_DEPTH: usize = 2 * MAX_NESTING;
+
 fn too_deep() -> Launch {
     Launch::Opaque(format!("lệnh lồng quá {MAX_NESTING} tầng"))
 }
@@ -120,7 +123,7 @@ pub fn launches_in_shell(text: &str) -> Vec<Launch> {
 /// không biết thì đường dẫn sau đó không tìm ra được — và bên gọi báo là không
 /// rõ điểm vào, thay vì đoán.
 fn shell(text: &str, depth: usize, out: &mut Vec<Launch>) {
-    if depth > MAX_NESTING {
+    if depth > MAX_DEPTH {
         out.push(too_deep());
         return;
     }
@@ -221,7 +224,7 @@ const KEYWORDS: &[&str] = &["if", "then", "else", "elif", "do", "while", "until"
 /// tiện ích (`set`, `mkdir`, `[[`), nên chương trình lạ chỉ được tính khi viết
 /// bằng đường dẫn.
 fn words(argv: &[String], depth: usize, in_shell: bool, out: &mut Vec<Launch>) {
-    if depth > MAX_NESTING {
+    if depth > MAX_DEPTH {
         if !argv.is_empty() {
             out.push(too_deep());
         }
@@ -651,7 +654,7 @@ mod tests {
         // chạy mã ngoài `runs`.
         assert_eq!(launches(&argv(&cmd)), [too_deep()], "lồng quá {MAX_NESTING} cấp thì thôi đọc và báo");
         let mut cmd = "python app.py".to_string();
-        for _ in 0..MAX_NESTING / 2 {
+        for _ in 0..MAX_NESTING {
             cmd = format!("sh -c {}", shell_quote(&cmd));
         }
         assert_eq!(launches(&argv(&cmd)), [Launch::Script("app.py".into())], "trong giới hạn thì đọc tới cùng");

@@ -477,9 +477,7 @@ impl Cx {
             // `@task`, `python_callable`) là mã chạy lúc thực thi, không nối đồ thị.
             let dag = self.scopes[scope].dag || blocks[inner.map_or(0, |i| i + 1)..].iter().any(|(_, k)| matches!(k, Kind::Dag));
             let groups: Vec<usize> = blocks.iter().filter_map(|(_, k)| if let Kind::Group(g) = k { Some(*g) } else { None }).collect();
-            for j in a..b {
-                self.stmt_of[j] = k;
-            }
+            self.stmt_of[a..b].fill(k);
             self.stmts.push(Stmt { a, b, scope, dag });
             let first = word(&self.toks[a]);
             let head = if first == Some("async") { a + 1 } else { a };

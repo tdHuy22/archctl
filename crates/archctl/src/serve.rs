@@ -530,12 +530,13 @@ fn model_json(root: &Path) -> String {
         Reason::NotRun => (svc(&v.from), v.to.clone()),
         _ => (v.from.clone(), v.to.clone()),
     };
+    let finder = arch_core::scan::enclosing::Finder::new(root);
     let violations: Vec<String> = report
         .violations
         .iter()
         .map(|v| {
             format!(
-                r#"{{"from":{},"to":{},"file":{},"line":{},"spec":{},"via":{},"count":{},"rule":{},"hint":{},"baselined":{}}}"#,
+                r#"{{"from":{},"to":{},"file":{},"line":{},"spec":{},"via":{},"count":{},"rule":{},"hint":{},"baselined":{},"function":{}}}"#,
                 json::string(&violation_ends(v).0),
                 json::string(&violation_ends(v).1),
                 json::string(&v.file),
@@ -556,6 +557,7 @@ fn model_json(root: &Path) -> String {
                 json::string(&v.rule),
                 json::string(&v.hint),
                 baseline.contains(&arch_core::baseline::key(v)),
+                finder.at(&v.file, v.line).map_or("null".to_string(), |f| json::string(&f)),
             )
         })
         .collect();

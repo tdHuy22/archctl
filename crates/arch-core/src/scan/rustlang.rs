@@ -13,6 +13,7 @@
 
 use super::Import;
 use super::lexer::{Tok, Token};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 /// Một lá của cây `use`: đường dẫn tới thứ được nhập, và tên nó mang trong phạm
@@ -24,10 +25,12 @@ struct Leaf {
     /// Nằm ở tầng ngoài cùng của file, không trong thân hàm hay `mod` lồng nào.
     /// Chỉ những tên này vào phạm vi của module file.
     top: bool,
+    /// `use a::*`.
+    glob: bool,
 }
 
 pub fn extract(toks: &[Token]) -> Vec<Import> {
-    let (leaves, direct) = walk(toks);
+    let Walked { leaves, direct, .. } = walk(toks);
     let mut out: Vec<Import> =
         leaves.into_iter().filter(|l| !l.path.is_empty()).map(|l| Import::local(l.path, l.line)).collect();
     let mut seen: HashSet<String> = out.iter().map(|i| i.spec.clone()).collect();
@@ -66,7 +69,38 @@ pub fn bindings(toks: &[Token]) -> Vec<(String, String)> {
 }
 
 fn leaves(toks: &[Token]) -> Vec<Leaf> {
-    walk(toks).0
+    walk(toks).leaves
+}
+
+/// Một tên ở tầng ngoài cùng của module.
+#[derive(Debug, Clone)]
+pub struct ModuleName {
+    /// Đường dẫn tính từ module này; `None` là kiểu khai tại chỗ.
+    pub path: Option<String>,
+    /// Có `pub`, kể cả `pub(crate)`. Không thì chỉ module con thấy.
+    pub public: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct ModuleNames {
+    pub names: HashMap<String, ModuleName>,
+    /// `(module, có pub)` của mỗi `use …::*`.
+    pub globs: Vec<(String, bool)>,
+}
+
+pub fn module_names(toks: &[Token]) -> ModuleNames {
+    let mut scopes = walk(toks).scopes;
+    let names = std::mem::take(&mut scopes.names[0])
+        .into_iter()
+        .map(|(name, e)| (name, ModuleName { path: e.target.map(|t| t.path), public: e.public }))
+        .collect();
+    ModuleNames { names, globs: std::mem::take(&mut scopes.globs[0]) }
+}
+
+struct Walked {
+    leaves: Vec<Leaf>,
+    direct: Vec<Import>,
+    scopes: Scopes,
 }
 
 /// Tên khai trong từng cặp `{ }`. Tên ở khối trong che tên ở khối ngoài, và
@@ -79,9 +113,28 @@ struct Scopes {
     /// Phạm vi ngoài của mỗi phạm vi; `None` ở gốc file và ở thân `mod`.
     outer: Vec<Option<usize>>,
     open: Vec<usize>,
-    /// Tên → đường dẫn mà nó đại diện (tên nhập bằng `use`, module con), hay
-    /// `None`: kiểu khai tại chỗ.
-    names: Vec<HashMap<String, Option<Target>>>,
+    names: Vec<HashMap<String, Entry>>,
+    /// `(module, có pub)` của mỗi `use …::*` trong phạm vi đó.
+    globs: Vec<Vec<(String, bool)>>,
+    /// Đường dẫn của mỗi module có thân nằm trong file này → phạm vi của nó.
+    modules: HashMap<String, usize>,
+}
+
+#[derive(Default)]
+struct Entry {
+    /// Thứ mà tên đại diện (tên nhập bằng `use`, module con), hay `None`: kiểu
+    /// khai tại chỗ.
+    target: Option<Target>,
+    public: bool,
+}
+
+/// Kết quả tra một tên.
+enum Found<'a> {
+    Name(&'a Target),
+    /// Kiểu khai tại chỗ.
+    Local,
+    /// Không có trong file; có thể tới từ các glob này.
+    Outside(Vec<String>),
 }
 
 #[derive(Clone)]
@@ -93,7 +146,13 @@ struct Target {
 
 impl Scopes {
     fn new() -> Self {
-        Scopes { outer: vec![None], open: vec![0], names: vec![HashMap::new()] }
+        Scopes {
+            outer: vec![None],
+            open: vec![0],
+            names: vec![HashMap::new()],
+            globs: vec![Vec::new()],
+            modules: HashMap::from([("self".to_string(), 0)]),
+        }
     }
 
     fn current(&self) -> usize {
@@ -107,6 +166,7 @@ impl Scopes {
         if self.open.len() < MAX_SCOPES {
             self.outer.push((!module).then_some(at));
             self.names.push(HashMap::new());
+            self.globs.push(Vec::new());
             at = self.outer.len() - 1;
         }
         self.open.push(at);
@@ -118,24 +178,107 @@ impl Scopes {
         }
     }
 
-    fn declare(&mut self, name: &str, target: Option<Target>) {
+    fn declare(&mut self, name: &str, public: bool, target: Option<Target>) {
         let at = self.current();
         let slot = self.names[at].entry(name.to_string()).or_default();
+        slot.public |= public;
         if target.is_some() {
-            *slot = target;
+            slot.target = target;
         }
     }
 
-    fn find(&self, from: usize, name: &str) -> Option<&Option<Target>> {
+    fn find(&self, from: usize, name: &str) -> Found<'_> {
         let mut at = Some(from);
+        let mut outside = Vec::new();
         while let Some(scope) = at {
-            if let Some(found) = self.names[scope].get(name) {
-                return Some(found);
+            if let Some(found) = self.find_in(scope, name, &mut outside) {
+                return found;
             }
             at = self.outer[scope];
         }
+        Found::Outside(outside)
+    }
+
+    /// Tra trong một phạm vi, rồi trong các module mà glob của nó trỏ tới. Glob
+    /// ra ngoài file thì gom vào `outside`.
+    fn find_in(&self, scope: usize, name: &str, outside: &mut Vec<String>) -> Option<Found<'_>> {
+        // Phần lớn khối không khai gì: khỏi cấp phát cho từng tầng.
+        if self.names[scope].is_empty() && self.globs[scope].is_empty() {
+            return None;
+        }
+        let mut todo = vec![scope];
+        let mut at = 0;
+        while let Some(&scope) = todo.get(at) {
+            at += 1;
+            if let Some(e) = self.names[scope].get(name) {
+                return Some(e.target.as_ref().map_or(Found::Local, Found::Name));
+            }
+            for (glob, _) in &self.globs[scope] {
+                match self.modules.get(glob) {
+                    Some(m) if todo.contains(m) => {}
+                    Some(m) if todo.len() < MAX_GLOBS => todo.push(*m),
+                    _ if outside.len() < MAX_GLOBS && !outside.contains(glob) => outside.push(glob.clone()),
+                    _ => {}
+                }
+            }
+        }
         None
     }
+}
+
+/// `use a::*` này có thể đưa vào một tên module hay crate không. Thư viện chuẩn
+/// không có gì trùng tên crate ngoài; `use Kind::*` chỉ đưa vào biến thể.
+fn brings_modules(glob: &str) -> bool {
+    let first = glob.split("::").next().unwrap_or_default();
+    let last = glob.rsplit("::").next().unwrap_or_default();
+    !matches!(first, "std" | "core" | "alloc") && !last.starts_with(char::is_uppercase)
+}
+
+/// Gộp đường dẫn viết rời: `crate :: b`, `crate::/* c */b`. Lexer chỉ gộp khi
+/// các ký tự liền nhau.
+fn join_paths(toks: &[Token]) -> Cow<'_, [Token]> {
+    /// Từ khoá đứng trước được một đường dẫn mở đầu bằng `::`.
+    const BEFORE_PATH: &[&str] = &[
+        "as", "async", "await", "box", "break", "const", "dyn", "else", "extern", "for", "if", "impl", "in", "let",
+        "loop", "match", "move", "mut", "pub", "raw", "ref", "return", "static", "unsafe", "use", "where", "while",
+        "yield",
+    ];
+    let split = |i: usize, before: Option<&Token>| {
+        is_punct(toks, i, ':')
+            && is_punct(toks, i + 1, ':')
+            && next_word(toks, i + 2).is_some()
+            && matches!(before, Some(Token { tok: Tok::Word(w), .. }) if !BEFORE_PATH.contains(&w.as_str()))
+    };
+    // Mã qua rustfmt không có chỗ nào như vậy: khỏi chép cả dãy token.
+    let Some(first) = (1..toks.len()).find(|&i| split(i, toks.get(i - 1))) else {
+        return Cow::Borrowed(toks);
+    };
+    let mut out = toks[..first].to_vec();
+    let mut i = first;
+    while i < toks.len() {
+        if split(i, out.last())
+            && let Some(next) = next_word(toks, i + 2)
+            && let Some(Token { tok: Tok::Word(word), .. }) = out.last_mut()
+        {
+            word.push_str("::");
+            word.push_str(next);
+            i += 3;
+            continue;
+        }
+        out.push(toks[i].clone());
+        i += 1;
+    }
+    Cow::Owned(out)
+}
+
+/// Câu ở `i` (`use`, `mod`) có `pub` hay `pub(…)` đứng trước không.
+fn is_public(toks: &[Token], i: usize) -> bool {
+    if i >= 1 && next_word(toks, i - 1) == Some("pub") {
+        return true;
+    }
+    i >= 1
+        && is_punct(toks, i - 1, ')')
+        && (2..=5).any(|n| i > n && is_punct(toks, i - n, '(') && next_word(toks, i - n - 1) == Some("pub"))
 }
 
 /// Lá của mọi câu `use`, và mọi đường dẫn viết thẳng ngoài `use`:
@@ -147,12 +290,13 @@ impl Scopes {
 /// thành `self::a`, kiểu khai tại chỗ thì bỏ, còn lại là crate `a`. Tên mở đầu
 /// bằng chữ hoa là kiểu, không phải crate.
 ///
-/// Còn sót một loại không phân biệt được trong một file: tên tới từ `use
-/// super::*`. Nên `a::b` được ghi là `::a::b` — "crate `a`" — để bước phân
-/// giải đối chiếu với `Cargo.toml` và bỏ khi không có crate nào như vậy.
-fn walk(toks: &[Token]) -> (Vec<Leaf>, Vec<Import>) {
+/// Tên có thể tới từ `use super::*` thì `a::b` được ghi là `::a::b` kèm các
+/// glob đó, để bước phân giải lần theo và đối chiếu với `Cargo.toml`.
+fn walk(toks: &[Token]) -> Walked {
+    let toks = &join_paths(toks);
     let mut out: Vec<Leaf> = Vec::new();
     let mut direct: Vec<Direct> = Vec::new();
+    let mut uses: Vec<Direct> = Vec::new();
     let mut scopes = Scopes::new();
     let mut depth = 0usize;
     // `mod tên { ... }` đang mở, kèm độ sâu ngoặc ngay bên ngoài nó.
@@ -183,10 +327,11 @@ fn walk(toks: &[Token]) -> (Vec<Leaf>, Vec<Import>) {
         };
         let names: Vec<&str> = inline.iter().map(|(n, _)| n.as_str()).collect();
         let start = out.len();
+        let mut public = false;
         match word {
             "struct" | "enum" | "union" | "type" | "trait" => {
                 if let Some(name) = next_word(toks, i + 1) {
-                    scopes.declare(name, None);
+                    scopes.declare(name, is_public(toks, i), None);
                 }
                 i += 1;
                 continue;
@@ -199,19 +344,23 @@ fn walk(toks: &[Token]) -> (Vec<Leaf>, Vec<Import>) {
                     continue;
                 };
                 let path = from_file_module(&format!("self::{name}"), &names);
-                scopes.declare(name, Some(Target { path, used: false }));
+                scopes.declare(name, is_public(toks, i), Some(Target { path: path.clone(), used: false }));
                 i += 2;
                 if is_punct(toks, i, '{') {
                     if inline.len() < MAX_MODS {
                         inline.push((name.to_string(), depth));
                     }
                     scopes.enter(true);
+                    scopes.modules.insert(path, scopes.current());
                     depth += 1;
                     i += 1;
                 }
                 continue;
             }
-            "use" => i = tree(toks, i + 1, "", &mut out),
+            "use" => {
+                public = is_public(toks, i);
+                i = tree(toks, i + 1, "", &mut out);
+            }
             // `extern crate serde;`, `extern crate foo as bar;` — cách viết cũ,
             // vẫn gặp.
             "extern" if next_word(toks, i + 1) == Some("crate") => {
@@ -225,6 +374,7 @@ fn walk(toks: &[Token]) -> (Vec<Leaf>, Vec<Import>) {
                         name: bound.filter(|b| *b != "_").map(str::to_string),
                         line: toks[i].line,
                         top: false,
+                        glob: false,
                     });
                 }
                 i += 3;
@@ -243,13 +393,25 @@ fn walk(toks: &[Token]) -> (Vec<Leaf>, Vec<Import>) {
             leaf.path = from_file_module(&leaf.path, &names);
             leaf.top = depth == 0;
             if let Some(name) = &leaf.name {
-                scopes.declare(name, Some(Target { path: leaf.path.clone(), used: true }));
+                scopes.declare(name, public, Some(Target { path: leaf.path.clone(), used: true }));
+            }
+            if leaf.glob && brings_modules(&leaf.path) {
+                let at = scopes.current();
+                scopes.globs[at].push((leaf.path.clone(), public));
+            }
+            // `use net::http` sau `use crate::net`, hay sau `mod net;`.
+            if leaf.path.contains("::") && !leaf.path.starts_with(char::is_uppercase) {
+                uses.push(Direct { path: leaf.path.clone(), line: leaf.line, rooted: false, scope: scopes.current() });
             }
         }
     }
     // Tra tên sau khi đọc hết file: item trong Rust dùng được trước chỗ khai.
-    let direct = direct.into_iter().filter_map(|d| d.import(&scopes)).collect();
-    (out, direct)
+    let direct = uses
+        .into_iter()
+        .filter_map(|u| u.through_name(&scopes))
+        .chain(direct.into_iter().filter_map(|d| d.import(&scopes)))
+        .collect();
+    Walked { leaves: out, direct, scopes }
 }
 
 /// Một đường dẫn viết thẳng ngoài `use`.
@@ -267,16 +429,33 @@ impl Direct {
         if matches!(first, "crate" | "self" | "super") {
             return Some(Import::local(self.path, self.line));
         }
-        let found = if self.rooted { None } else { scopes.find(self.scope, first) };
+        let found = if self.rooted { Found::Outside(Vec::new()) } else { scopes.find(self.scope, first) };
         match found {
-            None => Some(Import::local(format!("::{}", self.path), self.line)),
-            Some(None) => None,
-            Some(Some(target)) => {
-                let mut import = Import::local(format!("{}::{rest}", target.path), self.line);
-                import.via = target.used.then(|| target.path.clone());
-                Some(import)
+            Found::Outside(globs) => {
+                Some(Import { globs, ..Import::local(format!("::{}", self.path), self.line) })
+            }
+            Found::Local => None,
+            Found::Name(target) => {
+                let via = target.used.then(|| target.path.clone());
+                Some(Import { via, ..Import::local(format!("{}::{rest}", target.path), self.line) })
             }
         }
+    }
+
+    /// Đường dẫn của một câu `use` mở đầu bằng tên đã có trong phạm vi. `via`
+    /// là chính câu đó như nó được viết, để không báo hai lần cùng một đích.
+    fn through_name(self, scopes: &Scopes) -> Option<Import> {
+        let (first, rest) = self.path.split_once("::")?;
+        if matches!(first, "crate" | "self" | "super") {
+            return None;
+        }
+        let Found::Name(target) = scopes.find(self.scope, first) else { return None };
+        // `use log::log;` tự đặt tên `log`: đoạn đầu vẫn là crate.
+        if target.path == self.path || target.path == first {
+            return None;
+        }
+        let spec = format!("{}::{rest}", target.path);
+        Some(Import { via: Some(self.path), ..Import::local(spec, self.line) })
     }
 }
 
@@ -328,6 +507,7 @@ fn closes_type(toks: &[Token], at: usize) -> bool {
 const MAX_MODS: usize = 64;
 const MAX_SEGMENTS: usize = 64;
 const MAX_SCOPES: usize = 256;
+const MAX_GLOBS: usize = 16;
 
 /// Đường dẫn viết bên trong các `mod` lồng `inline`, đổi về đường dẫn tính từ
 /// module của chính file.
@@ -381,6 +561,11 @@ fn tree_at(toks: &[Token], mut i: usize, prefix: &str, out: &mut Vec<Leaf>, dept
     let word = match &tok.tok {
         Tok::Punct('{') => return group(toks, i, prefix, out, depth + 1),
         Tok::Word(w) => w.as_str(),
+        // `{ *, a }`: mọi thứ của tiền tố.
+        Tok::Punct('*') if !prefix.is_empty() => {
+            out.push(Leaf { path: prefix.to_string(), name: None, line: tok.line, top: false, glob: true });
+            return i + 1;
+        }
         _ => return i + 1,
     };
     let line = tok.line;
@@ -395,7 +580,7 @@ fn tree_at(toks: &[Token], mut i: usize, prefix: &str, out: &mut Vec<Leaf>, dept
         match toks.get(i + 3).map(|t| &t.tok) {
             Some(Tok::Punct('{')) => return group(toks, i + 3, &path, out, depth + 1),
             Some(Tok::Punct('*')) => {
-                out.push(Leaf { path, name: None, line, top: false });
+                out.push(Leaf { path, name: None, line, top: false, glob: true });
                 return i + 4;
             }
             _ => {}
@@ -403,11 +588,11 @@ fn tree_at(toks: &[Token], mut i: usize, prefix: &str, out: &mut Vec<Leaf>, dept
     }
     if next_word(toks, i + 1) == Some("as") {
         let alias = next_word(toks, i + 2);
-        out.push(Leaf { path, name: alias.filter(|a| *a != "_").map(str::to_string), line, top: false });
+        out.push(Leaf { path, name: alias.filter(|a| *a != "_").map(str::to_string), line, top: false, glob: false });
         return i + 3;
     }
     let name = path.rsplit("::").next().filter(|n| !n.is_empty()).map(str::to_string);
-    out.push(Leaf { path, name, line, top: false });
+    out.push(Leaf { path, name, line, top: false, glob: false });
     i + 1
 }
 

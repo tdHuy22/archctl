@@ -9,6 +9,7 @@ use arch_core::diff::{Class, Kind};
 use arch_core::protocol::{self as protocol, Intent, Verdict};
 use arch_core::diag::{self, Diag, Severity};
 use arch_core::model::Status;
+use arch_core::scan::enclosing::Finder;
 use arch_core::{Document, json};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -349,9 +350,9 @@ fn cmd_check(args: &[String]) -> ExitCode {
     let memory = remember(&root, &hash, &report, subset.as_deref(), None);
 
     if as_json {
-        print_json(&hash, &report, &law, &memory);
+        print_json(&root, &hash, &report, &law, &memory);
     } else {
-        print_human(&hash, &report, &memory, law.len());
+        print_human(&root, &hash, &report, &memory, law.len());
     }
 
     let fresh = arch_core::baseline::split(&report.violations, &memory.baseline).fresh.len();
@@ -509,7 +510,7 @@ fn check_hook(root_arg: Option<PathBuf>) {
         let report = arch_core::check::check_files(&root, &doc, &subset, true);
         let memory = remember(&root, &hash, &report, Some(&recount), Some(seen));
         fresh = arch_core::baseline::split(&report.violations, &memory.baseline).fresh.len();
-        print_human(&hash, &report, &memory, law.len());
+        print_human(&root, &hash, &report, &memory, law.len());
         Some(())
     });
     let body = match loaded {
@@ -647,7 +648,7 @@ fn remember(
     }
 }
 
-fn print_human(hash: &str, report: &Report, memory: &Memory, law_warnings: usize) {
+fn print_human(root: &Path, hash: &str, report: &Report, memory: &Memory, law_warnings: usize) {
     // Báo trước mọi thứ khác: agent đang làm theo một bản luật đã cũ.
     if !memory.previous_hash.is_empty() && memory.previous_hash != hash {
         crate::say!(
@@ -678,6 +679,7 @@ fn print_human(hash: &str, report: &Report, memory: &Memory, law_warnings: usize
     }
 
     let split = arch_core::baseline::split(&report.violations, &memory.baseline);
+    let finder = Finder::new(root);
     for v in &split.fresh {
         let what = match v.reason {
             Reason::Denied => "bị cấm",
@@ -694,25 +696,27 @@ fn print_human(hash: &str, report: &Report, memory: &Memory, law_warnings: usize
             ),
             _ => crate::say!("✗ VI PHẠM  {} -> {}  ({what}, {})", v.from, v.to, v.status.as_str()),
         }
+        // Dòng cho biết chỗ, tên hàm cho biết đang sửa cái gì.
+        let within = finder.at(&v.file, v.line).map_or(String::new(), |f| format!("  (trong `{f}`)"));
         match v.via {
-            Via::Import => crate::say!("  {}:{}  import '{}'", v.file, v.line, v.spec),
+            Via::Import => crate::say!("  {}:{}  import '{}'{}", v.file, v.line, v.spec, within),
             Via::Table if v.count > 1 => crate::say!(
-                "  {}:{}  chạm bảng `{}` ({} lần trong file)",
-                v.file, v.line, v.spec, v.count
+                "  {}:{}  chạm bảng `{}` ({} lần trong file){}",
+                v.file, v.line, v.spec, v.count, within
             ),
-            Via::Table => crate::say!("  {}:{}  chạm bảng `{}`", v.file, v.line, v.spec),
+            Via::Table => crate::say!("  {}:{}  chạm bảng `{}`{}", v.file, v.line, v.spec, within),
             Via::Symbol if v.count > 1 => {
-                crate::say!("  {}:{}  dùng `{}` ({} lần trong file)", v.file, v.line, v.spec, v.count)
+                crate::say!("  {}:{}  dùng `{}` ({} lần trong file){}", v.file, v.line, v.spec, v.count, within)
             }
-            Via::Symbol => crate::say!("  {}:{}  dùng `{}`", v.file, v.line, v.spec),
+            Via::Symbol => crate::say!("  {}:{}  dùng `{}`{}", v.file, v.line, v.spec, within),
             Via::Ffi => crate::say!(
-                "  {}:{}  gọi `{}` qua ranh giới ngôn ngữ",
-                v.file, v.line, v.spec
+                "  {}:{}  gọi `{}` qua ranh giới ngôn ngữ{}",
+                v.file, v.line, v.spec, within
             ),
-            Via::Network | Via::Entry => crate::say!("  {}:{}  {}", v.file, v.line, v.spec),
-            Via::Rpc => crate::say!("  {}:{}  gọi gRPC `{}`", v.file, v.line, v.spec),
-            Via::Queue => crate::say!("  {}:{}  gửi qua hàng đợi `{}`", v.file, v.line, v.spec),
-            Via::Pipeline => crate::say!("  {}:{}  bước pipeline `{}`", v.file, v.line, v.spec),
+            Via::Network | Via::Entry => crate::say!("  {}:{}  {}{}", v.file, v.line, v.spec, within),
+            Via::Rpc => crate::say!("  {}:{}  gọi gRPC `{}`{}", v.file, v.line, v.spec, within),
+            Via::Queue => crate::say!("  {}:{}  gửi qua hàng đợi `{}`{}", v.file, v.line, v.spec, within),
+            Via::Pipeline => crate::say!("  {}:{}  bước pipeline `{}`{}", v.file, v.line, v.spec, within),
         }
         crate::say!("  luật: {}", v.rule);
         crate::say!("  → {}", v.hint);
@@ -943,8 +947,9 @@ fn print_human(hash: &str, report: &Report, memory: &Memory, law_warnings: usize
     }
 }
 
-fn print_json(hash: &str, report: &Report, law: &[Diag], memory: &Memory) {
+fn print_json(root: &Path, hash: &str, report: &Report, law: &[Diag], memory: &Memory) {
     let split = arch_core::baseline::split(&report.violations, &memory.baseline);
+    let finder = Finder::new(root);
     let violations: Vec<String> = report
         .violations
         .iter()
@@ -952,7 +957,7 @@ fn print_json(hash: &str, report: &Report, law: &[Diag], memory: &Memory) {
             // Khoá mới thêm vào cuối, khoá cũ giữ nguyên: người đọc JSON cũ
             // không vỡ.
             format!(
-                r#"{{"from":{},"to":{},"file":{},"line":{},"spec":{},"via":{},"count":{},"reason":{},"rule":{},"status":{},"hint":{},"baselined":{},"attempts":{}}}"#,
+                r#"{{"from":{},"to":{},"file":{},"line":{},"spec":{},"via":{},"count":{},"reason":{},"rule":{},"status":{},"hint":{},"baselined":{},"attempts":{},"function":{}}}"#,
                 json::string(&v.from),
                 json::string(&v.to),
                 json::string(&v.file),
@@ -983,6 +988,7 @@ fn print_json(hash: &str, report: &Report, law: &[Diag], memory: &Memory) {
                 json::string(&v.hint),
                 memory.baseline.contains(&arch_core::baseline::key(v)),
                 memory.attempts.get(&violation_key(v)).copied().unwrap_or(1),
+                finder.at(&v.file, v.line).map_or("null".to_string(), |f| json::string(&f)),
             )
         })
         .collect();

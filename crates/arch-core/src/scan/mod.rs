@@ -24,6 +24,7 @@ mod notebook;
 mod python;
 pub mod pipeline;
 pub mod queue;
+pub mod enclosing;
 pub mod receipt;
 pub mod terraform;
 pub mod tfplan;
@@ -53,7 +54,7 @@ pub enum Lang {
     Java,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Import {
     /// Chuỗi như nó xuất hiện trong mã, chưa phân giải.
     pub spec: String,
@@ -72,6 +73,10 @@ pub struct Import {
     /// sau `use crate::net` có `spec` là `crate::net::http::f`, `via` là
     /// `crate::net`: chỉ là phụ thuộc mới khi tới một đích khác `via`.
     pub via: Option<String>,
+    /// Rust: các module mà `use …::*` đưa mọi tên vào phạm vi của đường dẫn
+    /// này. Chỉ điền khi đoạn đầu không tra được trong file: nó tới từ một
+    /// trong các module đó, hoặc là một crate.
+    pub globs: Vec<String>,
 }
 
 /// Một thư mục trong `sys.path` do chính file thêm vào.
@@ -102,13 +107,7 @@ impl Ref {
 
 impl Import {
     fn local(spec: impl Into<String>, line: usize) -> Self {
-        Import {
-            spec: spec.into(),
-            line,
-            system: false,
-            names: Vec::new(),
-            py_path: Vec::new(), via: None,
-        }
+        Import { spec: spec.into(), line, ..Import::default() }
     }
 }
 
@@ -458,6 +457,14 @@ fn last_segment(word: &str) -> Option<&str> {
 /// `crate::error::Error`.
 pub fn rust_bindings(src: &str) -> Vec<(String, String)> {
     rustlang::bindings(&lexer::lex(src, &Lang::Rust.config()))
+}
+
+pub use rustlang::ModuleNames;
+
+/// Mọi tên ở tầng ngoài cùng của một file Rust mà `use …::*` từ nơi khác có
+/// thể lấy: module con, tên nhập bằng `use`, và glob của chính nó.
+pub fn rust_module_names(src: &str) -> ModuleNames {
+    rustlang::module_names(&lexer::lex(src, &Lang::Rust.config()))
 }
 
 pub fn imports_for(path: &str, src: &str) -> Option<(Lang, Vec<Import>)> {

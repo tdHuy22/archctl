@@ -132,6 +132,8 @@ pub fn discover(root: &Path, ignores: &[String]) -> Discovery {
                 (pascal_case(dir.rsplit('/').next().unwrap_or(dir)), format!("{dir}/**"))
             }
         };
+        // `at` tách danh sách ở `,`: thư mục `a,b` viết là `a?b`.
+        let glob = if matches!(group, Group::Inside(dir) if dir == ".") { glob } else { glob.replace(',', "?") };
         let name = unique_name(&base, &names);
         names.push(name.clone());
         match group {

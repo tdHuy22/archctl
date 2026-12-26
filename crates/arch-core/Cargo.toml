@@ -8,3 +8,8 @@ license.workspace = true
 # Không có dependency. Mọi thứ thêm vào đây phải có lý do, vì CLI này chạy
 # trong repo của người dùng và trong vòng lặp của agent.
 [dependencies]
+
+# Cho `bench/enclosing.py`, không vào bản cài.
+[[example]]
+name = "functions"
+path = "tests/support/functions.rs"

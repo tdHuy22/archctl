@@ -362,21 +362,17 @@ chỗ như vậy. Luật đọc:
 | `a::b`, `a` là crate khai trong `Cargo.toml` của gói, hay thư viện chuẩn | crate `a` |
 | `net::http::f()` sau `use crate::net` | `crate::net::http::f`; cùng đích với câu `use` thì không báo lần hai |
 | `$crate::b::f()` trong `macro_rules!` | `crate::b::f` |
-| `a::b`, `a` không rõ từ đâu | **không tính, không báo** — xem dưới |
+| `net::http::f()` sau `use crate::*` | tìm `net` trong module mà glob trỏ tới, theo cả glob của module đó; tên riêng tư chỉ module con thấy |
+| `use net::http;` sau `use crate::net;` hay `mod net;` | thêm `crate::net::http`, bên cạnh đường dẫn như được viết |
+| `::b::f()` | crate `b`; edition 2015 mà không có crate đó thì là module `b` ở gốc |
+| `crate :: b :: f()`, `crate::/* c */b` | như khi viết liền |
+| `a::b`, `a` không có ở đâu trong những chỗ trên | crate `a`, dù `Cargo.toml` không khai đúng tên: `md-5` gọi là `md5` |
+| `a::b`, phạm vi có glob không đọc được (`use serde::*`) | **không tính, không báo**: `a` có thể tới từ glob đó |
 | `pub(in crate::a)`, `u32::MAX`, `#[rustfmt::skip]` | không phải phụ thuộc |
 
 Tên tra theo phạm vi: tên nhập trong `mod tests` hay trong một hàm khác không
 che được crate ở chỗ đang đọc. Mỗi đường dẫn ghi một lần mỗi file, ở dòng đầu
 tiên gặp. Đường dẫn trong thân macro cũng được đọc.
-
-Còn sót, và không báo:
-
-- Tên tới từ glob: `use crate::*; net::http::f()`.
-- Crate ngoài có tên thư viện khác tên gói (`md-5` gọi là `md5`): `Cargo.toml`
-  của repo không cho biết. `use md5::…` thì vẫn thấy. Crate trong workspace đặt
-  `[lib] name` riêng thì đọc được.
-- Khoảng trắng hay chú thích giữa đường dẫn: `crate :: b :: f()`.
-- `::b::f()` của edition 2015, khi `b` là module ở gốc crate.
 
 Hai chỗ đọc mã đi kèm, vì thiếu chúng thì bản sửa trên sinh cạnh giả:
 
@@ -624,13 +620,39 @@ Kiểm một phần không làm mất bộ đếm lần gặp lại (`.arch/.sta
 chỉ file vừa kiểm được đếm lại.
 
 `--json` có thêm (từ sau 0.1.1; khoá cũ giữ nguyên): mỗi vi phạm có `baselined`
-(được baseline tha) và `attempts` (lần gặp lại); cấp ngoài có `fresh` (số vi
+(được baseline tha), `attempts` (lần gặp lại) và `function` (xem dưới); cấp ngoài có `fresh` (số vi
 phạm mới, đúng số quyết định mã thoát), `baselineStale`, `pending` (đề xuất và
 báo bế tắc đang chờ) và `previousHash` (dấu vân tay luật ở lần kiểm trước, `null`
 nếu chưa có).
 
 Nếu chính `.arch/system.arch` vừa đổi thì `--changed` tự chuyển sang quét toàn
 bộ — luật đổi thì mọi file đều phải xét lại.
+
+## Vi phạm nằm trong hàm nào
+
+```
+✗ VI PHẠM  A -> B  (bị cấm, #accepted)
+  src/a.rs:12  import 'crate::b::g'  (trong `Order::total`)
+```
+
+`rg` chỉ biết dòng, `ctags` biết hàm nhưng phải cài thêm. Bộ đọc token sẵn có đã
+bỏ chuỗi và chú thích, nên theo dấu ngoặc (Python: theo thụt lề) là ra thân hàm —
+[enclosing.rs](../crates/arch-core/src/scan/enclosing.rs). Chỉ đọc lại những file
+có vi phạm. Dòng ngoài mọi hàm, như `import` ở đầu file, thì không ghi gì; `--json`
+cho `null`. Tên này chỉ để tìm chỗ, không quyết định vi phạm nào.
+
+Đo ngày 26/12/2026 trên mã có sẵn trong máy, so tên và dòng đóng thân:
+
+| Ngôn ngữ | Thước đo | Kết quả |
+| --- | --- | --- |
+| Python | `ast` của CPython | 508 file, 7 826 hàm: khớp hết |
+| Go | Universal Ctags 6.2.1 | 27 file, 225 hàm: khớp hết |
+| JS, TS | parser của TypeScript 5.9.3 | 6 000 file: khớp 36 220 hàm, thiếu 305, thừa 250 (phần lớn là `f: () => () => { … }`, hàm trong mang tên hàm ngoài) |
+| C, C++ | Universal Ctags | 31 file, 231 hàm: thiếu 1 |
+| Rust | Universal Ctags, chỉ tên và dòng đầu | 673 file: khớp 14 848; phần lệch còn lại xem qua mẫu là khai báo không có thân và chỗ ctags đọc sót |
+| Java | Universal Ctags | mới 12 file, chủ yếu là file mẫu: lệch còn lại là phương thức không có thân và lớp ẩn danh |
+
+`python3 bench/enclosing.py <thư mục>` chạy lại các dòng dùng `ast` và ctags.
 
 ## Truy cập dữ liệu: `store owned_by`
 

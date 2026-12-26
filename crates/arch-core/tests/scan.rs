@@ -504,6 +504,17 @@ fn rust_duong_dan_viet_thang_cung_la_phu_thuoc() {
         ("fn f() { stripe::g(); }\nfn h() { use crate::fake::stripe; }", &["::stripe::g", "crate::fake::stripe"]),
         ("mod log;\nmod t { fn g() { log::info(); } }", &["::log::info"]),
         ("macro_rules! m { () => { $crate::b::x() } }", &["crate::b::x"]),
+        // Khoảng trắng, xuống dòng, chú thích giữa đường dẫn.
+        ("fn f() { crate :: b\n  :: g(); crate::/* c */c::x(); }", &["crate::b::g", "crate::c::x"]),
+        ("use crate :: b :: T;", &["crate::b::T"]),
+        ("fn f(x: &'a ::a::T) -> u8 { return ::b::g() as ::c::U }", &["::a::T", "::b::g", "::c::U"]),
+        // `*` trong ngoặc nhọn cũng là một lá.
+        ("use crate::b::{*};", &["crate::b"]),
+        // `use` qua tên mà `use` khác, hay `mod`, đã đưa vào phạm vi.
+        ("use crate::net;\nuse net::http;", &["crate::net", "net::http", "crate::net::http"]),
+        ("mod io;\nuse io::X;", &["io::X", "self::io::X"]),
+        // Glob của module viết lồng trong chính file này.
+        ("use crate::net;\nmod t { use super::*; fn f() { net::http::g(); } }", &["crate::net", "self", "crate::net::http::g"]),
         ("use crate::r#as::X;\nfn f() { crate::r#type::x(); }", &["crate::as::X", "crate::type::x"]),
     ];
     for (src, want) in cases {
@@ -845,4 +856,24 @@ fn ts_ls_ps_ket_thuc_chu_thich() {
 fn go_rust_cr_khong_phai_het_dong() {
     assert!(specs(Lang::Go, "package a\n// x\rimport \"payments\"\n").is_empty());
     assert!(specs(Lang::Rust, "// x\ruse payments::ledger;\n").is_empty());
+}
+
+/// Mã trong `${…}` của template có regex, template lồng, chú thích. Đọc sai
+/// chỗ đóng thì mọi `import` phía sau bị nuốt vào chuỗi.
+#[test]
+fn ts_noi_suy_trong_template_khong_nuot_import() {
+    for q in [
+        r#"`${v.replace(/'/g, "x")}`"#,
+        r#"`${v.replace(/[`{]/g, '')}`"#,
+        "`${a ? `it's ${b} }` : c}`",
+        "`${a /* it's } */ + 1}`",
+        "`${a // it's }\n}`",
+        "`${a / 2 + b / 3}`",
+        "`${() => { return /}/ }}`",
+        "`\\${'`${a}'`",
+    ] {
+        let src = format!("const q = {q}\nimport a from './z'\nconst r = '`'\n");
+        let got = Lang::TypeScript.imports(&src);
+        assert_eq!(got.iter().map(|i| (i.spec.as_str(), i.line)).collect::<Vec<_>>(), [("./z", 2 + q.matches('\n').count())], "{q}");
+    }
 }

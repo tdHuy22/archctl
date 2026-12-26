@@ -317,7 +317,7 @@ mod hoa_thuong {
     use super::Repo;
 
     fn resolve(repo: &Repo, lang: Lang, importer: &str, spec: &str) -> Resolved {
-        let import = Import { spec: spec.to_string(), line: 1, system: false, names: Vec::new(), py_path: Vec::new(), via: None };
+        let import = Import { spec: spec.to_string(), line: 1, ..Import::default() };
         Resolver::new(&repo.0).resolve(lang, importer, &import)
     }
 
@@ -432,7 +432,7 @@ mod goc_crate {
     use super::Repo;
 
     fn at(repo: &Repo, importer: &str, spec: &str) -> Resolved {
-        let import = Import { spec: spec.to_string(), line: 1, system: false, names: Vec::new(), py_path: Vec::new(), via: None };
+        let import = Import { spec: spec.to_string(), line: 1, ..Import::default() };
         Resolver::new(&repo.0).resolve(Lang::Rust, importer, &import)
     }
 

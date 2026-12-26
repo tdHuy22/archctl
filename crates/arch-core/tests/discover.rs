@@ -400,3 +400,15 @@ fn thu_muc_ben_canh_khong_co_canh_lien_ngon_ngu_thi_van_o_ngoai() {
     let globs = repo.globs();
     assert!(!globs.iter().any(|(_, g)| g.starts_with("native") || g.starts_with("scripts")), "{globs:?}");
 }
+
+/// `at` tách danh sách ở dấu phẩy, nên thư mục `a,b` phải viết cách khác thì
+/// file trong đó mới nằm trong sơ đồ.
+#[test]
+fn thu_muc_co_dau_phay_van_nam_trong_so_do() {
+    let r = Repo::new("comma", &["src/a,b/x.py|import web.y", "src/web/y.py", "src/web/__init__.py"]);
+    assert_eq!(r.globs().iter().map(|(_, g)| g.as_str()).collect::<Vec<_>>(), ["src/a?b/**", "src/web/**"]);
+    assert_eq!(r.self_check(), Vec::<String>::new());
+    let d = discover(&r.0, &[]);
+    let (doc, _) = arch_core::load(&arch_core::discover::render(&d, "2026-01-01").replace("#draft", "#accepted"));
+    assert_eq!(check(&r.0, &doc, &[]).files_unmapped, 0);
+}

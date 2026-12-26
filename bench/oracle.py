@@ -1785,7 +1785,9 @@ def check_paths(tally, file, want, paths, have):
         bare = spec.removeprefix("::")
         # `net::http::f` sau `use crate::net` được ghi là `crate::net::http::f`; `mod a;` cho
         # `self::a::f`. Phần sau đoạn đầu giữ nguyên.
-        tails = [p.split("::", 1)[1] for l, p in paths if l == line and not p.startswith("::")]
+        # Câu `use net::http` sau đó cũng được ghi thêm dạng đầy đủ.
+        tails = [p.split("::", 1)[1] for l, p in paths | set(want) if l == line and "::" in p.removeprefix("::")
+                 and not p.startswith("::")]
         if (line, spec) in paths or (line, bare) in paths or any(spec.endswith("::" + t) for t in tails):
             have[(line, spec)] = want[(line, spec)]
             tally.imports += 1

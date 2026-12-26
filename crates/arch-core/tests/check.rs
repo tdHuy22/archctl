@@ -219,7 +219,7 @@ fn rust_goi_thang_bang_duong_dan_day_du_van_bi_deny() {
     let _ = std::fs::remove_dir_all(&root);
     let mut found: Vec<(&str, usize)> = r.violations.iter().map(|v| (v.to.as_str(), v.line)).collect();
     found.sort();
-    assert_eq!(found, [("B", 2), ("Kit", 3), ("Stripe", 4)], "{:#?}", r.violations);
+    assert_eq!(found, [("B", 2), ("B", 8), ("Kit", 3), ("Stripe", 4)], "{:#?}", r.violations);
 }
 
 /// Hai phía của việc gọi thẳng: crate ngoài trùng tên một module ở gốc không
@@ -257,4 +257,75 @@ fn rust_goi_thang_phan_giai_dung_dich() {
     let mut found: Vec<(&str, usize)> = r.violations.iter().map(|v| (v.to.as_str(), v.line)).collect();
     found.sort();
     assert_eq!(found, [("Http", 5), ("Kit", 6), ("LogCrate", 3), ("Net", 1)], "{:#?}", r.violations);
+}
+
+fn vi_pham(tag: &str, files: &[(&str, &str)], law: &str) -> Vec<(String, String, usize)> {
+    let root = std::env::temp_dir().join(format!("archctl-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for (file, body) in files {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+    let (doc, diags) = arch_core::load(law);
+    assert!(!arch_core::diag::has_errors(&diags), "{diags:#?}");
+    let r = check(&root, &doc, &[]);
+    let _ = std::fs::remove_dir_all(&root);
+    let mut found: Vec<_> = r.violations.iter().map(|v| (v.file.clone(), v.to.clone(), v.line)).collect();
+    found.sort();
+    found
+}
+
+/// Tên tới từ glob: tra trong module mà glob trỏ tới, theo cả glob của nó.
+/// `use` riêng tư của module khác thì không đi qua glob được.
+#[test]
+fn rust_ten_toi_tu_glob_duoc_lan_ra() {
+    let files = [
+        ("Cargo.toml", "[package]\nname = \"app\"\nedition = \"2021\"\n[dependencies]\nmd-5 = \"0.10\"\nlog = \"1\"\n"),
+        ("src/lib.rs", "mod a;\nmod c;\nmod d;\nmod e;\nmod log;\nmod net;\nmod pre;\n"),
+        ("src/a.rs", "use crate::*;\nfn f() {\n    net::http::x();\n    md5::compute();\n}\n"),
+        ("src/c.rs", "use crate::pre::*;\nfn f() {\n    web::x();\n    log::info!();\n}\n"),
+        ("src/d.rs", "use serde::*;\nfn f() { md5::compute(); }\n"),
+        ("src/e.rs", "use crate::pre::Kind::*;\nfn f() { md5::compute(); }\n"),
+        ("src/log.rs", ""),
+        ("src/net/mod.rs", "pub mod http;\n"),
+        ("src/net/http.rs", ""),
+        ("src/pre.rs", "pub use crate::net::http as web;\nuse crate::log;\npub enum Kind { A }\n"),
+    ];
+    let law = "component All at src/a.rs, src/c.rs, src/d.rs, src/e.rs @human #accepted\n\
+               component Http at src/net/http.rs @human #accepted\n\
+               component Log at src/log.rs @human #accepted\n\
+               external Md5 at md5 @human #accepted\n\
+               external LogCrate at log @human #accepted\n\
+               deny All -> Http, Log, Md5, LogCrate @human #accepted\n";
+    let want = [
+        ("src/a.rs", "Http", 3),
+        // Tên thư viện khác tên gói: không khai trong `Cargo.toml`, nhưng cũng
+        // không tới từ đâu khác được.
+        ("src/a.rs", "Md5", 4),
+        ("src/c.rs", "Http", 3),
+        ("src/c.rs", "LogCrate", 4),
+        // `use serde::*` có thể đưa `md5` vào: không biết thì không kết luận.
+        ("src/e.rs", "Md5", 2),
+    ];
+    let want: Vec<_> = want.iter().map(|(f, t, l)| (f.to_string(), t.to_string(), *l)).collect();
+    assert_eq!(vi_pham("rust-glob", &files, law), want);
+}
+
+/// Edition 2015: `::b::f()` tính từ gốc crate. Từ 2018 thì `b` là crate.
+#[test]
+fn rust_edition_2015_hai_cham_dan_dau_la_goc_crate() {
+    let law = "component A at src/a.rs @human #accepted\n\
+               component B at src/b.rs @human #accepted\n\
+               deny A -> B @human #accepted\n";
+    for (edition, n) in [("", 1), ("edition = \"2015\"\n", 1), ("edition = \"2021\"\n", 0), ("edition.workspace = true\n", 0)] {
+        let cargo = format!("[package]\nname = \"app\"\n{edition}");
+        let files = [
+            ("Cargo.toml", cargo.as_str()),
+            ("src/lib.rs", "mod a;\nmod b;\n"),
+            ("src/a.rs", "fn f() { ::b::g(); }\n"),
+            ("src/b.rs", ""),
+        ];
+        assert_eq!(vi_pham("rust-2015", &files, law).len(), n, "{edition}");
+    }
 }

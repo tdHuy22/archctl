@@ -882,7 +882,7 @@ const VIA = {
 const violationCard = (v) => `
   <div class="card bad">
     <h4>${esc(label(v.from))} → ${esc(label(v.to))}</h4>
-    <p class="where mono">${esc(v.file)}:${v.line}${v.count > 1 ? ` · ${v.count} lần` : ""}</p>
+    <p class="where mono">${esc(v.file)}:${v.line}${v.count > 1 ? ` · ${v.count} lần` : ""}${v.function ? ` · trong ${esc(v.function)}` : ""}</p>
     <p class="mono">${esc((VIA[v.via] || ((s) => `dùng '${s}'`))(v.spec))}</p>
     <p class="muted">${esc(v.rule)}</p>
     <p class="hint">→ ${esc(v.hint)}</p>

@@ -7,7 +7,7 @@
 
 use crate::jsonc;
 use crate::scan::lexer::{Tok, Token};
-use crate::scan::{Import, Lang};
+use crate::scan::{Import, Lang, ModuleNames};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -167,6 +167,12 @@ pub struct Resolver {
     listing: RefCell<Listing>,
     /// File gốc crate của từng gói Rust, theo thư mục gói. Đọc một lần.
     rust_roots: RefCell<HashMap<String, Rc<Vec<RootFile>>>>,
+    /// Tên ở tầng ngoài cùng của từng file đã bị `use …::*` trỏ tới.
+    module_names: RefCell<HashMap<String, Rc<ModuleNames>>>,
+    /// `(file viết câu use, đường dẫn trước `::*`)` → module.
+    glob_modules: RefCell<HashMap<(String, String), Resolved>>,
+    /// Gói có dùng edition 2015 không, theo thư mục `src` của gói.
+    edition_2015: RefCell<HashMap<String, bool>>,
     /// Tên crate mà mỗi gói dùng được, theo thư mục `src` của gói. Đọc một lần.
     rust_deps: RefCell<HashMap<String, HashSet<String>>>,
     /// Gốc crate của từng file đã hỏi. Một file có nhiều câu `use`.
@@ -199,6 +205,8 @@ struct CrateRoot {
 /// Re-export của re-export thì đi tiếp; `pub use crate::X` trỏ vào chính nó
 /// thì dừng ở đây.
 const MAX_REEXPORT_DEPTH: usize = 3;
+/// Số `use …::*` lần theo cho một tên, kể cả glob của glob.
+const MAX_GLOB_STEPS: usize = 64;
 
 /// Tên thật của các mục trong từng thư mục đã đọc. `None`: không đọc được.
 pub(crate) type Listing = HashMap<PathBuf, Option<HashSet<OsString>>>;
@@ -269,6 +277,9 @@ impl Resolver {
             listing: RefCell::new(HashMap::new()),
             rust_roots: RefCell::new(HashMap::new()),
             rust_deps: RefCell::new(HashMap::new()),
+            module_names: RefCell::new(HashMap::new()),
+            glob_modules: RefCell::new(HashMap::new()),
+            edition_2015: RefCell::new(HashMap::new()),
             crate_of: RefCell::new(HashMap::new()),
             root_bindings: RefCell::new(HashMap::new()),
         }
@@ -281,7 +292,7 @@ impl Resolver {
             Lang::Python => self.python(importer, spec, &import.py_path),
             Lang::C => self.c(importer, spec, import.system),
             Lang::Rust => {
-                let found = self.rust(importer, spec);
+                let found = self.rust_import(importer, import);
                 // `use` đã tính đích này rồi: không báo lần hai.
                 match &import.via {
                     Some(via) if self.rust(importer, via) == found => Resolved::Internal,
@@ -731,6 +742,76 @@ impl Resolver {
         self.rust_at(importer, spec, 0)
     }
 
+    /// Như [`Self::rust`], nhưng `::a::b` viết thẳng mà `a` không có trong file
+    /// thì tìm `a` trong các module mà `use …::*` đưa vào. Tên từ glob che tên
+    /// crate, nên tìm trước. Lần hết mà không thấy thì `a` chỉ còn có thể là
+    /// một crate, dù `Cargo.toml` không khai đúng tên đó: `md-5` gọi là `md5`.
+    fn rust_import(&self, importer: &str, import: &Import) -> Resolved {
+        let Some(path) = import.spec.strip_prefix("::") else { return self.rust(importer, &import.spec) };
+        let (name, rest) = path.split_once("::").unwrap_or((path, ""));
+        let mut unknown = false;
+        // `(file viết câu use, đường dẫn trước `::*`)`.
+        let mut todo: Vec<(String, String)> =
+            import.globs.iter().map(|g| (importer.to_string(), g.clone())).collect();
+        let mut seen: Vec<String> = Vec::new();
+        let mut at = 0;
+        while let Some((from, glob)) = todo.get(at).cloned() {
+            at += 1;
+            let file = match self.glob_module(&from, &glob) {
+                Resolved::Path(f) if f.ends_with(".rs") => f,
+                _ => {
+                    unknown = true;
+                    continue;
+                }
+            };
+            if seen.contains(&file) {
+                continue;
+            }
+            let module = self.module_names_of(&file);
+            // Module con thấy cả tên riêng tư của module chứa nó.
+            let dir = self.module_dir(&file);
+            let inside = file == importer || dir.is_empty() || importer.starts_with(&format!("{dir}/"));
+            if let Some(found) = module.names.get(name)
+                && (found.public || inside)
+            {
+                return match &found.path {
+                    Some(target) => self.rust(&file, &format!("{target}::{rest}")),
+                    None => Resolved::Internal,
+                };
+            }
+            for (next, public) in &module.globs {
+                if (*public || inside) && todo.len() < MAX_GLOB_STEPS {
+                    todo.push((file.clone(), next.clone()));
+                }
+            }
+            seen.push(file);
+        }
+        match self.rust(importer, &import.spec) {
+            Resolved::Internal if !unknown => Resolved::Package(name.to_string()),
+            found => found,
+        }
+    }
+
+    fn glob_module(&self, from: &str, glob: &str) -> Resolved {
+        let key = (from.to_string(), glob.to_string());
+        if let Some(found) = self.glob_modules.borrow().get(&key) {
+            return found.clone();
+        }
+        let found = self.rust(from, glob);
+        self.glob_modules.borrow_mut().insert(key, found.clone());
+        found
+    }
+
+    fn module_names_of(&self, file: &str) -> Rc<ModuleNames> {
+        if let Some(found) = self.module_names.borrow().get(file) {
+            return Rc::clone(found);
+        }
+        let text = crate::read_config(&self.root.join(file)).unwrap_or_default();
+        let found = Rc::new(crate::scan::rust_module_names(crate::strip_bom(&text)));
+        self.module_names.borrow_mut().insert(file.to_string(), Rc::clone(&found));
+        found
+    }
+
     fn rust_at(&self, importer: &str, spec: &str, depth: usize) -> Resolved {
         // `::a::b` chỉ có thể là crate `a`. Bộ quét ghi mọi đường dẫn viết
         // thẳng `a::b()` theo dạng này, dù `a` có thể tới từ `use super::*`:
@@ -740,7 +821,14 @@ impl Resolver {
             Some(rest) => {
                 let name = rest.split("::").next().unwrap_or_default();
                 if !self.names_crate(importer, name) {
-                    return Resolved::Internal;
+                    // Edition 2015: `::a::b` tính từ gốc crate.
+                    return match self.crate_root(importer) {
+                        Some(r) if self.edition_2015(importer) => {
+                            let parts: Vec<&str> = rest.split("::").collect();
+                            self.rust_module(&r.dir, &parts, None, depth).unwrap_or(Resolved::Internal)
+                        }
+                        _ => Resolved::Internal,
+                    };
                 }
                 if !self.rust_crates.iter().any(|c| c.name == name) {
                     return Resolved::Package(name.to_string());
@@ -953,6 +1041,17 @@ impl Resolver {
         let yes = names.contains(name);
         self.rust_deps.borrow_mut().insert(src, names);
         yes
+    }
+
+    /// Gói chứa `importer` dùng edition 2015: khai vậy, hay không khai gì.
+    fn edition_2015(&self, importer: &str) -> bool {
+        let src = self.crate_src(importer);
+        *self.edition_2015.borrow_mut().entry(src).or_insert_with_key(|src| {
+            let manifest = self.root.join(dir_of(src)).join("Cargo.toml");
+            table_name(&manifest, "[package]").is_some()
+                && table_value(&manifest, "[package]", "edition").is_none_or(|e| e == "2015")
+                && table_value(&manifest, "[package]", "edition.workspace").is_none()
+        })
     }
 
     /// Mọi file gốc crate của gói ở `pkg`, đã lọc còn những file có thật.
@@ -1391,6 +1490,10 @@ fn cargo_crates(manifest: &Path) -> HashSet<String> {
 
 /// Khoá `name` của một bảng: `[package]` hay `[lib]`.
 fn table_name(manifest: &Path, table: &str) -> Option<String> {
+    table_value(manifest, table, "name")
+}
+
+fn table_value(manifest: &Path, table: &str, wanted: &str) -> Option<String> {
     let text = crate::read_config(manifest)?;
     let text = crate::strip_bom(&text);
     let mut in_table = false;
@@ -1402,7 +1505,7 @@ fn table_name(manifest: &Path, table: &str) -> Option<String> {
         }
         if in_table
             && let Some((key, value)) = line.split_once('=')
-            && key.trim() == "name"
+            && key.trim() == wanted
         {
             return Some(value.trim().trim_matches(['"', '\'']).to_string())
                 .filter(|v| !v.is_empty());
