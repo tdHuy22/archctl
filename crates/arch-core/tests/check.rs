@@ -329,3 +329,38 @@ fn rust_edition_2015_hai_cham_dan_dau_la_goc_crate() {
         assert_eq!(vi_pham("rust-2015", &files, law).len(), n, "{edition}");
     }
 }
+
+/// Glob trỏ vào `mod` viết lồng thì lấy tên của `mod` đó, không phải của file.
+#[test]
+fn rust_glob_vao_mod_long_va_mod_trong_macro() {
+    let law = "component A at src/a.rs, src/m.rs, src/x.rs, src/p.rs @human #accepted\n\
+               component B at src/b.rs @human #accepted\n\
+               component L at src/log.rs @human #accepted\n\
+               component R at src/m/redis.rs @human #accepted\n\
+               external Redis at redis @human #accepted\n\
+               deny A -> B, L, R, Redis @human #accepted\n";
+    let files = [
+        ("Cargo.toml", "[package]\nname = \"app\"\nedition = \"2021\"\n[dependencies]\nlog = \"1\"\n"),
+        (
+            "src/lib.rs",
+            "extern crate redis as r;\nmod a; mod b; mod c; mod m; mod x; mod log; mod p; mod real;\n\
+             pub mod prelude { pub use crate::c::q; pub use crate::b as store; use crate::b as hidden; }\n\
+             pub use real as other;\n",
+        ),
+        // `log` là crate; `store` tới từ prelude; `hidden` riêng tư.
+        ("src/a.rs", "use crate::prelude::*;\nfn z() {\n    log::info!();\n    store::g();\n    hidden::g();\n}\n"),
+        ("src/b.rs", ""),
+        ("src/c.rs", ""),
+        ("src/log.rs", ""),
+        // `mod` do macro bọc vẫn là module con của file.
+        ("src/m.rs", "cfg_if! { if #[cfg(x)] { mod redis; } }\nfn z() {\n    redis::x();\n}\n"),
+        ("src/m/redis.rs", ""),
+        // `extern crate … as` ở gốc crate có hiệu lực ở mọi file.
+        ("src/x.rs", "fn z() {\n    r::x();\n}\n"),
+        ("src/real.rs", "pub use crate::b as store;\n"),
+        ("src/p.rs", "use crate::other::*;\nfn z() {\n    store::g();\n}\n"),
+    ];
+    let want = [("src/a.rs", "B", 4), ("src/m.rs", "R", 3), ("src/p.rs", "B", 3), ("src/x.rs", "Redis", 2)];
+    let want: Vec<_> = want.iter().map(|(f, t, l)| (f.to_string(), t.to_string(), *l)).collect();
+    assert_eq!(vi_pham("rust-glob-long", &files, law), want);
+}

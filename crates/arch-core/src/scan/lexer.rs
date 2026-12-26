@@ -144,6 +144,8 @@ struct Lexer<'a> {
     /// Số trường f-string đang lồng nhau; quá [`MAX_FSTRING_DEPTH`] thì đọc
     /// phẳng, không đệ quy nữa (file đối kháng làm tràn stack của hook).
     fdepth: usize,
+    /// Đã có một `${…}` đọc kỹ mà không thấy chỗ đóng.
+    plain_templates: bool,
     /// Vị trí ngay sau từ vừa đọc. `f"..."` là f-string chỉ khi `f` liền nháy.
     word_end: usize,
     out: Vec<Token>,
@@ -159,6 +161,7 @@ pub fn lex(src: &str, cfg: &LexConfig) -> Vec<Token> {
         prev: Prev::Nothing,
             raw: false,
             fdepth: 0,
+        plain_templates: false,
         word_end: usize::MAX,
         out: Vec::new(),
     };
@@ -910,7 +913,41 @@ impl Lexer<'_> {
         self.step(Prev::Punct('`'));
     }
 
+    /// Bỏ qua `${…}`. Mã trong đó có regex, chú thích, template lồng, nhưng `/`
+    /// thì có chỗ không đoán chắc được. Đoán sai mà không còn chỗ đóng nào thì
+    /// phần sau của file mất hết, nên khi đó đọc lại chỉ theo ngoặc và nháy.
     fn skip_interpolation(&mut self) {
+        let start = (self.i, self.line);
+        if self.plain_templates || !self.interpolation() {
+            // Một lần hỏng thì cả file dùng cách đơn giản: thử lại ở từng
+            // template là bậc hai.
+            self.plain_templates = true;
+            (self.i, self.line) = start;
+            self.plain_interpolation();
+        }
+    }
+
+    fn plain_interpolation(&mut self) {
+        let mut depth = 1;
+        self.i += 2;
+        while self.i < self.cs.len() && depth > 0 {
+            match self.cs[self.i] {
+                '\n' => self.line += 1,
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                '"' | '\'' => {
+                    let quote = self.cs[self.i];
+                    self.read_until(quote);
+                    continue;
+                }
+                _ => {}
+            }
+            self.i += 1;
+        }
+    }
+
+    /// `false` khi hết file mà chưa thấy `}` đóng.
+    fn interpolation(&mut self) -> bool {
         // Mã và template lồng nhau: `${a ? `b ${c}` : d}`. Ngăn xếp thay cho đệ
         // quy, vì độ lồng do người viết file quyết định.
         enum In {
@@ -920,11 +957,15 @@ impl Lexer<'_> {
         let mut stack = vec![In::Code(0)];
         self.i += 2;
         let mut from = self.i;
+        // Ngay sau ký tự mã cuối cùng, không kể khoảng trắng và chú thích.
+        let mut last = self.i;
+        // Trước vị trí này đã biết là không có `/` nào đóng được regex.
+        let mut no_regex = 0;
         while self.i < self.cs.len() {
             let c = self.cs[self.i];
             let next = self.cs.get(self.i + 1).copied();
             match (stack.last_mut(), c) {
-                (None, _) => return,
+                (None, _) => return true,
                 (Some(In::Template), '\\') if next != Some('\n') => self.i += 1,
                 (Some(In::Template), '`') => {
                     stack.pop();
@@ -942,9 +983,11 @@ impl Lexer<'_> {
                 (Some(In::Code(_)), '`') => stack.push(In::Template),
                 (Some(In::Code(_)), '"' | '\'') => {
                     self.read_until(c);
+                    last = self.i;
                     continue;
                 }
-                (Some(In::Code(_)), '/') if next == Some('/') => {
+                // `http://` trong chữ của JSX không phải chú thích.
+                (Some(In::Code(_)), '/') if next == Some('/') && self.cs[self.i - 1] != ':' => {
                     while self.i < self.cs.len() && self.cs[self.i] != '\n' {
                         self.i += 1;
                     }
@@ -959,34 +1002,60 @@ impl Lexer<'_> {
                     self.i += 2;
                     continue;
                 }
-                (Some(In::Code(_)), '/') if self.regex_in_interpolation(from) => {
+                (Some(In::Code(_)), '/') if self.i >= no_regex && self.regex_in_interpolation(from, last) => {
+                    let start = self.i;
                     self.skip_regex();
+                    // Không đóng trên dòng này: là phép chia.
+                    if self.i < start + 2 || self.cs[self.i - 1] != '/' {
+                        no_regex = self.i;
+                        self.i = start + 1;
+                    }
+                    last = self.i;
                     continue;
                 }
                 _ => {}
             }
             self.line += usize::from(c == '\n');
             self.i += 1;
+            if !c.is_whitespace() {
+                last = self.i;
+            }
         }
+        stack.is_empty()
     }
 
-    /// Như [`Self::regex_allowed`], cho mã trong `${…}` bắt đầu ở `from`: phần
-    /// đó không phát token nên nhìn thẳng vào ký tự đứng trước.
-    fn regex_in_interpolation(&self, from: usize) -> bool {
+    /// Như [`Self::regex_allowed`], cho mã trong `${…}` bắt đầu ở `from` và có
+    /// ký tự cuối ngay trước `last`: phần đó không phát token nên nhìn thẳng
+    /// vào ký tự.
+    fn regex_in_interpolation(&self, from: usize, last: usize) -> bool {
         const MAX_WORD: usize = 12;
-        let mut at = self.i;
-        while at > from && self.cs[at - 1].is_whitespace() {
-            at -= 1;
-        }
-        if at == from {
+        if last <= from {
             return true;
         }
-        if !is_ident_part(self.cs[at - 1]) {
-            return "(,=:[!&|?{};+-*%~^<>".contains(self.cs[at - 1]);
+        let c = self.cs[last - 1];
+        let before = (last - 1 > from).then(|| self.cs[last - 2]);
+        // Từ kết thúc ở `end` có phải từ khoá đứng trước được một biểu thức.
+        let keyword = |end: usize| {
+            let start = (from.max(end.saturating_sub(MAX_WORD))..end)
+                .rev()
+                .find(|&k| !is_ident_part(self.cs[k]))
+                .map_or(from, |k| k + 1);
+            let word: String = self.cs[start..end].iter().collect();
+            // `sizes.in / 2`: tên thuộc tính.
+            REGEX_AFTER_WORD.contains(&word.as_str()) && !(start > from && self.cs[start - 1] == '.')
+        };
+        match c {
+            _ if is_ident_part(c) => keyword(last),
+            // `i++ / 2`.
+            '+' | '-' => before != Some(c),
+            // `total! / 2` của TypeScript, khác `!/re/.test(x)`.
+            '!' => !before.is_some_and(|b| matches!(b, ')' | ']') || is_ident_part(b) && !keyword(last - 1)),
+            // `</App>`.
+            '<' => last != self.i,
+            // `<App x={1} />`.
+            '}' => self.cs.get(self.i + 1) != Some(&'>'),
+            _ => "(,=:[&|?{;*%~^>".contains(c),
         }
-        let start = (from.max(at.saturating_sub(MAX_WORD))..at).rev().find(|&k| !is_ident_part(self.cs[k])).map_or(from, |k| k + 1);
-        let word: String = self.cs[start..at].iter().collect();
-        REGEX_AFTER_WORD.contains(&word.as_str())
     }
 
     /// Chuỗi thô C++11: `R"delim(...)delim"`, có thể kèm tiền tố `u8`, `u`,

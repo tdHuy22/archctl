@@ -208,6 +208,15 @@ const MAX_REEXPORT_DEPTH: usize = 3;
 /// Số `use …::*` lần theo cho một tên, kể cả glob của glob.
 const MAX_GLOB_STEPS: usize = 64;
 
+/// Xem [`Resolver::glob_target`].
+enum GlobTarget {
+    /// File, và module trong file đó: `self` hay `self::a::b`.
+    Module(String, String),
+    /// Tên khác của một module: tra tiếp đường dẫn này từ file này.
+    Alias(String, String),
+    Unknown,
+}
+
 /// Tên thật của các mục trong từng thư mục đã đọc. `None`: không đọc được.
 pub(crate) type Listing = HashMap<PathBuf, Option<HashSet<OsString>>>;
 
@@ -753,24 +762,33 @@ impl Resolver {
         // `(file viết câu use, đường dẫn trước `::*`)`.
         let mut todo: Vec<(String, String)> =
             import.globs.iter().map(|g| (importer.to_string(), g.clone())).collect();
-        let mut seen: Vec<String> = Vec::new();
+        let mut seen: Vec<(String, String)> = Vec::new();
         let mut at = 0;
         while let Some((from, glob)) = todo.get(at).cloned() {
             at += 1;
-            let file = match self.glob_module(&from, &glob) {
-                Resolved::Path(f) if f.ends_with(".rs") => f,
+            let (file, inner) = match self.glob_target(&from, &glob) {
+                GlobTarget::Module(file, inner) => (file, inner),
+                GlobTarget::Alias(file, path) if todo.len() < MAX_GLOB_STEPS => {
+                    todo.push((file, path));
+                    continue;
+                }
                 _ => {
                     unknown = true;
                     continue;
                 }
             };
-            if seen.contains(&file) {
+            if seen.iter().any(|(f, i)| *f == file && *i == inner) {
                 continue;
             }
-            let module = self.module_names_of(&file);
+            let names = self.module_names_of(&file);
+            let Some(module) = names.modules.get(&inner) else {
+                unknown = true;
+                continue;
+            };
             // Module con thấy cả tên riêng tư của module chứa nó.
             let dir = self.module_dir(&file);
-            let inside = file == importer || dir.is_empty() || importer.starts_with(&format!("{dir}/"));
+            let inside = inner == "self"
+                && (file == importer || dir.is_empty() || importer.starts_with(&format!("{dir}/")));
             if let Some(found) = module.names.get(name)
                 && (found.public || inside)
             {
@@ -780,16 +798,85 @@ impl Resolver {
                 };
             }
             for (next, public) in &module.globs {
-                if (*public || inside) && todo.len() < MAX_GLOB_STEPS {
+                if !*public && !inside {
+                    continue;
+                }
+                if todo.len() < MAX_GLOB_STEPS {
                     todo.push((file.clone(), next.clone()));
+                } else {
+                    unknown = true;
                 }
             }
-            seen.push(file);
+            seen.push((file, inner));
+        }
+        // `extern crate redis as r;` ở file gốc cho cả crate dùng tên `r`.
+        if !self.names_crate(importer, name)
+            && let Some(CrateRoot { file: Some(root), .. }) = self.crate_root(importer)
+            && let Some((_, real)) = self.module_names_of(&root).renamed_crates.iter().find(|(new, _)| new == name)
+        {
+            return self.rust(&root, &format!("{real}::{rest}"));
         }
         match self.rust(importer, &import.spec) {
             Resolved::Internal if !unknown => Resolved::Package(name.to_string()),
             found => found,
         }
+    }
+
+    /// Module mà `use glob::*` viết trong `from` trỏ tới. [`Self::rust`] chỉ ra
+    /// file; phần đuôi không có file riêng là một `mod` viết lồng, hay một tên
+    /// khác của module ở nơi khác (`pub use real as prelude`).
+    fn glob_target(&self, from: &str, glob: &str) -> GlobTarget {
+        let mut parts: Vec<&str> = glob.split("::").collect();
+        // Tên ở gốc crate: `rust` nhìn xuyên re-export, nên hỏi trước.
+        let start = match parts[0] {
+            "crate" => self.crate_root(from).and_then(|r| r.file),
+            other => self.rust_crates.iter().find(|c| c.name == other).map(|c| format!("{}/lib.rs", c.src)),
+        };
+        let from_root = start.is_some();
+        if let Some(root) = start
+            && let Some(first) = parts.get(1)
+            && let Some(path) = self.alias_in(&root, "self", first)
+        {
+            return GlobTarget::Alias(root, [&[path.as_str()], &parts[2..]].concat().join("::"));
+        }
+        let Resolved::Path(file) = self.glob_module(from, glob) else { return GlobTarget::Unknown };
+        if !file.ends_with(".rs") {
+            return GlobTarget::Unknown;
+        }
+        let skip = parts.iter().take_while(|p| matches!(**p, "self" | "super")).count().max(usize::from(from_root));
+        parts.drain(..skip);
+        // Bao nhiêu đoạn đầu đã là đường dẫn của chính file.
+        let dir = self.module_dir(&file);
+        let own: Vec<&str> = match self.crate_root(&file) {
+            Some(r) => dir.strip_prefix(&r.dir).unwrap_or(&dir),
+            None => &dir,
+        }
+        .split('/')
+        .filter(|p| !p.is_empty())
+        .collect();
+        let used = (0..=parts.len().min(own.len())).rev().find(|k| own.ends_with(&parts[..*k])).unwrap_or(0);
+        let names = self.module_names_of(&file);
+        let mut inner = "self".to_string();
+        for (i, part) in parts.iter().enumerate().skip(used) {
+            let next = format!("{inner}::{part}");
+            if names.modules.contains_key(&next) {
+                inner = next;
+                continue;
+            }
+            return match self.alias_in(&file, &inner, part) {
+                Some(path) => GlobTarget::Alias(file, [&[path.as_str()], &parts[i + 1..]].concat().join("::")),
+                None => GlobTarget::Unknown,
+            };
+        }
+        GlobTarget::Module(file, inner)
+    }
+
+    /// Đường dẫn mà `name` đại diện trong module `inner` của `file`, khi đó là
+    /// tên nhập bằng `use`, không phải module con.
+    fn alias_in(&self, file: &str, inner: &str, name: &str) -> Option<String> {
+        let names = self.module_names_of(file);
+        let path = names.modules.get(inner)?.names.get(name)?.path.clone()?;
+        (path != format!("{inner}::{name}")).then_some(path)
     }
 
     fn glob_module(&self, from: &str, glob: &str) -> Resolved {

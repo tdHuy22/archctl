@@ -199,3 +199,42 @@ fn doi_khang_khong_treo() {
     }
     assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }
+
+/// Không có thân, không dấu `;`, hay khối đứng riêng: không gán tên bừa.
+#[test]
+fn khong_chac_thi_khong_noi() {
+    kiem(
+        "a.ts",
+        "declare function g(): void
+if (1) {
+  x() // §-
+}
+function over(a: string): void
+if (1) {
+  x() // §-
+}
+setup(x)
+{
+  y() // §-
+}
+class A {
+  m(a)
+  {
+    y() // §A.m
+  }
+}
+",
+    );
+    kiem(
+        "a.rs",
+        "impl Tr for (P, Q) {
+    fn f() { } // §Tr::f
+}
+impl Tr for [P] {
+    fn f() { } // §Tr::f
+}
+",
+    );
+    // `=>` trong tham số kiểu, và `>` không có `<`.
+    Functions::of("a.ts", "f<(a) => b>(c) {}\n=> x>(c) {}\n< =>(c) {}");
+}

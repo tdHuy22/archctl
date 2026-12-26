@@ -374,6 +374,11 @@ Tên tra theo phạm vi: tên nhập trong `mod tests` hay trong một hàm khá
 che được crate ở chỗ đang đọc. Mỗi đường dẫn ghi một lần mỗi file, ở dòng đầu
 tiên gặp. Đường dẫn trong thân macro cũng được đọc.
 
+Glob trỏ vào `mod` viết lồng (`pub mod prelude { … }`) thì chỉ lấy tên của `mod`
+đó. `mod x;` nằm trong macro như `cfg_if!` vẫn là module con. Còn sót: tên module
+do chính macro sinh ra (`gen!{redis}`) không thấy được, nên `redis::f()` tới qua
+glob bị đọc là crate `redis`; chỉ báo nhầm khi luật có `external` trùng tên đó.
+
 Hai chỗ đọc mã đi kèm, vì thiếu chúng thì bản sửa trên sinh cạnh giả:
 
 - **`mod` viết lồng.** Trong `#[cfg(test)] mod tests { use super::*; }`,

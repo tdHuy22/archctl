@@ -14,6 +14,7 @@
 use super::Import;
 use super::lexer::{Tok, Token};
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 /// Một lá của cây `use`: đường dẫn tới thứ được nhập, và tên nó mang trong phạm
@@ -81,26 +82,48 @@ pub struct ModuleName {
     pub public: bool,
 }
 
+/// Tên của một module có thân nằm trong file.
 #[derive(Debug, Default)]
-pub struct ModuleNames {
+pub struct Module {
     pub names: HashMap<String, ModuleName>,
     /// `(module, có pub)` của mỗi `use …::*`.
     pub globs: Vec<(String, bool)>,
 }
 
+#[derive(Debug, Default)]
+pub struct ModuleNames {
+    /// `self` là module của chính file; `self::a::b` là `mod` viết lồng. Đường
+    /// dẫn bên trong đều đã đổi về module của file.
+    pub modules: HashMap<String, Module>,
+    /// `(tên mới, crate)` của `extern crate a as b;` ở tầng ngoài cùng. Trong
+    /// file gốc thì tên mới dùng được ở cả crate.
+    pub renamed_crates: Vec<(String, String)>,
+}
+
+/// Glob không biết đưa vào tên gì. Có nó thì bước phân giải không được kết luận
+/// rằng một tên lạ là crate.
+pub const UNKNOWN_GLOB: &str = "*";
+
 pub fn module_names(toks: &[Token]) -> ModuleNames {
-    let mut scopes = walk(toks).scopes;
-    let names = std::mem::take(&mut scopes.names[0])
+    let Walked { mut scopes, renamed_crates, .. } = walk(toks);
+    let modules = std::mem::take(&mut scopes.modules)
         .into_iter()
-        .map(|(name, e)| (name, ModuleName { path: e.target.map(|t| t.path), public: e.public }))
+        .map(|(path, at)| {
+            let names = std::mem::take(&mut scopes.names[at])
+                .into_iter()
+                .map(|(name, e)| (name, ModuleName { path: e.target.map(|t| t.path), public: e.public }))
+                .collect();
+            (path, Module { names, globs: std::mem::take(&mut scopes.globs[at]) })
+        })
         .collect();
-    ModuleNames { names, globs: std::mem::take(&mut scopes.globs[0]) }
+    ModuleNames { modules, renamed_crates }
 }
 
 struct Walked {
     leaves: Vec<Leaf>,
     direct: Vec<Import>,
     scopes: Scopes,
+    renamed_crates: Vec<(String, String)>,
 }
 
 /// Tên khai trong từng cặp `{ }`. Tên ở khối trong che tên ở khối ngoài, và
@@ -118,6 +141,20 @@ struct Scopes {
     globs: Vec<Vec<(String, bool)>>,
     /// Đường dẫn của mỗi module có thân nằm trong file này → phạm vi của nó.
     modules: HashMap<String, usize>,
+    /// Tên của `mod x { }` nằm trong một khối: thân hàm, hay macro bọc ngoài
+    /// như `cfg_if!`. Không biết là cái nào, nên ngoài khối đó thì tên này
+    /// không chắc là crate.
+    loose: HashSet<String>,
+    /// Nơi các glob của mỗi phạm vi dẫn tới, tính một lần khi cần.
+    reach: Vec<OnceCell<Reach>>,
+}
+
+#[derive(Default)]
+struct Reach {
+    /// Phạm vi đó, rồi các module trong file.
+    inside: Vec<usize>,
+    /// Glob ra ngoài file.
+    outside: Vec<String>,
 }
 
 #[derive(Default)]
@@ -152,6 +189,8 @@ impl Scopes {
             names: vec![HashMap::new()],
             globs: vec![Vec::new()],
             modules: HashMap::from([("self".to_string(), 0)]),
+            loose: HashSet::new(),
+            reach: vec![OnceCell::new()],
         }
     }
 
@@ -167,6 +206,7 @@ impl Scopes {
             self.outer.push((!module).then_some(at));
             self.names.push(HashMap::new());
             self.globs.push(Vec::new());
+            self.reach.push(OnceCell::new());
             at = self.outer.len() - 1;
         }
         self.open.push(at);
@@ -182,47 +222,86 @@ impl Scopes {
         let at = self.current();
         let slot = self.names[at].entry(name.to_string()).or_default();
         slot.public |= public;
-        if target.is_some() {
-            slot.target = target;
+        if let Some(new) = target {
+            // Hàm và module trùng tên được (`mod b; use b::b;`), và chỉ module
+            // đứng trước `::`. `mod` khai tại chỗ thì chắc; giữa hai câu `use`
+            // thì `b` chứa `b::b`.
+            let keep = slot.target.as_ref().is_some_and(|old| {
+                new.used && (!old.used || new.path.strip_prefix(&old.path).is_some_and(|r| r.starts_with("::")))
+            });
+            if !keep {
+                slot.target = Some(new);
+            }
         }
+    }
+
+    /// `mod x;` nằm trong một khối thì khối đó là macro (`cfg_if!`), vì trong
+    /// thân hàm không khai được module có file riêng: tên thuộc về module.
+    fn declare_in_module(&mut self, name: &str, target: Target) {
+        let mut at = self.current();
+        while let Some(outer) = self.outer[at] {
+            at = outer;
+        }
+        self.names[at].entry(name.to_string()).or_insert(Entry { target: Some(target), public: true });
+    }
+
+    fn in_block(&self) -> bool {
+        self.outer[self.current()].is_some()
     }
 
     fn find(&self, from: usize, name: &str) -> Found<'_> {
         let mut at = Some(from);
-        let mut outside = Vec::new();
+        let mut outside: Vec<String> = Vec::new();
         while let Some(scope) = at {
-            if let Some(found) = self.find_in(scope, name, &mut outside) {
-                return found;
-            }
             at = self.outer[scope];
+            // Phần lớn khối không khai gì.
+            if self.names[scope].is_empty() && self.globs[scope].is_empty() {
+                continue;
+            }
+            let reach = self.reach[scope].get_or_init(|| self.reach_of(scope));
+            if let Some(e) = reach.inside.iter().find_map(|m| self.names[*m].get(name)) {
+                return e.target.as_ref().map_or(Found::Local, Found::Name);
+            }
+            for glob in &reach.outside {
+                if outside.len() < MAX_GLOBS && !outside.contains(glob) {
+                    outside.push(glob.clone());
+                }
+            }
+        }
+        if self.loose.contains(name) || outside.len() == MAX_GLOBS {
+            outside.push(UNKNOWN_GLOB.to_string());
         }
         Found::Outside(outside)
     }
 
-    /// Tra trong một phạm vi, rồi trong các module mà glob của nó trỏ tới. Glob
-    /// ra ngoài file thì gom vào `outside`.
-    fn find_in(&self, scope: usize, name: &str, outside: &mut Vec<String>) -> Option<Found<'_>> {
-        // Phần lớn khối không khai gì: khỏi cấp phát cho từng tầng.
-        if self.names[scope].is_empty() && self.globs[scope].is_empty() {
-            return None;
-        }
-        let mut todo = vec![scope];
+    fn reach_of(&self, scope: usize) -> Reach {
+        let mut reach = Reach { inside: vec![scope], outside: Vec::new() };
+        let mut steps = 0;
         let mut at = 0;
-        while let Some(&scope) = todo.get(at) {
+        while let Some(&scope) = reach.inside.get(at) {
             at += 1;
-            if let Some(e) = self.names[scope].get(name) {
-                return Some(e.target.as_ref().map_or(Found::Local, Found::Name));
-            }
             for (glob, _) in &self.globs[scope] {
-                match self.modules.get(glob) {
-                    Some(m) if todo.contains(m) => {}
-                    Some(m) if todo.len() < MAX_GLOBS => todo.push(*m),
-                    _ if outside.len() < MAX_GLOBS && !outside.contains(glob) => outside.push(glob.clone()),
-                    _ => {}
+                steps += 1;
+                let full = match self.modules.get(glob) {
+                    Some(m) if reach.inside.contains(m) => false,
+                    Some(m) => {
+                        reach.inside.push(*m);
+                        reach.inside.len() > MAX_GLOBS
+                    }
+                    None if reach.outside.contains(glob) => false,
+                    None => {
+                        reach.outside.push(glob.clone());
+                        reach.outside.len() >= MAX_GLOBS
+                    }
+                };
+                if full || steps >= MAX_GLOB_STEPS {
+                    reach.outside.truncate(MAX_GLOBS - 1);
+                    reach.outside.push(UNKNOWN_GLOB.to_string());
+                    return reach;
                 }
             }
         }
-        None
+        reach
     }
 }
 
@@ -298,6 +377,7 @@ fn walk(toks: &[Token]) -> Walked {
     let mut direct: Vec<Direct> = Vec::new();
     let mut uses: Vec<Direct> = Vec::new();
     let mut scopes = Scopes::new();
+    let mut renamed_crates = Vec::new();
     let mut depth = 0usize;
     // `mod tên { ... }` đang mở, kèm độ sâu ngoặc ngay bên ngoài nó.
     let mut inline: Vec<(String, usize)> = Vec::new();
@@ -344,8 +424,16 @@ fn walk(toks: &[Token]) -> Walked {
                     continue;
                 };
                 let path = from_file_module(&format!("self::{name}"), &names);
-                scopes.declare(name, is_public(toks, i), Some(Target { path: path.clone(), used: false }));
+                let target = Target { path: path.clone(), used: false };
+                scopes.declare(name, is_public(toks, i), Some(target.clone()));
                 i += 2;
+                if scopes.in_block() {
+                    if is_punct(toks, i, ';') {
+                        scopes.declare_in_module(name, target);
+                    } else {
+                        scopes.loose.insert(name.to_string());
+                    }
+                }
                 if is_punct(toks, i, '{') {
                     if inline.len() < MAX_MODS {
                         inline.push((name.to_string(), depth));
@@ -369,6 +457,9 @@ fn walk(toks: &[Token]) -> Walked {
                         Some("as") => next_word(toks, i + 4),
                         _ => Some(name),
                     };
+                    if let Some(new) = bound.filter(|b| depth == 0 && *b != name) {
+                        renamed_crates.push((new.to_string(), name.to_string()));
+                    }
                     out.push(Leaf {
                         path: name.to_string(),
                         name: bound.filter(|b| *b != "_").map(str::to_string),
@@ -411,7 +502,7 @@ fn walk(toks: &[Token]) -> Walked {
         .filter_map(|u| u.through_name(&scopes))
         .chain(direct.into_iter().filter_map(|d| d.import(&scopes)))
         .collect();
-    Walked { leaves: out, direct, scopes }
+    Walked { leaves: out, direct, scopes, renamed_crates }
 }
 
 /// Một đường dẫn viết thẳng ngoài `use`.
@@ -489,8 +580,16 @@ fn closes_type(toks: &[Token], at: usize) -> bool {
         return false;
     }
     let mut level = 0usize;
+    let mut brackets = 0usize;
     for i in (at.saturating_sub(MAX_BACK)..=at).rev() {
-        if is_punct(toks, i, '>') && !arrow(i) {
+        if is_punct(toks, i, ']') {
+            brackets += 1;
+        } else if is_punct(toks, i, '[') {
+            brackets = brackets.saturating_sub(1);
+        } else if brackets == 0 && is_punct(toks, i, ';') {
+            // Hết câu mà không có `<`: `x > ::b::C` là phép so sánh.
+            return false;
+        } else if is_punct(toks, i, '>') && !arrow(i) {
             level += 1;
         } else if is_punct(toks, i, '<') {
             level -= 1;
@@ -499,15 +598,17 @@ fn closes_type(toks: &[Token], at: usize) -> bool {
             }
         }
     }
-    true
+    at > MAX_BACK
 }
 
 /// Trần cho mã đối kháng; mã thật chỉ vài tầng, vài đoạn. Quá trần thì `mod`
 /// lồng thêm được coi như không có, và các đoạn cuối đường dẫn bị cắt.
 const MAX_MODS: usize = 64;
 const MAX_SEGMENTS: usize = 64;
-const MAX_SCOPES: usize = 256;
+const MAX_SCOPES: usize = 64;
 const MAX_GLOBS: usize = 16;
+/// Số câu `use …::*` đọc cho một phạm vi.
+const MAX_GLOB_STEPS: usize = 128;
 
 /// Đường dẫn viết bên trong các `mod` lồng `inline`, đổi về đường dẫn tính từ
 /// module của chính file.

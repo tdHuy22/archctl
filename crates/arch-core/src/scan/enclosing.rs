@@ -124,7 +124,9 @@ fn braces(lang: Lang, toks: &[Token]) -> Vec<Function> {
                     kept => {
                         pending = kept;
                         match lang {
-                            Lang::Java | Lang::TypeScript => before_brace(lang, toks, i),
+                            Lang::Java | Lang::TypeScript => {
+                                before_brace(lang, toks, i, matches!(open.last(), Some(Open::Type(_))))
+                            }
                             Lang::C if open.iter().all(|o| matches!(o, Open::Type(_) | Open::Namespace)) => {
                                 let from = stmt.max(i.saturating_sub(MAX_BACK));
                                 c_statement(&toks[from..i])
@@ -145,6 +147,9 @@ fn braces(lang: Lang, toks: &[Token]) -> Vec<Function> {
             }
             Tok::Punct('}') => {
                 let closed = open.pop();
+                if pending.as_ref().is_some_and(|(_, _, b)| *b > open.len()) {
+                    pending = None;
+                }
                 if !matches!(closed, Some(Open::Init)) {
                     stmt = i + 1;
                 }
@@ -153,6 +158,15 @@ fn braces(lang: Lang, toks: &[Token]) -> Vec<Function> {
                 }
             }
             Tok::Word(w) => {
+                // `function f(a: T): U` không thân, không `;`: câu mới bắt đầu.
+                if lang == Lang::TypeScript
+                    && matches!(pending, Some((Open::Function(..), p, b)) if p == parens && b == open.len())
+                    && starts_statement(w)
+                    && !is(toks, i.wrapping_sub(1), '<')
+                    && !is(toks, i.wrapping_sub(1), ',')
+                {
+                    pending = None;
+                }
                 if let Some(o) = declaration(lang, toks, i, w, pending.is_some()) {
                     pending = Some((o, parens, open.len()));
                 }
@@ -161,6 +175,13 @@ fn braces(lang: Lang, toks: &[Token]) -> Vec<Function> {
         }
     }
     out
+}
+
+fn starts_statement(w: &str) -> bool {
+    matches!(
+        w,
+        "if" | "for" | "while" | "switch" | "do" | "try" | "throw" | "return" | "const" | "let" | "var" | "export" | "class"
+    )
 }
 
 /// Từ khoá ở `i` có mở một hàm hay một kiểu mà thân sẽ tới sau không.
@@ -193,7 +214,7 @@ fn declaration(lang: Lang, toks: &[Token], i: usize, w: &str, waiting: bool) -> 
             let name = next.filter(|n| !matches!(*n, "extends" | "implements"))?;
             Some(Open::Type(name.to_string()))
         }
-        (Lang::TypeScript, "function") => {
+        (Lang::TypeScript, "function") if word(toks, i.wrapping_sub(1)) != Some("declare") => {
             let at = if is(toks, i + 1, '*') { i + 2 } else { i + 1 };
             Some(Open::Function(word(toks, at)?.to_string(), line))
         }
@@ -205,14 +226,17 @@ fn declaration(lang: Lang, toks: &[Token], i: usize, w: &str, waiting: bool) -> 
 fn impl_type(toks: &[Token], from: usize) -> Option<String> {
     let mut angle = 0usize;
     let mut name = None;
+    let mut tr = None;
     for i in from..toks.len().min(from + MAX_BACK) {
         match &toks[i].tok {
             Tok::Punct('<') => angle += 1,
             // Không tính `->` trong `Fn() -> T`.
             Tok::Punct('>') if !is(toks, i - 1, '-') => angle = angle.saturating_sub(1),
             Tok::Punct('{' | ';') => break,
+            // `for (A, B)`, `for [T]`: kiểu không có tên, gọi theo trait.
+            Tok::Punct('(' | '[') if angle == 0 && name.is_none() => break,
             Tok::Word(w) if angle == 0 => match w.as_str() {
-                "for" => name = None,
+                "for" => tr = name.take(),
                 "where" => break,
                 "dyn" | "mut" | "const" | "unsafe" => {}
                 _ if name.is_none() => name = w.rsplit("::").next(),
@@ -221,11 +245,22 @@ fn impl_type(toks: &[Token], from: usize) -> Option<String> {
             _ => {}
         }
     }
-    name.map(str::to_string)
+    name.or(tr).map(str::to_string)
 }
 
 /// Java, JS/TS: hàm không có từ khoá riêng, nên nhìn lùi từ `{`.
-fn before_brace(lang: Lang, toks: &[Token], brace: usize) -> Open {
+///
+/// `member`: nằm thẳng trong thân một kiểu.
+fn before_brace(lang: Lang, toks: &[Token], brace: usize, member: bool) -> Open {
+    // JS không dấu `;`: `setup(x)` rồi một khối `{` đứng riêng ở dòng sau.
+    if lang == Lang::TypeScript
+        && !member
+        && brace > 0
+        && is(toks, brace - 1, ')')
+        && toks[brace - 1].line != toks[brace].line
+    {
+        return Open::Other;
+    }
     named_before(lang, toks, brace).map_or(Open::Other, |(n, l)| Open::Function(n, l))
 }
 
@@ -436,12 +471,12 @@ fn python(src: &str, toks: &[Token]) -> Vec<Function> {
     let mut last = 0;
     // Dòng mã cuối cùng trước dòng `at`. Không lấy dòng của token cuối: chuỗi
     // ba nháy là một token ở dòng đầu của nó.
-    let end = |at: usize, start: usize| {
-        (start..at.min(lines.len() + 1))
-            .rev()
-            .find(|&l| lines.get(l - 1).is_some_and(|t| !t.trim().is_empty() && !t.trim_start().starts_with('#')))
-            .unwrap_or(start)
-    };
+    let mut code = vec![0; lines.len() + 1];
+    for (i, t) in lines.iter().enumerate() {
+        let t = t.trim_start();
+        code[i + 1] = if t.is_empty() || t.starts_with('#') { code[i] } else { i + 1 };
+    }
+    let end = |at: usize, start: usize| code[at.saturating_sub(1).min(lines.len())].max(start);
     for (i, t) in toks.iter().enumerate() {
         if t.line != last && depth == 0 {
             let text = lines.get(t.line - 1).copied().unwrap_or_default();
@@ -540,7 +575,7 @@ fn before_angle(toks: &[Token], at: usize, floor: usize) -> Option<usize> {
         if is(toks, i, '>') && !(i > 0 && is(toks, i - 1, '=')) {
             depth += 1;
         } else if is(toks, i, '<') {
-            depth -= 1;
+            depth = depth.checked_sub(1)?;
             if depth == 0 {
                 return i.checked_sub(1);
             }

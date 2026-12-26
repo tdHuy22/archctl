@@ -877,3 +877,62 @@ fn ts_noi_suy_trong_template_khong_nuot_import() {
         assert_eq!(got.iter().map(|i| (i.spec.as_str(), i.line)).collect::<Vec<_>>(), [("./z", 2 + q.matches('\n').count())], "{q}");
     }
 }
+
+/// `/` trong `${…}` là phép chia, thẻ JSX hay địa chỉ web: đọc thành regex hay
+/// chú thích thì mất chỗ đóng, và mọi `import` phía sau mất theo.
+#[test]
+fn ts_dau_gach_cheo_trong_template_khong_phai_luc_nao_cung_la_regex() {
+    for q in [
+        "`${total! / 100}%`",
+        "`${i++ / 2} a/b`",
+        "`${i-- / 2} a/b`",
+        "`${sizes.in / 2} a/b`",
+        "`${x?.of / 2} a/b`",
+        "`${r(<App x={1} />)}`",
+        "`${r(<App></App>)}`",
+        "`${<a>http://x.y</a>}`",
+        "`${a = b\n / c}`",
+        // Ngược lại: đúng là regex, và backtick trong đó không mở template.
+        "`${ /* c */ /`/.test(a) }`",
+        "`${!/`/.test(a) }`",
+        "`${v.replace(/>/g, '`')}`",
+        // Không phân biệt được `if (a) /…/` với `f(a) / …`: đọc lại kiểu đơn giản.
+        "`${(()=>{ if (a) /`/.test(b) })()}`",
+    ] {
+        let src = format!("const q = {q}\nimport a from './z'\n");
+        let got = Lang::TypeScript.imports(&src);
+        assert_eq!(got.iter().map(|i| (i.spec.as_str(), i.line)).collect::<Vec<_>>(), [("./z", 2 + q.matches('\n').count())], "{q}");
+    }
+}
+
+/// Mỗi tên tra qua mọi glob, mỗi `/` dò tới hết dòng: hai chỗ dễ thành bậc hai.
+#[test]
+fn doi_khang_nhieu_glob_va_gach_cheo() {
+    let n = 20_000;
+    let t = std::time::Instant::now();
+    let many: String = (0..n).map(|i| format!("use g{i}::*;\nfn f{i}() {{ d{i}::x(); }}\n")).collect();
+    Lang::Rust.imports(&many);
+    let mods: String = (0..n).map(|i| format!("mod m{i} {{}} use self::m{i}::*;\n")).collect();
+    Lang::Rust.imports(&format!("{mods}{}", "fn f() { z::x(); }\n".repeat(n)));
+    Lang::TypeScript.imports(&format!("`${{{}", "=/[".repeat(n * 5)));
+    Lang::TypeScript.imports(&"`${ `".repeat(n * 5));
+    assert!(t.elapsed().as_secs() < 8, "{:?}", t.elapsed());
+}
+
+#[test]
+fn rust_ham_trung_ten_khong_che_module() {
+    for src in [
+        "mod b; use b::b; fn z() { b(); b::http::f(); }",
+        "use b::b; mod b; fn z() { b(); b::http::f(); }",
+    ] {
+        let got = Lang::Rust.imports(src);
+        assert!(got.iter().any(|i| i.spec == "self::b::http::f"), "{src}: {got:?}");
+    }
+    for src in ["use crate::b::{self, b}; fn z() { b::http::f(); }", "use crate::b::{b, self}; fn z() { b::http::f(); }"] {
+        let got = Lang::Rust.imports(src);
+        assert!(got.iter().any(|i| i.spec == "crate::b::http::f"), "{src}: {got:?}");
+    }
+    // So sánh với một đường dẫn, không phải nối tiếp một kiểu.
+    assert!(Lang::Rust.imports("fn z() { if x > ::b::C {} }").iter().any(|i| i.spec == "::b::C"));
+    assert!(Lang::Rust.imports("fn z() { <Vec<[u8; 3]>>::b::c(); }").is_empty());
+}
