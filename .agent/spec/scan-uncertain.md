@@ -1,0 +1,31 @@
+# Uncertain imports are reported, not dropped
+
+## Goal
+
+Bộ quét không được im lặng khi nó không biết. Mỗi chỗ từng ghi là "còn sót" ở
+`docs/check.md` phải ra đích đúng, hoặc ra dòng `⚠ CHƯA PHÂN GIẢI`.
+
+## Behavior
+
+| Trường hợp | Trước | Nay |
+| --- | --- | --- |
+| `redis::f()`, `redis` có thể tới từ `use serde::*` hay macro của gói ngoài, `Cargo.toml` không khai gói nào giống | im lặng | cảnh báo, chỉ khi có luật cấm `external` trùng tên |
+| `gen! { redis }`, định nghĩa `gen!` có trong repo | coi là crate nếu `Cargo.toml` khai | khai triển macro rồi kết luận |
+| `#[cfg(test)] use crate::mock::redis;` | che crate | cả hai là phụ thuộc |
+| `use redis::X;` sau `mod redis;` | báo là crate `redis` | module |
+| Template, chú thích JS không có chỗ đóng | im lặng | cảnh báo, kèm dòng |
+| Chữ JSX có nháy, backtick, `/*` | nuốt mã phía sau | là chữ |
+
+`check --strict` tính cảnh báo là trượt, nên repo đang xanh có thể đỏ khi gặp hai
+dòng cảnh báo mới. Cách tắt đúng: viết rõ `use ::tên;` hay `use gói::tên;`.
+
+## Constraints
+
+- Không đọc `~/.cargo/registry`: kết quả không được khác nhau giữa các máy.
+- Không thêm dependency; mã đối kháng chạy theo độ dài file.
+- JS/TS: không mất import nào so với bản trước trên bộ repo ở máy.
+
+## Check
+
+`cargo test -p arch-core --test check --test scan --test resolve`, và so bản cũ
+với bản mới bằng `scan --json` trên các repo ở máy.

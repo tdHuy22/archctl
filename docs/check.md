@@ -32,13 +32,18 @@ không thấy gì trong cả file TLS.
 
 Giờ chuỗi thường và char literal **dừng ở cuối dòng**, trừ khi nối bằng `\`
 (kể cả `\` + CRLF), ở mọi ngôn ngữ mà chuỗi không được bắc qua dòng. Chỉ chuỗi
-của Rust được bắc qua dòng. Một dấu nháy lạc — chữ trong JSX như
-`<h1>I'm not a pretzel!</h1>` (từng nuốt 386 dòng của `excalidraw-app/App.tsx`),
-regex sau `)` bị đọc thành phép chia — chỉ còn hỏng phần còn lại của dòng đó.
-Trong `${…}` của template JS, dấu nháy đứng liền sau một từ không phải từ khoá
-(`it's`) hay không đóng trên dòng (`'tis`) không mở chuỗi: trước đây nó nuốt chỗ
-đóng của template, và mọi `import` phía sau. Còn sót: ngoài `${…}`, một template
-nhiều dòng mở trên cùng dòng với nháy lạc vẫn bị đọc ngược.
+của Rust được bắc qua dòng. Một dấu nháy lạc chỉ còn hỏng phần còn lại của dòng
+đó.
+
+Với JS và TS, lexer theo dõi JSX và `${…}`: giữa hai thẻ là chữ, nên `it's`,
+`` ` ``, `/*` ở đó không mở gì (`<h1>I'm not a pretzel!</h1>` từng nuốt 386 dòng
+của `excalidraw-app/App.tsx`), còn trong `{…}` lại là mã. `<` là thẻ hay phép so
+sánh, tham số kiểu thì đọc thử như JSX, không tới được thẻ đóng thì quay lại. `/`
+sau `if (…)`, `while (…)` mở regex.
+
+Template hay chú thích không có chỗ đóng thì mã chạy được không có: `check` in
+`⚠ CHƯA PHÂN GIẢI` kèm dòng, vì phần sau của file chưa được đọc. Trên 23.645 file
+JS, TS ở máy viết lexer này không file nào bị như vậy.
 
 Rồi từng chỗ châm ngòi tìm được trên repo thật được sửa tận gốc:
 
@@ -371,29 +376,37 @@ chỗ như vậy. Luật đọc:
 | `::b::f()` | crate `b`; edition 2015 mà không có crate đó thì là module `b` ở gốc |
 | `crate :: b :: f()`, `crate::/* c */b` | như khi viết liền |
 | `a::b`, `a` không có ở đâu trong những chỗ trên | crate `a`, dù `Cargo.toml` không khai đúng tên: `md-5` gọi là `md5` |
-| `a::b`, phạm vi có glob không đọc được (`use serde::*`) | crate `a` khi `Cargo.toml` khai một gói tên gần giống: khác nhau ở `-`, `_`, hay ở `rust-`, `rs-`, `-rust`, `-rs`. Không có gói nào như vậy thì **không tính, không báo**: `a` có thể tới từ glob đó |
-| `redis::f()` khi file, hay module mà glob trỏ tới, có `gen! { redis }` | như dòng trên: macro có thể sinh ra `mod redis` |
+| `a::b`, phạm vi có glob không đọc được (`use serde::*`) | crate `a` khi `Cargo.toml` khai một gói tên gần giống: khác nhau ở `-`, `_`, hay ở `rust-`, `rs-`, `-rust`, `-rs`. Không có gói nào như vậy thì không tính, vì `a` có thể tới từ glob đó; luật cấm một `external` tên `a` thì in `⚠ CHƯA PHÂN GIẢI` |
+| `redis::f()` khi file, hay module mà glob trỏ tới, có `gen! { redis }` | tuỳ `gen!` sinh ra gì; xem dưới bảng |
+| `use redis::X;` khi `redis` là module ở ngay đó | module, không phải crate `redis` |
 | `pub(in crate::a)`, `u32::MAX`, `#[rustfmt::skip]` | không phải phụ thuộc |
 
 Tên tra theo phạm vi: tên nhập trong `mod tests` hay trong một hàm khác không
-che được crate ở chỗ đang đọc. Mỗi đường dẫn ghi một lần mỗi file, ở dòng đầu
-tiên gặp. Đường dẫn trong thân macro cũng được đọc.
+che được crate ở chỗ đang đọc. Mỗi đường dẫn ghi một lần mỗi đích trong một file,
+ở dòng đầu tiên gặp. Đường dẫn trong thân macro cũng được đọc.
 
 Glob trỏ vào `mod` viết lồng (`pub mod prelude { … }`) thì chỉ lấy tên của `mod`
 đó. `mod x`, `use` nằm ngay trong macro bọc ngoài, hay trong một nhánh `cfg` của
 nó (`cfg_if!`), vẫn thuộc về module; nằm trong thân hàm hay khối biểu thức thì
-chỉ khối đó thấy. `use … as redis` trong nhánh `cfg` không che crate `redis` khai
-trong `Cargo.toml`: cả hai đều được tính (tới từ file khác qua glob thì chỉ tính
-crate). Glob trong nhánh `cfg` thì che, như `#[cfg(test)] use crate::mock::*;`.
+chỉ khối đó thấy.
 
-Còn sót, vì archctl không chạy macro và không đọc mã của gói ngoài:
+Một mock không che crate thật: `redis` tới từ `use`, `mod` hay glob trong nhánh
+`cfg` của macro, hay sau `#[cfg(…)]` nhắc tới `test`, `mock`, `fake`, `stub`, thì
+crate `redis` khai trong `Cargo.toml` cũng được tính. Điều kiện khác, như
+`#[cfg(feature = "redis")]`, thì che: chỗ dùng cũng nằm sau điều kiện đó.
 
-- `gen! { redis }` mà `Cargo.toml` cũng khai `redis`: `redis::f()` được tính là
-  crate, dù macro có thể đã sinh ra module trùng tên.
-- Tên module mà macro tự ghép (`paste!`) không đọc được, nên bị coi là crate;
-  chỉ báo nhầm khi luật có `external` trùng tên.
-- Gói có tên thư viện khác hẳn tên gói, dùng trong phạm vi có glob của gói
-  ngoài, hay trùng một tên viết trong macro: không báo.
+**Macro.** Lời gọi ở tầng module được khai triển theo `macro_rules!` tìm thấy
+trong file, trong crate, hay ở crate anh em mà `Cargo.toml` khai, kể cả macro gọi
+macro và tên ghép bằng `paste!`. Khai triển ra `mod redis` thì `redis::f()` là
+module; không ra thì `redis` là crate. Macro không có định nghĩa trong repo
+(macro của gói ngoài, proc macro) thì:
+
+- `Cargo.toml` khai `redis`: tính là crate. Macro đó có thể đã sinh ra module
+  trùng tên, nhưng báo nhầm thấy được, bỏ sót thì không.
+- Không khai, mà lời gọi có viết tên đó hay một phần của nó: `⚠ CHƯA PHÂN GIẢI`,
+  khi có luật cấm `external` trùng tên.
+
+Viết rõ `use ::redis;` (crate) hay `use gói::redis;` thì hết cảnh báo.
 
 Hai chỗ đọc mã đi kèm, vì thiếu chúng thì bản sửa trên sinh cạnh giả:
 
