@@ -957,6 +957,8 @@ impl Resolver {
         if certain && !keyword && !sibling() {
             return (Resolved::Package(name.to_string()), None);
         }
+        // `include!` có thể đưa vào một module tên `api`, trong khi crate là `api_rs`.
+        let includes = || self.module_names_of(importer).modules.values().any(|m| m.includes);
         let nothing_else = import.shadow == Shadow::None && import.globs.is_empty() && import.macros_in.is_empty();
         // Edition 2015: câu `use` tính từ gốc crate, không theo phạm vi.
         // Tra ở đó như tra một glob của nó.
@@ -971,7 +973,8 @@ impl Resolver {
             && if nothing_else { self.near_crate(importer, name) } else { self.names_crate(importer, name) }
             && !sibling()
         {
-            return (Resolved::Package(name.to_string()), None);
+            let found = if !self.names_crate(importer, name) && includes() { self.by_name(importer, &import.spec) } else { None };
+            return (found.unwrap_or_else(|| Resolved::Package(name.to_string())), None);
         }
         if direct.is_none() && nothing_else && !from_root {
             return (renamed().unwrap_or_else(|| self.rust(importer, &import.spec)), None);
@@ -1027,7 +1030,7 @@ impl Resolver {
                     }
                     return (if let Reach::Found(found) = reach { found } else { Resolved::Internal }, None);
                 }
-                Reach::Broken if !self.names_crate(importer, name) => {
+                Reach::Broken => {
                     if let Some(found) = self.by_name(importer, &import.spec) {
                         let again = !self.is_root(importer) && reported(&found);
                         return (if again { Resolved::Internal } else { found }, None);
@@ -1092,8 +1095,9 @@ impl Resolver {
             (external, also)
         };
         let mut unknown = false;
-        // Một glob trong repo mà không đọc được, nên `near` không chắc là crate.
-        let mut unread = false;
+        // Một glob trong repo hay `include!` không đọc được, nên `near` không chắc
+        // là crate.
+        let mut unread = near && includes();
         // Không ai đặt tên module trùng thư viện chuẩn bằng macro; phần lớn đường
         // dẫn là của nó.
         let library = matches!(name, "std" | "core" | "alloc");
@@ -1113,7 +1117,7 @@ impl Resolver {
             todo.extend(generated.globs.iter().take(MAX_GLOB_STEPS).map(|g| (importer.to_string(), g.path.clone(), g.cfg.clone())));
             match self.generates(importer, module, name) {
                 Generates::Yes(found) => return settle(importer, &found, When::Always),
-                Generates::Maybe => unknown = true,
+                Generates::Maybe => (unknown, unread) = (true, true),
                 Generates::No => {}
             }
         }
@@ -1142,6 +1146,7 @@ impl Resolver {
                 unknown = true;
                 continue;
             };
+            unread |= module.includes;
             // Module con thấy cả tên riêng tư của module chứa nó.
             let dir = self.module_dir(&file);
             let inside = inner == "self"
@@ -1156,7 +1161,7 @@ impl Resolver {
             if !library {
                 match self.generates(&file, &inner, name) {
                     Generates::Yes(found) => return settle(&file, &found, cfg.when(name)),
-                    Generates::Maybe => unknown = true,
+                    Generates::Maybe => (unknown, unread) = (true, true),
                     Generates::No => {}
                 }
             }
@@ -1540,6 +1545,16 @@ impl Resolver {
     }
 
     fn find_glob_target(&self, from: &str, glob: &str) -> GlobTarget {
+        if let Some(path) = glob.strip_prefix("::") {
+            let name = path.split("::").next().unwrap_or(path);
+            return if self.sibling(from, name).is_some() {
+                GlobTarget::Alias(from.to_string(), path.to_string())
+            } else if self.edition_2015(from) {
+                GlobTarget::Alias(from.to_string(), format!("crate::{path}"))
+            } else {
+                GlobTarget::Unknown
+            };
+        }
         let mut parts: Vec<&str> = glob.split("::").collect();
         // Tên ở gốc crate: `rust` nhìn xuyên re-export, nên hỏi trước.
         let start = match parts[0] {
@@ -1618,8 +1633,9 @@ impl Resolver {
 
     /// `name` ở đầu một đường dẫn viết trong `file` là crate ngoài repo.
     fn is_external(&self, file: &str, name: &str) -> bool {
+        // `::redis` có đoạn đầu rỗng.
         !matches!(name, "crate" | "self" | "super")
-            && (matches!(name, "std" | "core" | "alloc") || self.near_crate(file, name))
+            && (matches!(name, "" | "std" | "core" | "alloc") || self.near_crate(file, name))
             && self.sibling(file, name).is_none()
     }
 
@@ -1679,7 +1695,7 @@ impl Resolver {
                 Some(_) => return Reach::Nothing,
                 None => {
                     // Macro có thể đã sinh ra tên này.
-                    broken |= !module.calls.is_empty() || module.globs.len() > MAX_THROUGH;
+                    broken |= module.includes || !module.calls.is_empty() || module.globs.len() > MAX_THROUGH;
                     for glob in module.globs.iter().take(MAX_THROUGH) {
                         if todo.len() < MAX_THROUGH && self.step() {
                             todo.push_back((own.clone(), glob.path.clone(), rest, true));
@@ -1719,7 +1735,12 @@ impl Resolver {
     }
 
     fn find_module_at(&self, file: &str, path: &str) -> ModuleAt {
+        /// Số tên nối tiếp nhau. `use a::x as b; use b::x as c; …` làm đường dẫn dài
+        /// thêm ở mỗi tên.
+        const MAX_ALIASES: usize = 32;
+
         let mut broken = false;
+        let mut aliases = 0;
         let mut todo = VecDeque::from([(file.to_string(), path.to_string())]);
         let mut seen: HashSet<(String, String)> = HashSet::new();
         while let Some((file, path)) = todo.pop_front() {
@@ -1732,6 +1753,10 @@ impl Resolver {
             match self.glob_target(&file, &path) {
                 GlobTarget::Module(own, inner) => return ModuleAt::Module(Rc::new(Place { file, path, own, inner })),
                 GlobTarget::Alias(file, path) => {
+                    aliases += 1;
+                    if aliases > MAX_ALIASES {
+                        return ModuleAt::Broken;
+                    }
                     todo.push_back((file, path));
                     continue;
                 }
@@ -1759,7 +1784,8 @@ impl Resolver {
                         // `mod x;` mà không ra file: đặt bằng `#[path]`.
                         Some(_) => broken = true,
                         None => {
-                            broken |= module.globs.is_empty() || !module.calls.is_empty() || module.globs.len() > MAX_THROUGH;
+                            // Không phải kiểu, module hay `use`: là hàm, hằng.
+                            broken |= module.includes || !module.calls.is_empty() || module.globs.len() > MAX_THROUGH;
                             for glob in module.globs.iter().take(MAX_THROUGH) {
                                 if todo.len() < MAX_THROUGH && self.step() {
                                     todo.push_back((own.clone(), join_path(&glob.path, last)));

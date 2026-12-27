@@ -656,7 +656,8 @@ cảnh báo: mọi import tuyệt đối thành gói bên thứ ba.
   triệu bước cho cả lần quét) thì tra theo tên từ gốc crate: `api::x` ra
   `src/api/x.rs`. Vì vậy có thể báo nhầm khi `api` ở đó thật ra là module khác,
   như một mock. Không lần: `k::api::x::y()` viết thẳng khi `k` là `mod` viết lồng chỉ
-  re-export `api`.
+  re-export `api`. Tên khai trong một nhánh của `cfg_if!` cũng được dùng cho nhánh
+  khác của cùng macro.
 
 ## Phạm vi quét
 

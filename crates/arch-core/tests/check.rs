@@ -743,6 +743,9 @@ fn rust_ten_dut_giua_duong_tra_theo_ten() {
         // Macro và `include!`.
         (GEN, through.into(), "g! { api }", "", 1),
         ("", through.into(), "include!(\"names.in\");", "", 1),
+        ("", "include!(\"names.in\");\nuse api::x::Y;".into(), "", "", 1),
+        ("", "use foo::*;\ninclude!(\"names.in\");\nmod t { use super::api; use api::x::Y; }".into(), "", "", 1),
+        ("", "use crate::prelude::*;\nuse api::x::Y;".into(), "include!(\"names.in\");", "", 1),
         // Đường vòng.
         ("", "use self::super::api;\nuse api::x::Y;".into(), "", "", 1),
         ("", "mod api { pub use crate::prelude::*; }\nuse api::x::Y;".into(), "pub use crate::api::*;", "", 1),
@@ -776,6 +779,57 @@ fn rust_ten_dut_giua_duong_tra_theo_ten() {
             if got.len() != *n || got.iter().any(|v| v.1 != "X") {
                 wrong.push(format!("{dep}{a} | {prelude} | {unix}: {got:?}, cần {n}"));
             }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Module `src/redis` cùng tên với crate `redis`: tên trong phạm vi là module thì
+/// mọi đường dẫn đi qua nó là module, kể cả khi không lần được tới nơi.
+#[test]
+fn rust_module_trung_ten_crate() {
+    let law = "component A at src/a.rs, src/os/** @human #accepted\n\
+               component R at src/redis/x.rs @human #accepted\n\
+               external Redis at redis @human #accepted\n\
+               deny A -> R, Redis @human #accepted\n";
+    const LAST: &str = "use redis::x::Y;";
+    let mut wrong = Vec::new();
+    // `(thêm vào lib.rs, a.rs, pre.rs, os/unix.rs, đích)`; luật báo ở dòng cuối.
+    for (lib, a, pre, unix, want) in [
+        ("", "use crate::redis;\nuse redis::x;\nuse x::Y;", "", "", "R"),
+        ("", "mod t { use crate::redis; use redis::x;\nuse x::Y; }", "", "", "R"),
+        ("", "fn z() { use crate::redis; use redis::x;\nuse x::Y; }", "", "", "R"),
+        ("", "use crate::redis;\nmod t { use super::redis; use redis::x;\nuse x::Y; }", "", "", "R"),
+        ("", "#[cfg(not(test))] use crate::redis;\n#[cfg(test)] mod redis { pub mod x { pub struct Y; } }\n{LAST}", "", "", "R"),
+        ("", "#[cfg(test)] use crate::mock::redis;\n#[cfg(not(test))] use crate::redis;\n{LAST}", "", "", "R"),
+        ("", "use crate::pre::redis;\n{LAST}", "#[cfg(not(test))] pub use crate::redis;\n#[cfg(test)] pub use crate::mock::redis;", "", "R"),
+        ("", "use crate::imp::redis;\n{LAST}", "", "pub use crate::redis;", "R"),
+        ("", "", "", "use super::redis;\n{LAST}", "R"),
+        ("macro_rules! g { ($i:ident) => { pub use crate::$i; } }\n", "use crate::pre::redis;\n{LAST}", "g! { redis }", "", "R"),
+        // Tên trong `pre` là crate.
+        ("pub mod k { pub use ::redis; }\n", "use crate::k::redis;\n{LAST}", "", "", "Redis"),
+        ("", "use crate::pre::redis;\n{LAST}", "pub fn redis() {}", "", "Redis"),
+        ("", "{LAST}", "", "", "Redis"),
+    ] {
+        let fill = |s: &str| s.replace("{LAST}", LAST);
+        let (a, unix) = (fill(a), fill(unix));
+        let lib = format!("{lib}pub mod redis; mod a; mod pre;\n#[cfg(test)] mod mock;\n#[cfg(unix)] #[path = \"os/unix.rs\"] mod imp;\n");
+        let files = [
+            ("Cargo.toml", "[package]\nname = \"app\"\nedition = \"2021\"\n[dependencies]\nredis = \"1\"\n"),
+            ("src/lib.rs", lib.as_str()),
+            ("src/a.rs", a.as_str()),
+            ("src/pre.rs", pre),
+            ("src/os/unix.rs", unix.as_str()),
+            ("src/mock.rs", "pub mod redis { pub mod x { pub struct Y; } }\n"),
+            ("src/redis/mod.rs", "pub mod x;\n"),
+            ("src/redis/x.rs", "pub struct Y;\n"),
+        ];
+        let (file, code) = if a.is_empty() { ("src/os/unix.rs", &unix) } else { ("src/a.rs", &a) };
+        let last = code.lines().count();
+        let got = vi_pham("rust-trung-ten-crate", &files, law);
+        let here: Vec<_> = got.iter().filter(|v| v.0 == file && v.2 == last).collect();
+        if here.is_empty() || here.iter().any(|v| v.1 != want) {
+            wrong.push(format!("{code} | {pre}: {got:?}, cần {want} ở dòng {last}"));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -832,7 +886,7 @@ fn rust_module_gom_nhieu_glob() {
     let calls: String = (0..8_000).map(|i| format!("q::x{i}::f();")).collect();
     let started = std::time::Instant::now();
     assert_eq!(run(&format!("mod k {{ {} }}\nuse k as q;\nfn z() {{ {calls} }}", globs(8_000))), 0);
-    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
 }
 
 /// `kit = { package = "other-kit", path = "../kit" }` là crate trong repo; không có

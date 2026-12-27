@@ -72,7 +72,7 @@ impl Leaf {
             // `use log::log;` tự đặt tên `log`: đoạn đầu vẫn là crate.
             Found::Name(t, _) if t.path.split("::").next() == Some(first) => import,
             Found::Name(t, when) => {
-                let import = Import { shadowed_by: Some(t.path.clone()), split: t.split, ..import };
+                let import = Import { shadowed_by: Some(t.written()), split: t.split, ..import };
                 match &t.wrapped {
                     _ if when != When::Always || t.gated.is_some() => Import { shadow: Shadow::Sometimes, ..import },
                     Some(module) => Import { shadow: Shadow::Wrapped, macros_in: vec![module.clone()], ..import },
@@ -132,6 +132,8 @@ pub struct Module {
     pub globs: Vec<Glob>,
     /// Lời gọi macro ở tầng module.
     pub calls: Vec<MacroCall>,
+    /// Có `include!`: còn những tên không đọc được.
+    pub includes: bool,
 }
 
 /// `gen! { redis, pub kafka => "x" }` ở tầng module.
@@ -196,7 +198,7 @@ pub fn module_names(toks: &[Token]) -> ModuleNames {
                 .map(|(name, e)| {
                     let when = e.target.as_ref().map_or(When::Always, |t| t.when(&name));
                     let split = e.target.as_ref().is_some_and(|t| t.split);
-                    (name, ModuleName { path: e.target.map(|t| t.path), public: e.public, when, split })
+                    (name, ModuleName { path: e.target.map(|t| t.written()), public: e.public, when, split })
                 })
                 .collect();
             let calls = std::mem::take(&mut scopes.calls[at])
@@ -217,7 +219,8 @@ pub fn module_names(toks: &[Token]) -> ModuleNames {
                     MacroCall { path: c.path, cfg: c.cfg, args, long, names }
                 })
                 .collect();
-            (path, Module { names, globs: std::mem::take(&mut scopes.globs[at]), calls })
+            let includes = scopes.includes.contains(&at);
+            (path, Module { names, globs: std::mem::take(&mut scopes.globs[at]), calls, includes })
         })
         .collect();
     let mut macros: HashMap<String, Vec<MacroRules>> = HashMap::new();
@@ -261,6 +264,8 @@ struct Scopes {
     globs: Vec<Vec<Glob>>,
     /// Lời gọi macro ở mỗi module; phạm vi khác thì rỗng.
     calls: Vec<Vec<Call>>,
+    /// Các module có `include!`.
+    includes: HashSet<usize>,
     /// Điều kiện của phạm vi này, gồm cả các phạm vi ngoài cùng module.
     cfgs: Vec<Cfg>,
     /// Đường dẫn của mỗi module có thân nằm trong file này → phạm vi của nó.
@@ -350,6 +355,8 @@ struct Target {
     wrapped: Option<String>,
     /// Gộp từ hai bản khai có đường dẫn khác nhau.
     split: bool,
+    /// `use ::redis;`: đoạn đầu chắc chắn là crate.
+    rooted: bool,
 }
 
 /// Điều kiện của một tên, chỉ đủ để so hai điều kiện: chữ của nó dài tuỳ ý, mà
@@ -365,6 +372,11 @@ enum Gate {
 }
 
 impl Target {
+    /// Đường dẫn như được viết, giữ `::` dẫn đầu.
+    fn written(&self) -> String {
+        if self.rooted { format!("::{}", self.path) } else { self.path.clone() }
+    }
+
     fn when(&self, name: &str) -> When {
         // `if #[cfg(unix)] { use redis; } else { use crate::m::redis; }`: nhánh
         // kia là crate thật.
@@ -433,6 +445,7 @@ impl Scopes {
             names: vec![HashMap::new()],
             globs: vec![Vec::new()],
             calls: vec![Vec::new()],
+            includes: HashSet::new(),
             cfgs: vec![Cfg::default()],
             modules: HashMap::from([("self".to_string(), 0)]),
             paths: vec!["self".to_string()],
@@ -1041,6 +1054,9 @@ fn walk_joined(toks: &[Token]) -> Walked {
             let end = macro_names(toks, i + 2, &mut names);
             macro_end = macro_end.max(end);
             let name = word.rsplit("::").next().unwrap_or(word);
+            if name == "include" {
+                scopes.includes.insert(scopes.module());
+            }
             if !PLAIN_MACROS.contains(&name) {
                 let at = scopes.module();
                 let cfg = condition(toks, i).0.and(&scopes.cfgs[scopes.current()]);
@@ -1094,7 +1110,7 @@ fn walk_joined(toks: &[Token]) -> Walked {
                 // `mod k { … }` viết ở cả hai nhánh `cfg`: chỉ đọc được một.
                 let split = is_punct(toks, after, '{') && scopes.modules.contains_key(&path);
                 let wrapped = scopes.wrapped().then(|| scopes.paths[scopes.module()].clone());
-                let target = Target { path: path.clone(), used: false, cfg, gated, crate_too: false, wrapped, split };
+                let target = Target { path: path.clone(), used: false, cfg, gated, crate_too: false, wrapped, split, rooted: false };
                 let public = is_public(toks, i);
                 scopes.declare(name, public, Some(target.clone()));
                 i = after;
@@ -1176,6 +1192,7 @@ fn walk_joined(toks: &[Token]) -> Walked {
                     crate_too: false,
                     wrapped: None,
                     split: false,
+                    rooted: leaf.rooted && !leaf.external,
                 };
                 if wrapped.is_some() {
                     let hoisted = Target { cfg: outer.clone(), wrapped: wrapped.clone(), ..target.clone() };
@@ -1258,17 +1275,36 @@ impl Direct {
     /// Đường dẫn của một câu `use` mở đầu bằng tên đã có trong phạm vi. `via`
     /// là chính câu đó như nó được viết, để không báo hai lần cùng một đích.
     fn through_name(self, scopes: &Scopes) -> Option<Import> {
+        /// Số tên nối tiếp nhau được lần trong một file.
+        const MAX_NAMES: usize = 8;
+
         let (first, rest) = self.path.split_once("::")?;
         if matches!(first, "crate" | "self" | "super") {
             return None;
         }
-        let Found::Name(target, _) = scopes.find(self.scope, first) else { return None };
+        let known = |first: &str| match scopes.find(self.scope, first) {
+            Found::Name(target, _) => Some(target),
+            _ => None,
+        };
+        let target = known(first)?;
         // `use log::log;` tự đặt tên `log`: đoạn đầu vẫn là crate.
         if target.path == self.path || target.path == first {
             return None;
         }
-        let spec = format!("{}::{rest}", target.path);
-        Some(Import { via: Some(self.path), ..Import::local(spec, self.line) })
+        let mut path = format!("{}::{rest}", target.path);
+        let mut rooted = target.rooted;
+        // `use crate::redis; use redis::x; use x::Y;`: `redis` cũng là một tên.
+        for _ in 0..MAX_NAMES {
+            let first = path.split("::").next().unwrap_or(&path);
+            if rooted || matches!(first, "crate" | "self" | "super") {
+                break;
+            }
+            let Some(target) = known(first).filter(|t| t.path.split("::").next() != Some(first)) else { break };
+            rooted = target.rooted;
+            path = format!("{}{}", target.path, &path[first.len()..]);
+        }
+        let leaf = Leaf { path, line: self.line, rooted, scope: self.scope, ..Leaf::default() };
+        Some(Import { via: Some(self.path), ..leaf.import(scopes) })
     }
 }
 
