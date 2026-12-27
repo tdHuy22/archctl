@@ -35,9 +35,10 @@ Giờ chuỗi thường và char literal **dừng ở cuối dòng**, trừ khi 
 của Rust được bắc qua dòng. Một dấu nháy lạc — chữ trong JSX như
 `<h1>I'm not a pretzel!</h1>` (từng nuốt 386 dòng của `excalidraw-app/App.tsx`),
 regex sau `)` bị đọc thành phép chia — chỉ còn hỏng phần còn lại của dòng đó.
-Ở JS và TS, dấu nháy đứng liền sau một từ không phải từ khoá (`it's`) không mở
-chuỗi nữa. Trong `${…}` của template, dấu nháy không đóng trên dòng (`'tis`)
-cũng vậy: trước đây nó nuốt chỗ đóng của template, và mọi `import` phía sau.
+Trong `${…}` của template JS, dấu nháy đứng liền sau một từ không phải từ khoá
+(`it's`) hay không đóng trên dòng (`'tis`) không mở chuỗi: trước đây nó nuốt chỗ
+đóng của template, và mọi `import` phía sau. Còn sót: ngoài `${…}`, một template
+nhiều dòng mở trên cùng dòng với nháy lạc vẫn bị đọc ngược.
 
 Rồi từng chỗ châm ngòi tìm được trên repo thật được sửa tận gốc:
 
@@ -379,8 +380,10 @@ che được crate ở chỗ đang đọc. Mỗi đường dẫn ghi một lần
 tiên gặp. Đường dẫn trong thân macro cũng được đọc.
 
 Glob trỏ vào `mod` viết lồng (`pub mod prelude { … }`) thì chỉ lấy tên của `mod`
-đó. `mod x`, `use` nằm trong macro bọc ngoài như `cfg_if!` vẫn thuộc về module;
-nằm trong thân hàm thì chỉ hàm đó thấy.
+đó. `mod x`, `use` nằm ngay trong macro bọc ngoài, hay trong một nhánh `cfg` của
+nó (`cfg_if!`), vẫn thuộc về module; nằm trong thân hàm hay khối biểu thức thì
+chỉ khối đó thấy. `use … as redis` trong nhánh `cfg` không che crate `redis` khai
+trong `Cargo.toml`: cả hai đều được tính.
 
 Còn sót, vì archctl không chạy macro và không đọc mã của gói ngoài:
 

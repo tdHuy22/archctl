@@ -1591,7 +1591,8 @@ fn cargo_crates(manifest: &Path) -> HashSet<String> {
     for line in crate::strip_bom(&text).lines() {
         let line = line.trim();
         if let Some(table) = line.strip_prefix('[') {
-            let table = table.split(']').next().unwrap_or_default().trim();
+            // `[ dependencies . redis ]` cũng hợp lệ.
+            let table: String = table.split(']').next().unwrap_or_default().split_whitespace().collect();
             in_deps = table.ends_with("dependencies");
             if let Some((head, name)) = table.rsplit_once('.')
                 && head.ends_with("dependencies")

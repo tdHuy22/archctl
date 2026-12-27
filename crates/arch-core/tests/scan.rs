@@ -918,9 +918,10 @@ fn ts_dau_nhay_trong_chu_jsx_khong_mo_chuoi() {
         "`${<p>it's {n} o'clock</p>}`",
         "`${<p>5\" wide</p>}`",
         "`${a ? <p>it's</p> : `b ${<i>I'm</i>}`}`",
-        // Ngoài template: nháy lạc nuốt dấu mở template, và nhịp lệch từ đó.
-        "<p>it's {`a\n${b}`}</p>",
-        "<p>I'm {a ? `x\n` : 'y'}</p>",
+        // Ngoài template: phần còn lại của dòng là chữ, không phải mã.
+        "<li>Don't edit src/* by hand</li>",
+        "<li>Don't type ` here</li>",
+        "<p>Don't call require('fs') here</p>",
         // Ngược lại: đúng là chuỗi, dù đứng sát một từ khoá.
         "`${(()=>{ switch (a) { case'}': return'`' } })()}`",
         "`${a in'}'}`",

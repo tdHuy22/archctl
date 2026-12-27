@@ -233,11 +233,6 @@ impl Lexer<'_> {
             if self.cfg.raw_hash_strings && matches!(c, 'r' | 'b' | 'c') && self.raw_string() {
                 continue;
             }
-            if self.cfg.regex_literals && matches!(c, '"' | '\'') && self.quote_in_text(0) {
-                self.i += 1;
-                self.step(Prev::Punct(c));
-                continue;
-            }
             if c == '"' || (c == '\'' && self.cfg.char_literals == CharLit::AsString) {
                 if self.cfg.fstrings && self.word_end == self.i && self.after_fstring_prefix() {
                     self.fstring(c);
@@ -806,8 +801,7 @@ impl Lexer<'_> {
     }
 
     /// Dấu nháy ở đây đứng liền sau một từ, nên là chữ trong JSX
-    /// (`<p>it's</p>`), không mở chuỗi. Chỉ đúng cho JS và TS: Python có
-    /// `rb'…'`, C++ có `L'…'`. `from` là chỗ mã bắt đầu.
+    /// (`<p>it's</p>`), không mở chuỗi. `from` là chỗ mã bắt đầu.
     fn quote_in_text(&self, from: usize) -> bool {
         const MAX_WORD: usize = 12;
         let start = (from.max(self.i.saturating_sub(MAX_WORD))..self.i)
@@ -821,9 +815,10 @@ impl Lexer<'_> {
     /// Như [`Self::quote_in_text`], cho mã trong `${…}`; ở đó dấu nháy không
     /// đóng trên dòng của nó (`<p>'tis</p>`) cũng là chữ.
     ///
-    /// Ngoài `${…}` thì không suy vậy: một regex bị đọc thành phép chia, như
-    /// `['"`]`, sẽ mở một template nuốt hết file, còn đọc `'` tới cuối dòng thì
-    /// chỉ hỏng dòng đó. Trong `${…}` thì đọc hỏng đã có cách đọc lại.
+    /// Ngoài `${…}` thì không suy vậy. Đọc nháy lạc tới cuối dòng chỉ hỏng dòng
+    /// đó, còn đọc phần sau nó như mã thì một `/*` hay backtick trong chữ
+    /// (`Don't edit src/*`) nuốt hết file. Trong `${…}` thì đọc hỏng đã có cách
+    /// đọc lại.
     fn stray_quote(&mut self, from: usize) -> bool {
         if self.quote_in_text(from) {
             return true;

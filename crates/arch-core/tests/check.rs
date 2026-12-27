@@ -376,6 +376,47 @@ fn rust_ten_module_do_macro_sinh_ra() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Khối biểu thức trong macro không phải module: `use` và `mod` ở đó không che
+/// crate ở ngoài. Nhánh `cfg` thì có thể che, nhưng crate vẫn dùng ở nhánh kia.
+#[test]
+fn rust_khoi_trong_macro_khong_che_crate() {
+    let law = "component A at src/a.rs @human #accepted\n\
+               component M at src/mock/redis.rs @human #accepted\n\
+               external Redis at redis @human #accepted\n\
+               deny A -> M, Redis @human #accepted\n";
+    let mut wrong = Vec::new();
+    for (m, crate_too, mock_too) in [
+        ("lazy_static! { static ref A: u8 = { use crate::mock::*; redis::N }; }", true, true),
+        ("cfg_x! { const A: u8 = { use crate::mock::*; 1 }; }", true, false),
+        ("cfg_x! { const A: u8 = if B { 1 } else { use crate::mock::*; 1 }; }", true, false),
+        ("cfg_x! { impl S { const A: u8 = { use crate::mock::*; 1 }; } }", true, false),
+        ("t! { describe \"q\" { it \"w\" { use crate::mock::*; } } }", true, false),
+        ("lazy! { static ref A: u8 = { mod redis {} 1 }; }", true, false),
+        ("cfg_x! { fn f(a: [u8; {3}]) { use crate::mock::*; } }", true, false),
+        ("cfg_x! { fn f(a: Foo<{3}>) { use crate::mock::*; } }", true, false),
+        ("cfg_x! { fn f<T>(a: Foo<T, {3}>) where T: X, { use crate::mock::*; } }", true, false),
+        ("fn y(a: [u8; {3}]) { cfg! { mod redis {} } }", true, false),
+        ("gen! { type redis => 1 }", true, false),
+        ("cfg_if! { if #[cfg(test)] { use crate::mock as redis; } }", true, false),
+        ("cfg_if! { if #[cfg(any(a, b))] { mod q {} } else { use crate::mock::*; } }", false, true),
+        ("cfg_select! { unix => { use crate::mock::*; } }", false, true),
+    ] {
+        let a = format!("{m}\nfn z() {{ redis::x(); }}\n");
+        let files = [
+            ("Cargo.toml", "[package]\nname = \"app\"\nedition = \"2021\"\n[ dependencies . redis ]\nversion = \"1\"\n"),
+            ("src/lib.rs", "mod a; mod mock;\n"),
+            ("src/a.rs", a.as_str()),
+            ("src/mock.rs", "pub mod redis;\n"),
+            ("src/mock/redis.rs", ""),
+        ];
+        let got: Vec<_> = vi_pham("rust-khoi", &files, law).into_iter().map(|v| v.1).collect();
+        if (got.iter().any(|t| t == "Redis"), got.iter().any(|t| t == "M")) != (crate_too, mock_too) {
+            wrong.push(format!("{m}: {got:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// `use` nằm trong macro bọc item của module thì cả module thấy tên đó.
 #[test]
 fn rust_use_trong_macro_boc_item() {

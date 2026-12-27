@@ -158,6 +158,9 @@ enum Block {
     Function,
     /// `cfg_if! { … }`.
     Macro,
+    /// Một nhánh của macro bọc item: `if #[cfg(x)] { … }`, `else { … }`,
+    /// `unix => { … }`.
+    Arm,
     /// Thân của `macro_rules!`.
     Rules,
     Other,
@@ -170,8 +173,8 @@ enum Home {
     Module,
     /// Chỉ khối này thấy.
     Block,
-    /// Nơi gọi macro.
-    Caller,
+    /// Không biết: thân của `macro_rules!`, hay một khối lạ trong macro.
+    Unknown,
 }
 
 #[derive(Default)]
@@ -204,6 +207,8 @@ struct Target {
     path: String,
     /// Do `use` đưa vào, và câu `use` đó đã là một phụ thuộc.
     used: bool,
+    /// `use` nằm trong macro bọc ngoài: có thể chỉ đúng ở một cấu hình.
+    conditional: bool,
 }
 
 impl Scopes {
@@ -239,10 +244,13 @@ impl Scopes {
         self.open.push(at);
     }
 
-    fn leave(&mut self) {
+    /// Trả về loại của khối vừa đóng.
+    fn leave(&mut self) -> Block {
+        let kind = self.kinds[self.current()];
         if self.open.len() > 1 {
             self.open.pop();
         }
+        kind
     }
 
     fn declare(&mut self, name: &str, public: bool, target: Option<Target>) {
@@ -266,7 +274,7 @@ impl Scopes {
     /// thân hàm không khai được module có file riêng: tên thuộc về module.
     fn declare_in_module(&mut self, name: &str, public: bool, target: Option<Target>) {
         let at = self.module();
-        self.names[at].entry(name.to_string()).or_insert(Entry { target, public });
+        self.names[at].entry(name.to_string()).and_modify(|e| e.public |= public).or_insert(Entry { target, public });
     }
 
     /// Phạm vi của module chứa phạm vi đang mở.
@@ -290,19 +298,25 @@ impl Scopes {
 
     fn home(&self) -> Home {
         let mut at = self.current();
-        let mut found = Home::Block;
-        loop {
+        if self.outer[at].is_none() {
+            return Home::Module;
+        }
+        let (mut wrapped, mut other) = (false, false);
+        while let Some(outer) = self.outer[at] {
             match self.kinds[at] {
-                Block::Rules => return Home::Caller,
+                Block::Rules => return Home::Unknown,
                 Block::Function => return Home::Block,
-                Block::Macro => found = Home::Module,
-                Block::Module | Block::Other => {}
+                Block::Macro => wrapped = true,
+                // `static ref A: u8 = { use …; … }` trong `lazy_static!`.
+                Block::Other => other = true,
+                Block::Arm | Block::Module => {}
             }
-            match self.outer[at] {
-                Some(outer) => at = outer,
-                None if at == self.current() => return Home::Module,
-                None => return found,
-            }
+            at = outer;
+        }
+        match (wrapped, other) {
+            (false, _) => Home::Block,
+            (true, false) => Home::Module,
+            (true, true) => Home::Unknown,
         }
     }
 
@@ -407,12 +421,53 @@ fn join_paths(toks: &[Token]) -> Cow<'_, [Token]> {
     Cow::Owned(out)
 }
 
-/// Dấu `{` ở `i` mở thân của một macro không.
-fn macro_block(toks: &[Token], i: usize) -> Option<Block> {
+/// Dấu `{` ở `i`, không phải thân hàm, mở khối gì. `closed` là khối vừa đóng
+/// trước nó.
+fn block_kind(toks: &[Token], i: usize, closed: Block) -> Block {
+    let arrow = i >= 2 && is_punct(toks, i - 1, '>') && is_punct(toks, i - 2, '=');
     if i >= 2 && is_punct(toks, i - 1, '!') && next_word(toks, i - 2).is_some() {
-        return Some(Block::Macro);
+        Block::Macro
+    } else if i >= 3 && is_punct(toks, i - 2, '!') && next_word(toks, i - 3) == Some("macro_rules") {
+        Block::Rules
+    } else if arrow
+        || i >= 1 && next_word(toks, i - 1) == Some("else") && closed == Block::Arm
+        || closes_attribute(toks, i)
+    {
+        Block::Arm
+    } else {
+        Block::Other
     }
-    (i >= 3 && is_punct(toks, i - 2, '!') && next_word(toks, i - 3) == Some("macro_rules")).then_some(Block::Rules)
+}
+
+/// Ngay trước `i` là một `#[…]`: `if #[cfg(unix)] {`.
+fn closes_attribute(toks: &[Token], i: usize) -> bool {
+    /// Điều kiện `cfg` dài hơn thế này thì coi như khối thường.
+    const MAX_BACK: usize = 256;
+
+    if i == 0 || !is_punct(toks, i - 1, ']') {
+        return false;
+    }
+    let mut level = 0usize;
+    for at in (i.saturating_sub(MAX_BACK)..i).rev() {
+        if is_punct(toks, at, ']') {
+            level += 1;
+        } else if is_punct(toks, at, '[') {
+            level -= 1;
+            if level == 0 {
+                return at > 0 && is_punct(toks, at - 1, '#');
+            }
+        }
+    }
+    false
+}
+
+/// Dấu `{` ở `i` trong khai báo hàm là tham số hằng (`Foo<{ N }>`), không phải
+/// thân hàm.
+fn const_argument(toks: &[Token], i: usize) -> bool {
+    const MAX_LEN: usize = 16;
+    let Some(close) = (i + 1..i + MAX_LEN).find(|&k| is_punct(toks, k, '}')) else { return false };
+    let after = |c| is_punct(toks, close + 1, c);
+    after('>') || after(',') && i > 0 && (is_punct(toks, i - 1, '<') || is_punct(toks, i - 1, ','))
 }
 
 /// Các tên đứng riêng trong ngoặc mở ở `open`, như `redis` trong `gen! { redis,
@@ -420,14 +475,16 @@ fn macro_block(toks: &[Token], i: usize) -> Option<Block> {
 /// không phải tên module.
 fn macro_names(toks: &[Token], open: usize, out: &mut HashSet<String>) -> usize {
     let mut level = 0usize;
-    let mut signature = false;
+    // Đã thấy `fn tên` ở độ sâu này, chưa tới thân.
+    let mut signature: Option<usize> = None;
     // Độ sâu ngay ngoài thân hàm đang đọc.
     let mut body: Option<usize> = None;
     let mut i = open;
     while let Some(token) = toks.get(i) {
         match &token.tok {
             Tok::Punct(c @ ('{' | '(' | '[')) => {
-                if *c == '{' && std::mem::take(&mut signature) {
+                if *c == '{' && signature == Some(level) && !const_argument(toks, i) {
+                    signature = None;
                     body = body.or(Some(level));
                 }
                 level += 1;
@@ -441,7 +498,12 @@ fn macro_names(toks: &[Token], open: usize, out: &mut HashSet<String>) -> usize 
                     body = None;
                 }
             }
-            Tok::Word(w) if w == "fn" => signature = next_word(toks, i + 1).is_some(),
+            Tok::Punct(';') if signature == Some(level) => signature = None,
+            Tok::Word(w) if w == "fn" => {
+                if next_word(toks, i + 1).is_some() {
+                    signature = Some(level);
+                }
+            }
             Tok::Word(w) if body.is_none() && !w.contains("::") && !w.starts_with(char::is_uppercase) => {
                 let starts = matches!(&toks[i - 1].tok, Tok::Punct('{' | '(' | '[' | ',' | ';'))
                     || next_word(toks, i - 1) == Some("pub");
@@ -488,9 +550,10 @@ fn walk(toks: &[Token]) -> Walked {
     let mut depth = 0usize;
     // `mod tên { ... }` đang mở, kèm độ sâu ngoặc ngay bên ngoài nó.
     let mut inline: Vec<(String, usize)> = Vec::new();
-    // Đã thấy `fn tên`, chưa tới thân; số là độ sâu ngoặc vuông từ đó, vì
-    // `[u8; 3]` có `;` mà không hết khai báo.
+    // Đã thấy `fn tên`, chưa tới thân; số là độ sâu `(` và `[` từ đó: trong
+    // `[u8; { N }]` thì `;` chưa hết khai báo và `{` chưa phải thân.
     let mut signature: Option<usize> = None;
+    let mut closed = Block::Other;
     // Hết macro ngoài cùng đang đọc.
     let mut macro_end = 0;
     let mut i = 0;
@@ -498,14 +561,17 @@ fn walk(toks: &[Token]) -> Walked {
         let word = match &toks[i].tok {
             Tok::Punct('{') => {
                 depth += 1;
-                let function = signature.take().is_some();
-                scopes.enter(macro_block(toks, i).unwrap_or(if function { Block::Function } else { Block::Other }));
+                let function = signature == Some(0) && !const_argument(toks, i);
+                if function {
+                    signature = None;
+                }
+                scopes.enter(if function { Block::Function } else { block_kind(toks, i, closed) });
                 i += 1;
                 continue;
             }
             Tok::Punct('}') => {
                 depth = depth.saturating_sub(1);
-                scopes.leave();
+                closed = scopes.leave();
                 if inline.last().is_some_and(|(_, outer)| *outer == depth) {
                     inline.pop();
                 }
@@ -515,8 +581,8 @@ fn walk(toks: &[Token]) -> Walked {
             Tok::Word(word) => word.as_str(),
             Tok::Punct(c) => {
                 signature = match (signature, c) {
-                    (Some(n), '[') => Some(n + 1),
-                    (Some(n), ']') => Some(n.saturating_sub(1)),
+                    (Some(n), '[' | '(') => Some(n + 1),
+                    (Some(n), ']' | ')') => Some(n.saturating_sub(1)),
                     (Some(0), ';') => None,
                     (same, _) => same,
                 };
@@ -546,7 +612,8 @@ fn walk(toks: &[Token]) -> Walked {
                 if let Some(name) = next_word(toks, i + 1) {
                     let public = is_public(toks, i);
                     scopes.declare(name, public, None);
-                    if scopes.wrapped() {
+                    // `gen! { type redis => 1 }` không khai kiểu nào.
+                    if name.starts_with(char::is_uppercase) && scopes.wrapped() {
                         scopes.declare_in_module(name, public, None);
                     }
                 }
@@ -561,7 +628,7 @@ fn walk(toks: &[Token]) -> Walked {
                     continue;
                 };
                 let path = from_file_module(&format!("self::{name}"), &names);
-                let target = Target { path: path.clone(), used: false };
+                let target = Target { path: path.clone(), used: false, conditional: false };
                 let public = is_public(toks, i);
                 scopes.declare(name, public, Some(target.clone()));
                 i += 2;
@@ -571,7 +638,7 @@ fn walk(toks: &[Token]) -> Walked {
                     } else {
                         match scopes.home() {
                             Home::Module => scopes.declare_in_module(name, public, Some(target)),
-                            Home::Caller => {
+                            Home::Unknown => {
                                 scopes.generated.insert(name.to_string());
                             }
                             Home::Block => {}
@@ -629,9 +696,9 @@ fn walk(toks: &[Token]) -> Walked {
             leaf.path = from_file_module(&leaf.path, &names);
             leaf.top = depth == 0;
             if let Some(name) = &leaf.name {
-                let target = Target { path: leaf.path.clone(), used: true };
+                let target = Target { path: leaf.path.clone(), used: true, conditional: false };
                 if wrapped {
-                    scopes.declare_in_module(name, public, Some(target.clone()));
+                    scopes.declare_in_module(name, public, Some(Target { conditional: true, ..target.clone() }));
                 }
                 scopes.declare(name, public, Some(target));
             }
@@ -653,7 +720,7 @@ fn walk(toks: &[Token]) -> Walked {
     let direct = uses
         .into_iter()
         .filter_map(|u| u.through_name(&scopes))
-        .chain(direct.into_iter().filter_map(|d| d.import(&scopes)))
+        .chain(direct.into_iter().flat_map(|d| d.imports(&scopes)))
         .collect();
     Walked { leaves: out, direct, scopes, renamed_crates }
 }
@@ -668,20 +735,27 @@ struct Direct {
 }
 
 impl Direct {
-    fn import(self, scopes: &Scopes) -> Option<Import> {
+    fn imports(self, scopes: &Scopes) -> Vec<Import> {
         let (first, rest) = self.path.split_once("::").unwrap_or((&self.path, ""));
         if matches!(first, "crate" | "self" | "super") {
-            return Some(Import::local(self.path, self.line));
+            return vec![Import::local(self.path, self.line)];
         }
         let found = if self.rooted { Found::Outside(Vec::new()) } else { scopes.find(self.scope, first) };
         match found {
             Found::Outside(globs) => {
-                Some(Import { globs, ..Import::local(format!("::{}", self.path), self.line) })
+                vec![Import { globs, ..Import::local(format!("::{}", self.path), self.line) }]
             }
-            Found::Local => None,
+            Found::Local => Vec::new(),
             Found::Name(target) => {
                 let via = target.used.then(|| target.path.clone());
-                Some(Import { via, ..Import::local(format!("{}::{rest}", target.path), self.line) })
+                let mut out = vec![Import { via, ..Import::local(format!("{}::{rest}", target.path), self.line) }];
+                // `cfg_if! { if #[cfg(test)] { use crate::mock::redis; } }`: ở
+                // cấu hình kia `redis` vẫn là crate, nếu `Cargo.toml` khai nó.
+                if target.conditional && target.path.split("::").next() != Some(first) {
+                    let globs = vec![UNKNOWN_GLOB.to_string()];
+                    out.push(Import { globs, ..Import::local(format!("::{}", self.path), self.line) });
+                }
+                out
             }
         }
     }
