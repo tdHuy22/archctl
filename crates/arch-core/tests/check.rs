@@ -959,6 +959,17 @@ fn rust_nhanh_cfg_khac_khong_dung_toi_dich_chinh() {
     ]);
     expect("cùng component", found, at(&[("src/a.rs", 1), ("src/a.rs", 2)]));
 
+    // Dòng dưới viết thẳng đúng đường dẫn mà một nhánh ở dòng trên dẫn tới.
+    let found = run(&[
+        ("src/lib.rs", "mod a; mod net; mod win;"),
+        ("src/a.rs", "#[cfg(unix)] use crate::net;\n#[cfg(windows)] use crate::win as net;\nuse net::x::Y;\nfn b(_: crate::net::x::Y) {}\n"),
+        ("src/net/mod.rs", "pub mod x;"),
+        ("src/net/x.rs", "pub struct Y;"),
+        ("src/win/mod.rs", "pub mod x;"),
+        ("src/win/x.rs", "pub struct Y;"),
+    ]);
+    expect("viết thẳng ở dòng dưới", found, at(&[("src/a.rs", 3), ("src/a.rs", 4)]));
+
     // Không có tên nhiều nhánh nào: hai lời gọi trên một dòng vẫn là hai vi phạm.
     let found = run(&[
         ("src/lib.rs", "mod a; mod x;"),

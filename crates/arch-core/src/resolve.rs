@@ -200,8 +200,9 @@ pub struct Resolver {
     rust_packages: RefCell<HashMap<String, Rc<Packages>>>,
     /// Số bước [`Resolver::through`] đã đi.
     through_steps: Cell<usize>,
-    /// Như trên, cho [`Self::arm_step`].
+    /// Như trên, khi đang đi theo nhánh `cfg` khác: xem [`Self::on_arm`].
     arm_steps: Cell<usize>,
+    in_arm: Cell<bool>,
     modules_at: RefCell<ModulesAt>,
     /// Gốc crate của từng file đã hỏi. Một file có nhiều câu `use`.
     crate_of: RefCell<HashMap<String, Option<CrateRoot>>>,
@@ -440,6 +441,7 @@ impl Resolver {
             rust_packages: RefCell::new(HashMap::new()),
             through_steps: Cell::new(0),
             arm_steps: Cell::new(0),
+            in_arm: Cell::new(false),
             modules_at: RefCell::new(HashMap::new()),
             module_names: RefCell::new(HashMap::new()),
             generated: RefCell::new(HashMap::new()),
@@ -457,6 +459,10 @@ impl Resolver {
     }
 
     pub fn resolve(&self, lang: Lang, importer: &str, import: &Import) -> Resolved {
+        self.on_arm(import.other_arm, || self.resolve_import(lang, importer, import))
+    }
+
+    fn resolve_import(&self, lang: Lang, importer: &str, import: &Import) -> Resolved {
         let spec = import.spec.as_str();
         match lang {
             Lang::TypeScript => self.typescript(importer, spec),
@@ -689,17 +695,19 @@ impl Resolver {
     /// ngoài đích của [`Self::own_targets`]. Có thể gồm cả đích đó. Hỏi sau khi đã
     /// phân giải mọi import của file, vì lúc đó mới biết có tên nào như thế.
     pub fn arm_targets(&self, importer: &str, import: &Import) -> Vec<String> {
-        let mut out = Vec::new();
-        self.root_arms(importer, &import.spec, &mut out);
-        if self.has_arms.get() {
-            self.rust_walk(importer, import, Some(&mut out));
-            if let Some(via) = &import.via
-                && let Some(rest) = import.spec.strip_prefix(via.as_str()).and_then(|r| r.strip_prefix("::"))
-            {
-                self.every_arm(importer, importer, via, rest, &mut out);
+        self.on_arm(true, || {
+            let mut out = Vec::new();
+            self.root_arms(importer, &import.spec, &mut out);
+            if self.has_arms.get() {
+                self.rust_walk(importer, import, Some(&mut out));
+                if let Some(via) = &import.via
+                    && let Some(rest) = import.spec.strip_prefix(via.as_str()).and_then(|r| r.strip_prefix("::"))
+                {
+                    self.every_arm(importer, importer, via, rest, &mut out);
+                }
             }
-        }
-        out
+            out
+        })
     }
 
     /// Như [`Self::import_targets`], không kể [`Self::arm_targets`].
@@ -712,7 +720,7 @@ impl Resolver {
     ) -> (Vec<String>, Vec<NativeImport>) {
         if lang == Lang::Rust && !import.globs.is_empty() {
             // Tên vừa là crate đã khai, vừa là module ở một cấu hình khác.
-            let also = self.rust_walk(importer, import, None).1;
+            let also = self.on_arm(import.other_arm, || self.rust_walk(importer, import, None).1);
             return (also.into_iter().filter(|p| *base != Resolved::Path(p.clone())).collect(), Vec::new());
         }
         if lang != Lang::Python {
@@ -1770,7 +1778,6 @@ impl Resolver {
 
     fn follow(&self, importer: &str, file: &str, path: &str, rest: &str, mut arms: Option<&mut Vec<String>>) -> Reach {
         let (mut is_module, mut broken) = (false, false);
-        let arms_only = arms.is_some();
         // Đích mà một câu `use` khác trong `importer` đã tính.
         let mut reported = None;
         // `(file, đường dẫn module, phần còn lại, tới từ glob, đã qua tên nhiều nhánh)`.
@@ -1779,15 +1786,13 @@ impl Resolver {
         // `pub use alloc::alloc;`: đường dẫn của nhánh lại mở đầu bằng chính tên đó, nên
         // mỗi tên chỉ rẽ một lần.
         let mut forks = HashSet::new();
-        // Đi theo nhánh khác có ngân sách riêng, để không lấy mất của đích chính.
-        let step = || if arms_only { self.arm_step() } else { self.step() };
         while let Some((file, path, rest, globbed, forked)) = todo.pop_front() {
             if arms.is_some()
                 && let Some((name, next)) = self.fork(&file, &path)
                 && forks.insert((name, rest.len()))
             {
                 for (file, path) in next {
-                    if todo.len() < MAX_THROUGH && step() {
+                    if todo.len() < MAX_THROUGH && self.step() {
                         todo.push_back((file, path, rest, globbed, true));
                     }
                 }
@@ -1846,7 +1851,7 @@ impl Resolver {
                     // Macro có thể đã sinh ra tên này.
                     broken |= module.includes || !module.calls.is_empty() || module.globs.len() > MAX_THROUGH;
                     for glob in module.globs.iter().take(MAX_THROUGH) {
-                        if todo.len() < MAX_THROUGH && step() {
+                        if todo.len() < MAX_THROUGH && self.step() {
                             todo.push_back((own.clone(), glob.path.clone(), rest, true, forked));
                         } else {
                             broken = true;
@@ -1896,18 +1901,28 @@ impl Resolver {
     fn step(&self) -> bool {
         const MAX_STEPS: usize = 1_000_000;
 
+        if self.in_arm.get() {
+            self.arm_steps.set(self.arm_steps.get() + 1);
+            return !self.arms_spent();
+        }
         let steps = self.through_steps.get();
         self.through_steps.set(steps + 1);
         steps < MAX_STEPS
     }
 
-    /// Như [`Self::step`], cho các nhánh `cfg` khác.
-    fn arm_step(&self) -> bool {
+    /// Chạy `f` bằng ngân sách riêng khi nó đi theo một nhánh `cfg` khác, để không lấy
+    /// mất phần của đích chính.
+    fn on_arm<T>(&self, arm: bool, f: impl FnOnce() -> T) -> T {
+        let outer = self.in_arm.replace(arm || self.in_arm.get());
+        let out = f();
+        self.in_arm.set(outer);
+        out
+    }
+
+    fn arms_spent(&self) -> bool {
         const MAX_STEPS: usize = 200_000;
 
-        let steps = self.arm_steps.get();
-        self.arm_steps.set(steps + 1);
-        steps < MAX_STEPS
+        self.arm_steps.get() > MAX_STEPS
     }
 
     /// Module mà `path` viết trong `file` trỏ tới, sau mọi tên trung gian và glob.
@@ -1917,7 +1932,10 @@ impl Resolver {
             return found.clone();
         }
         let found = self.find_module_at(file, path);
-        self.modules_at.borrow_mut().insert(key, found.clone());
+        // Dở dang vì nhánh khác hết ngân sách thì không để lại cho đích chính.
+        if !self.in_arm.get() || !self.arms_spent() {
+            self.modules_at.borrow_mut().insert(key, found.clone());
+        }
         found
     }
 
@@ -3653,6 +3671,45 @@ fn npm_package(spec: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Đi theo nhánh `cfg` khác mà lấy vào ngân sách chung thì file quét sau mất
+    /// phụ thuộc, không có gì báo.
+    #[test]
+    fn nhanh_cfg_khac_khong_lay_ngan_sach_cua_dich_chinh() {
+        let root = std::env::temp_dir().join(format!("archctl-ngan-sach-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let globs = "pub use crate::w::g0::*;\npub use crate::w::g1::*;\n";
+        let a = "#[cfg(unix)] use crate::p as k;\n#[cfg(windows)] use crate::q as k;\nuse k::t1;\nuse t1::Y;\n";
+        for (file, text) in [
+            ("Cargo.toml", "[package]\nname = \"app\"\nedition = \"2021\"\n"),
+            ("src/lib.rs", "mod a; mod p; mod q; mod w;"),
+            ("src/w/mod.rs", "pub mod g0; pub mod g1;"),
+            ("src/w/g0.rs", "pub mod t0 { pub struct Y; }"),
+            ("src/w/g1.rs", "pub mod t1 { pub struct Y; }"),
+            ("src/p.rs", globs),
+            ("src/q.rs", globs),
+            ("src/a.rs", a),
+        ] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let resolver = Resolver::new(&root);
+        let imports = Lang::Rust.scan_file("src/a.rs", a, &HashSet::new(), &[]).imports;
+        let walk = |import: &Import| {
+            let base = resolver.resolve(Lang::Rust, "src/a.rs", import);
+            resolver.own_targets(Lang::Rust, "src/a.rs", import, &base);
+        };
+        imports.iter().filter(|i| !i.other_arm).for_each(walk);
+        let before = resolver.through_steps.get();
+        imports.iter().filter(|i| i.other_arm).for_each(walk);
+        for import in &imports {
+            resolver.arm_targets("src/a.rs", import);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(resolver.arm_steps.get() > 0, "ca này phải đi theo nhánh khác");
+        assert_eq!(resolver.through_steps.get(), before);
+    }
 
     #[test]
     fn goc_goi_khai_trong_pyproject() {

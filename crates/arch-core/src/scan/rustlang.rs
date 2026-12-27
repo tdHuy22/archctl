@@ -47,8 +47,9 @@ pub fn extract(toks: &[Token]) -> Vec<Import> {
     let mut seen = HashSet::new();
     for import in direct {
         // `use a::b` đã nói thì `::a::b()` viết thẳng không nói thêm gì.
-        // Import theo nhánh `cfg` mang chính chữ của câu `use`, chỉ khác nhánh.
-        let arm = import.shadowed_by.clone().filter(|_| import.other_arm);
+        // Import theo nhánh `cfg` mang chính chữ của câu `use`, chỉ khác nhánh, và không
+        // thay được import chính cùng đường dẫn ở dòng dưới.
+        let arm = import.other_arm.then(|| import.shadowed_by.clone());
         if (arm.is_some() || !used.contains(import.spec.trim_start_matches(':')))
             && seen.insert((import.spec.clone(), import.globs.clone(), import.macros_in.clone(), import.shadow, arm))
         {
