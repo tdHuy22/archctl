@@ -200,8 +200,10 @@ pub struct Resolver {
     rust_packages: RefCell<HashMap<String, Rc<Packages>>>,
     /// Số bước [`Resolver::through`] đã đi.
     through_steps: Cell<usize>,
-    /// Như trên, khi đang đi theo nhánh `cfg` khác: xem [`Self::on_arm`].
+    /// Như trên, khi đang đi theo nhánh `cfg` khác: xem [`Self::on_arm`]. Tính riêng
+    /// cho `arm_file`, để kết quả của một file không tùy những file quét trước nó.
     arm_steps: Cell<usize>,
+    arm_file: RefCell<String>,
     in_arm: Cell<bool>,
     modules_at: RefCell<ModulesAt>,
     /// Gốc crate của từng file đã hỏi. Một file có nhiều câu `use`.
@@ -444,6 +446,7 @@ impl Resolver {
             rust_packages: RefCell::new(HashMap::new()),
             through_steps: Cell::new(0),
             arm_steps: Cell::new(0),
+            arm_file: RefCell::new(String::new()),
             in_arm: Cell::new(false),
             modules_at: RefCell::new(HashMap::new()),
             module_names: RefCell::new(HashMap::new()),
@@ -462,6 +465,7 @@ impl Resolver {
     }
 
     pub fn resolve(&self, lang: Lang, importer: &str, import: &Import) -> Resolved {
+        self.arms_of(importer);
         if import.other_arm && self.arms_spent() {
             return Resolved::Internal;
         }
@@ -701,6 +705,7 @@ impl Resolver {
     /// ngoài đích của [`Self::own_targets`]. Có thể gồm cả đích đó. Hỏi sau khi đã
     /// phân giải mọi import của file, vì lúc đó mới biết có tên nào như thế.
     pub fn arm_targets(&self, importer: &str, import: &Import) -> Vec<String> {
+        self.arms_of(importer);
         if self.arms_spent() {
             return Vec::new();
         }
@@ -1970,6 +1975,14 @@ impl Resolver {
         let out = f();
         self.in_arm.set(outer);
         out
+    }
+
+    /// Sang file khác thì ngân sách của nhánh khác tính lại từ đầu.
+    fn arms_of(&self, importer: &str) {
+        if *self.arm_file.borrow() != importer {
+            self.arm_file.replace(importer.to_string());
+            self.arm_steps.set(0);
+        }
     }
 
     fn arms_spent(&self) -> bool {
@@ -3733,13 +3746,14 @@ mod tests {
         let a = "#[cfg(unix)] use crate::p as k;\n#[cfg(windows)] use crate::q as k;\nuse k::t1;\nuse t1::Y;\n";
         for (file, text) in [
             ("Cargo.toml", "[package]\nname = \"app\"\nedition = \"2021\"\n"),
-            ("src/lib.rs", "mod a; mod p; mod q; mod w;"),
+            ("src/lib.rs", "mod a; mod b; mod p; mod q; mod w;"),
             ("src/w/mod.rs", "pub mod g0; pub mod g1;"),
             ("src/w/g0.rs", "pub mod t0 { pub struct Y; }"),
             ("src/w/g1.rs", "pub mod t1 { pub struct Y; }"),
             ("src/p.rs", globs),
             ("src/q.rs", globs),
             ("src/a.rs", a),
+            ("src/b.rs", a),
         ] {
             let path = root.join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -3757,8 +3771,17 @@ mod tests {
         for import in &imports {
             resolver.arm_targets("src/a.rs", import);
         }
-        let _ = std::fs::remove_dir_all(&root);
         assert!(resolver.arm_steps.get() > 0, "ca này phải đi theo nhánh khác");
+        // Một file dùng cạn phần của nó thì file sau vẫn được đi theo nhánh khác.
+        let arms = |file: &str| {
+            let others = imports.iter().filter(|i| i.other_arm);
+            others.filter(|i| matches!(resolver.resolve(Lang::Rust, file, i), Resolved::Path(_))).count()
+        };
+        let all = arms("src/a.rs");
+        resolver.arm_steps.set(usize::MAX / 2);
+        assert_eq!(arms("src/a.rs"), 0);
+        assert!(all > 0 && arms("src/b.rs") == all, "`src/b.rs` mất nhánh khác vì file quét trước");
+        let _ = std::fs::remove_dir_all(&root);
         assert_eq!(resolver.through_steps.get(), before);
     }
 

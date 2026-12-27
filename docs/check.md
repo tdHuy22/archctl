@@ -664,7 +664,9 @@ cảnh báo: mọi import tuyệt đối thành gói bên thứ ba.
   archctl không đánh giá điều kiện: hai tên cùng chia theo một `cfg` cho ra cả tổ hợp
   không bao giờ biên dịch cùng nhau (`#[cfg(a)] use crate::p::k;` với `k` trong `p` cũng
   chia theo `a`), và nhánh `#[cfg(any())]` vẫn được tính. Giữ tối đa 33 nhánh cho một tên
-  và 64 đường dẫn cho một chỗ dùng; quá số đó thì phần thừa không được báo.
+  và 64 đường dẫn cho một chỗ dùng, và dừng đi theo nhánh khác khi một file đã tốn
+  200.000 bước tra (cỡ nghìn câu `use` tên như thế, qua module gom hàng chục glob); quá số
+  đó thì phần thừa không được báo.
 
 ## Phạm vi quét
 
