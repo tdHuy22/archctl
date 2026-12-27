@@ -400,6 +400,8 @@ fn rust_khoi_trong_macro_khong_che_crate() {
         ("cfg_if! { if #[cfg(test)] { use crate::mock as redis; } }", true, false),
         ("cfg_if! { if #[cfg(any(a, b))] { mod q {} } else { use crate::mock::*; } }", false, true),
         ("cfg_select! { unix => { use crate::mock::*; } }", false, true),
+        ("cases! { one => { use crate::mock::*; } }", true, false),
+        ("macro_rules! t { ($n:ident, $b:block) => { fn $n() $b } }\ncfg_if! { if #[cfg(a)] { use crate::mock::*; } }", false, true),
     ] {
         let a = format!("{m}\nfn z() {{ redis::x(); }}\n");
         let files = [
@@ -415,6 +417,36 @@ fn rust_khoi_trong_macro_khong_che_crate() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Như trên, khi tên tới file khác qua glob.
+#[test]
+fn rust_mock_trong_nhanh_cfg_khong_che_crate_qua_glob() {
+    let law = "component A at src/a/c.rs, src/d.rs @human #accepted\n\
+               external Redis at redis @human #accepted\n\
+               deny A -> Redis @human #accepted\n";
+    let files = [
+        ("Cargo.toml", "[package]\nname = \"app\"\nedition = \"2021\"\n[dependencies]\nredis = \"1\"\n"),
+        ("src/lib.rs", "mod a; mod d; mod mock;\n"),
+        ("src/a.rs", "mod c;\ncfg_if! { if #[cfg(test)] { pub use crate::mock::redis; } }\n"),
+        ("src/a/c.rs", "use super::*;\nfn z() { redis::x(); }\n"),
+        ("src/d.rs", "use crate::a::*;\nfn z() { redis::x(); }\n"),
+        ("src/mock.rs", "pub mod redis;\n"),
+        ("src/mock/redis.rs", ""),
+    ];
+    assert_eq!(vi_pham("rust-mock-glob", &files, law).len(), 2);
+}
+
+/// Khai báo hàm không thân trong `macro_rules!` không lây sang macro sau.
+#[test]
+fn rust_fn_khong_than_trong_macro_khong_lay() {
+    let law = "component A at src/a.rs @human #accepted\n\
+               external Redis at redis @human #accepted\n\
+               deny A -> Redis @human #accepted\n";
+    let a = "macro_rules! t { ($n:ident, $b:block) => { fn $n() $b } }\n\
+             macro_rules! g { () => { pub mod redis {} } }\ng!();\nfn z() { redis::x(); }\n";
+    let files = [("Cargo.toml", "[package]\nname = \"app\"\nedition = \"2021\"\n"), ("src/lib.rs", "mod a;\n"), ("src/a.rs", a)];
+    assert_eq!(vi_pham("rust-fn-lay", &files, law), []);
 }
 
 /// `use` nằm trong macro bọc item của module thì cả module thấy tên đó.

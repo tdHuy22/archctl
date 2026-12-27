@@ -792,6 +792,11 @@ impl Resolver {
             if let Some(found) = module.names.get(name)
                 && (found.public || inside)
             {
+                // Tên chỉ đúng ở một cấu hình; chỉ trả được một đích, và bỏ sót
+                // crate đã khai thì hại hơn.
+                if found.conditional && self.names_crate(importer, name) {
+                    return self.rust(importer, &import.spec);
+                }
                 return match &found.path {
                     Some(target) => self.rust(&file, &format!("{target}::{rest}")),
                     None => Resolved::Internal,

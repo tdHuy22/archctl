@@ -383,7 +383,8 @@ Glob trỏ vào `mod` viết lồng (`pub mod prelude { … }`) thì chỉ lấy
 đó. `mod x`, `use` nằm ngay trong macro bọc ngoài, hay trong một nhánh `cfg` của
 nó (`cfg_if!`), vẫn thuộc về module; nằm trong thân hàm hay khối biểu thức thì
 chỉ khối đó thấy. `use … as redis` trong nhánh `cfg` không che crate `redis` khai
-trong `Cargo.toml`: cả hai đều được tính.
+trong `Cargo.toml`: cả hai đều được tính (tới từ file khác qua glob thì chỉ tính
+crate). Glob trong nhánh `cfg` thì che, như `#[cfg(test)] use crate::mock::*;`.
 
 Còn sót, vì archctl không chạy macro và không đọc mã của gói ngoài:
 

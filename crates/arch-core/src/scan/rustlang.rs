@@ -80,6 +80,8 @@ pub struct ModuleName {
     pub path: Option<String>,
     /// Có `pub`, kể cả `pub(crate)`. Không thì chỉ module con thấy.
     pub public: bool,
+    /// Xem [`Target::conditional`].
+    pub conditional: bool,
 }
 
 /// Tên của một module có thân nằm trong file.
@@ -113,7 +115,10 @@ pub fn module_names(toks: &[Token]) -> ModuleNames {
         .map(|(path, at)| {
             let names = std::mem::take(&mut scopes.names[at])
                 .into_iter()
-                .map(|(name, e)| (name, ModuleName { path: e.target.map(|t| t.path), public: e.public }))
+                .map(|(name, e)| {
+                    let conditional = e.target.as_ref().is_some_and(|t| t.conditional);
+                    (name, ModuleName { path: e.target.map(|t| t.path), public: e.public, conditional })
+                })
                 .collect();
             (path, Module { names, globs: std::mem::take(&mut scopes.globs[at]) })
         })
@@ -156,10 +161,11 @@ struct Scopes {
 enum Block {
     Module,
     Function,
-    /// `cfg_if! { … }`.
+    /// `cfg_if! { … }`, `cfg_select! { … }`.
+    CfgMacro,
     Macro,
-    /// Một nhánh của macro bọc item: `if #[cfg(x)] { … }`, `else { … }`,
-    /// `unix => { … }`.
+    /// Một nhánh của macro bọc item: `if #[cfg(x)] { … }`, `else { … }`, và
+    /// `unix => { … }` ngay trong `cfg_…!`.
     Arm,
     /// Thân của `macro_rules!`.
     Rules,
@@ -306,7 +312,7 @@ impl Scopes {
             match self.kinds[at] {
                 Block::Rules => return Home::Unknown,
                 Block::Function => return Home::Block,
-                Block::Macro => wrapped = true,
+                Block::Macro | Block::CfgMacro => wrapped = true,
                 // `static ref A: u8 = { use …; … }` trong `lazy_static!`.
                 Block::Other => other = true,
                 Block::Arm | Block::Module => {}
@@ -422,14 +428,15 @@ fn join_paths(toks: &[Token]) -> Cow<'_, [Token]> {
 }
 
 /// Dấu `{` ở `i`, không phải thân hàm, mở khối gì. `closed` là khối vừa đóng
-/// trước nó.
-fn block_kind(toks: &[Token], i: usize, closed: Block) -> Block {
+/// trước nó, `inside` là khối chứa nó.
+fn block_kind(toks: &[Token], i: usize, closed: Block, inside: Block) -> Block {
     let arrow = i >= 2 && is_punct(toks, i - 1, '>') && is_punct(toks, i - 2, '=');
-    if i >= 2 && is_punct(toks, i - 1, '!') && next_word(toks, i - 2).is_some() {
-        Block::Macro
+    if i >= 2 && is_punct(toks, i - 1, '!') && let Some(name) = next_word(toks, i - 2) {
+        let name = name.rsplit("::").next().unwrap_or(name);
+        if name.starts_with("cfg_") { Block::CfgMacro } else { Block::Macro }
     } else if i >= 3 && is_punct(toks, i - 2, '!') && next_word(toks, i - 3) == Some("macro_rules") {
         Block::Rules
-    } else if arrow
+    } else if arrow && inside == Block::CfgMacro
         || i >= 1 && next_word(toks, i - 1) == Some("else") && closed == Block::Arm
         || closes_attribute(toks, i)
     {
@@ -497,6 +504,9 @@ fn macro_names(toks: &[Token], open: usize, out: &mut HashSet<String>) -> usize 
                 if body == Some(level) {
                     body = None;
                 }
+                if signature.is_some_and(|s| level < s) {
+                    signature = None;
+                }
             }
             Tok::Punct(';') if signature == Some(level) => signature = None,
             Tok::Word(w) if w == "fn" => {
@@ -553,6 +563,9 @@ fn walk(toks: &[Token]) -> Walked {
     // Đã thấy `fn tên`, chưa tới thân; số là độ sâu `(` và `[` từ đó: trong
     // `[u8; { N }]` thì `;` chưa hết khai báo và `{` chưa phải thân.
     let mut signature: Option<usize> = None;
+    // Độ sâu `{` ở chỗ khai `fn` đó. `fn $n() $b` trong `macro_rules!` không có
+    // thân; ra khỏi khối chứa nó là hết.
+    let mut signature_depth = 0;
     let mut closed = Block::Other;
     // Hết macro ngoài cùng đang đọc.
     let mut macro_end = 0;
@@ -565,12 +578,15 @@ fn walk(toks: &[Token]) -> Walked {
                 if function {
                     signature = None;
                 }
-                scopes.enter(if function { Block::Function } else { block_kind(toks, i, closed) });
+                scopes.enter(if function { Block::Function } else { block_kind(toks, i, closed, scopes.kinds[scopes.current()]) });
                 i += 1;
                 continue;
             }
             Tok::Punct('}') => {
                 depth = depth.saturating_sub(1);
+                if depth < signature_depth {
+                    signature = None;
+                }
                 closed = scopes.leave();
                 if inline.last().is_some_and(|(_, outer)| *outer == depth) {
                     inline.pop();
@@ -596,6 +612,7 @@ fn walk(toks: &[Token]) -> Walked {
         };
         if word == "fn" && next_word(toks, i + 1).is_some() {
             signature = Some(0);
+            signature_depth = depth;
         }
         if i >= macro_end
             && is_punct(toks, i + 1, '!')
