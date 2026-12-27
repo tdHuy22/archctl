@@ -807,6 +807,13 @@ fn rust_nhieu_cau_use_noi_nhau() {
         ("#[cfg(not(test))] use crate::net;\n#[cfg(test)] use crate::mock::net;\nLAST", ""),
         ("", "use super::net;\nLAST"),
         ("use crate::imp::net;\nLAST", "pub use crate::net;"),
+        // `net` trong `use net::http;` là tên ở nơi câu đó đứng, không phải ở chỗ dùng.
+        ("use crate::net;\nuse net::http;\npub fn f() { use std::net; use http::x::Y; }", ""),
+        ("use crate::net;\nuse net::http as web;\npub fn f() { use std::net; use web::x::Y; }", ""),
+        ("use crate::net;\nuse net::http;\n#[cfg(test)]\nmod tests { use super::*; use std::net; use http::x::Y; }", ""),
+        ("use crate::net;\nuse net::http;\nmod t { use super::*; mod net { pub fn fake() {} } use http::x::Y; }", ""),
+        ("use crate::net;\nuse net::http;\nfn z() { use crate::mock::net; use http::x::Y; }", ""),
+        ("use crate::pre::*;\nuse net::http;\nfn z() { use std::net; use http::x::Y; }", ""),
         // `made` không cho biết `net` là gì: tra `net::http`, không dừng ở `made.rs`.
         ("use crate::made;\nuse made::net;\nLAST", ""),
         ("use crate::made;\nuse made::net;\nmod t { use super::*;\nLAST }", ""),

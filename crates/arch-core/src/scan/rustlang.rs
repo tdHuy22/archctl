@@ -66,27 +66,31 @@ struct Chain {
     last: String,
     rooted: bool,
     split: bool,
+    /// Phạm vi để tra đoạn đầu của `last`.
+    scope: usize,
 }
 
 impl Chain {
+    /// `scope` là nơi khai `target`, không phải nơi dùng: trong `fn f() { use std::net;
+    /// use http::x; }` với `use net::http;` ở ngoài hàm thì `net` là tên ở ngoài.
     fn of(target: &Target, scopes: &Scopes, scope: usize) -> Chain {
         /// Số tên nối tiếp nhau được lần trong một file.
         const MAX_NAMES: usize = 8;
 
         let mut chain =
-            Chain { passes: Vec::new(), last: target.path.clone(), rooted: target.rooted, split: target.split };
+            Chain { passes: Vec::new(), last: target.path.clone(), rooted: target.rooted, split: target.split, scope };
         for _ in 0..MAX_NAMES {
             let first = chain.last.split("::").next().unwrap_or(&chain.last);
             if chain.rooted || chain.split || matches!(first, "crate" | "self" | "super") {
                 break;
             }
-            let Found::Name(target, _) = scopes.find(scope, first) else { break };
+            let Found::Name(target, _, home) = scopes.find(chain.scope, first) else { break };
             // `use log::log;` tự đặt tên `log`: đoạn đầu vẫn là crate.
             if target.path.split("::").next() == Some(first) {
                 break;
             }
             let next = format!("{}{}", target.path, &chain.last[first.len()..]);
-            (chain.rooted, chain.split) = (target.rooted, target.split);
+            (chain.rooted, chain.split, chain.scope) = (target.rooted, target.split, home);
             chain.passes.push(std::mem::replace(&mut chain.last, next));
         }
         chain
@@ -109,9 +113,9 @@ impl Leaf {
         }
         match scopes.find(self.scope, first) {
             // `use log::log;` tự đặt tên `log`: đoạn đầu vẫn là crate.
-            Found::Name(t, _) if t.path.split("::").next() == Some(first) => import,
-            Found::Name(t, when) => {
-                let chain = Chain::of(t, scopes, self.scope);
+            Found::Name(t, ..) if t.path.split("::").next() == Some(first) => import,
+            Found::Name(t, when, home) => {
+                let chain = Chain::of(t, scopes, home);
                 let import =
                     Import { shadowed_by: Some(chain.written()), passes: chain.passes, split: chain.split, ..import };
                 match &t.wrapped {
@@ -373,7 +377,8 @@ struct Entry {
 
 /// Kết quả tra một tên.
 enum Found<'a> {
-    Name(&'a Target, When),
+    /// Kèm phạm vi khai tên đó: các tên trong đường dẫn của nó tính từ đấy.
+    Name(&'a Target, When, usize),
     /// Kiểu khai tại chỗ.
     Local,
     /// Không có trong file; có thể tới từ các glob này, hay do macro gọi trong
@@ -633,8 +638,11 @@ impl Scopes {
                 continue;
             }
             let reach = self.reach[scope].get_or_init(|| self.reach_of(scope));
-            if let Some((e, cfg)) = reach.inside.iter().find_map(|(m, c)| self.names[*m].get(name).map(|e| (e, c))) {
-                return e.target.as_ref().map_or(Found::Local, |t| Found::Name(t, cfg.when(name).max(t.when(name))));
+            if let Some((e, cfg, home)) =
+                reach.inside.iter().find_map(|(m, c)| self.names[*m].get(name).map(|e| (e, c, *m)))
+            {
+                let when = |t: &Target| cfg.when(name).max(t.when(name));
+                return e.target.as_ref().map_or(Found::Local, |t| Found::Name(t, when(t), home));
             }
             for (m, _) in &reach.inside {
                 if !self.calls[*m].is_empty() && !macros_in.contains(&self.paths[*m]) {
@@ -1292,7 +1300,7 @@ impl Direct {
                 vec![Import { globs, macros_in, ..Import::local(format!("::{}", self.path), self.line) }]
             }
             Found::Local => Vec::new(),
-            Found::Name(target, when) => {
+            Found::Name(target, when, _) => {
                 let via = target.used.then(|| target.path.clone());
                 let mut out = vec![Import { via, ..Import::local(format!("{}::{rest}", target.path), self.line) }];
                 // `#[cfg(test)] use crate::mock::redis;`: ở cấu hình kia `redis`
@@ -1320,14 +1328,14 @@ impl Direct {
         if matches!(first, "crate" | "self" | "super") {
             return None;
         }
-        let Found::Name(target, _) = scopes.find(self.scope, first) else { return None };
+        let Found::Name(target, _, home) = scopes.find(self.scope, first) else { return None };
         // `use log::log;` tự đặt tên `log`: đoạn đầu vẫn là crate.
         if target.path == self.path || target.path == first {
             return None;
         }
-        let chain = Chain::of(target, scopes, self.scope);
+        let chain = Chain::of(target, scopes, home);
         let path = format!("{}::{rest}", chain.last);
-        let leaf = Leaf { path, line: self.line, rooted: chain.rooted, scope: self.scope, ..Leaf::default() };
+        let leaf = Leaf { path, line: self.line, rooted: chain.rooted, scope: chain.scope, ..Leaf::default() };
         Some(Import { via: Some(self.path), ..leaf.import(scopes) })
     }
 }
