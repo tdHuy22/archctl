@@ -279,15 +279,17 @@ impl Lexer<'_> {
     /// `<` ở đây có thể mở một phần tử JSX: đứng ở chỗ của một biểu thức, và
     /// theo sau là tên thẻ hay `>`.
     pub(super) fn opens_jsx(&self) -> bool {
-        self.jsx_budget > 0
+        self.cfg.jsx
+            && self.jsx_budget > 0
             && matches!(self.cs.get(self.i + 1), Some(&c) if c == '>' || is_ident_start(c))
             && !self.not_jsx.contains(&self.i)
             && match &self.prev {
                 Prev::Nothing => true,
                 Prev::Word(w) => w == "default" || REGEX_AFTER_WORD.contains(&w.as_str()),
-                // `=> <p>`, nhưng không phải `a > <T>b`.
-                Prev::Punct('>') => self.last >= 2 && self.cs[self.last - 2] == '=',
-                Prev::Punct(c) => "(,=:[&|?{;".contains(*c),
+                Prev::Punct(')') => self.control,
+                // `...<p/>`, không phải `a.<T>b()`.
+                Prev::Punct('.') => self.last >= 2 && self.cs[self.last - 2] == '.',
+                Prev::Punct(c) => "(,=:[&|?{;>!+-*%^~".contains(*c),
             }
     }
 
@@ -305,9 +307,16 @@ impl Lexer<'_> {
     }
 
     fn open_element(&mut self, root: Option<Box<Snapshot>>) {
-        let name = self.tag_name(self.i + 1);
+        let name = self.tag_name(self.skip_spaces(self.i + 1));
         self.punct();
         self.stack.push(Frame::Element { name, part: Part::Tag(0), root });
+    }
+
+    fn skip_spaces(&self, mut at: usize) -> usize {
+        while self.cs.get(at).is_some_and(|c| c.is_whitespace()) {
+            at += 1;
+        }
+        at
     }
 
     fn tag_name(&self, at: usize) -> Vec<char> {
@@ -349,7 +358,9 @@ impl Lexer<'_> {
                 self.out.push(Token { tok: Tok::Str(value), line });
                 self.step(Prev::Punct('"'));
             }
-            '{' if angle == 0 => {
+            '`' if angle > 0 => self.template(),
+            // Giá trị của thuộc tính, hay kiểu `<Table<{ id: string }>>`.
+            '{' => {
                 self.punct();
                 self.stack.push(Frame::Expression(self.code()));
                 self.enter_code();
@@ -393,7 +404,7 @@ impl Lexer<'_> {
                     return true;
                 }
                 '<' => {
-                    return match self.cs.get(self.i + 1) {
+                    return match self.cs.get(self.skip_spaces(self.i + 1)) {
                         Some('/') => self.closing_tag(),
                         Some(&n) if n == '>' || is_ident_start(n) => {
                             self.open_element(None);
@@ -413,15 +424,9 @@ impl Lexer<'_> {
     }
 
     fn closing_tag(&mut self) -> bool {
-        let skip = |cs: &[char], mut at: usize| {
-            while cs.get(at).is_some_and(|c| c.is_whitespace()) {
-                at += 1;
-            }
-            at
-        };
-        let start = skip(&self.cs, self.i + 2);
+        let start = self.skip_spaces(self.skip_spaces(self.i + 1) + 1);
         let found = self.tag_name(start);
-        let end = skip(&self.cs, start + found.len());
+        let end = self.skip_spaces(start + found.len());
         let same = matches!(self.stack.last(), Some(Frame::Element { name, .. }) if *name == found);
         if !same || self.cs.get(end) != Some(&'>') {
             return false;

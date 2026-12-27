@@ -38,11 +38,14 @@ của Rust được bắc qua dòng. Một dấu nháy lạc chỉ còn hỏng p
 Với JS và TS, lexer theo dõi JSX và `${…}`: giữa hai thẻ là chữ, nên `it's`,
 `` ` ``, `/*` ở đó không mở gì (`<h1>I'm not a pretzel!</h1>` từng nuốt 386 dòng
 của `excalidraw-app/App.tsx`), còn trong `{…}` lại là mã. `<` là thẻ hay phép so
-sánh, tham số kiểu thì đọc thử như JSX, không tới được thẻ đóng thì quay lại. `/`
-sau `if (…)`, `while (…)` mở regex.
+sánh, tham số kiểu thì đọc thử như JSX, không tới được thẻ đóng thì quay lại.
+`.ts`, `.mts`, `.cts` và `<script lang="ts">` không có JSX: `<T>x` ở đó luôn là ép
+kiểu. `/` sau `if (…)`, `while (…)` mở regex.
 
-Template hay chú thích không có chỗ đóng thì mã chạy được không có: `check` in
-`⚠ CHƯA PHÂN GIẢI` kèm dòng, vì phần sau của file chưa được đọc. Trên 23.645 file
+Không tìm thấy chỗ đóng của một template hay chú thích thì hoặc file viết dở, hoặc
+lexer đọc sai: `check` in `⚠ CHƯA PHÂN GIẢI` kèm dòng, vì phần sau của file chưa
+được đọc. Một chỗ còn đọc sai: `/` ngay sau `}` là chia hay regex tuỳ `}` đóng
+gì, mà lexer coi là regex; `{ a: 1 } / 2` hiếm, và đọc sai thì thường ra `⚠`. Trên 23.645 file
 JS, TS ở máy viết lexer này không file nào bị như vậy.
 
 Rồi từng chỗ châm ngòi tìm được trên repo thật được sửa tận gốc:
@@ -378,7 +381,9 @@ chỗ như vậy. Luật đọc:
 | `a::b`, `a` không có ở đâu trong những chỗ trên | crate `a`, dù `Cargo.toml` không khai đúng tên: `md-5` gọi là `md5` |
 | `a::b`, phạm vi có glob không đọc được (`use serde::*`) | crate `a` khi `Cargo.toml` khai một gói tên gần giống: khác nhau ở `-`, `_`, hay ở `rust-`, `rs-`, `-rust`, `-rs`. Không có gói nào như vậy thì không tính, vì `a` có thể tới từ glob đó; luật cấm một `external` tên `a` thì in `⚠ CHƯA PHÂN GIẢI` |
 | `redis::f()` khi file, hay module mà glob trỏ tới, có `gen! { redis }` | tuỳ `gen!` sinh ra gì; xem dưới bảng |
-| `use redis::X;` khi `redis` là module ở ngay đó | module, không phải crate `redis` |
+| `use redis::X;` khi `redis` là module ở ngay đó | module, không phải crate `redis`; module đó chỉ có sau một `#[cfg(…)]` mà `Cargo.toml` không khai `redis` thì `⚠` |
+| `use r::X;` khi file gốc có `extern crate redis as r;` | crate `redis` |
+| `use net::X;` ở edition 2015 | tính từ gốc crate, dù file có glob nào |
 | `pub(in crate::a)`, `u32::MAX`, `#[rustfmt::skip]` | không phải phụ thuộc |
 
 Tên tra theo phạm vi: tên nhập trong `mod tests` hay trong một hàm khác không
@@ -392,19 +397,28 @@ chỉ khối đó thấy.
 
 Một mock không che crate thật: `redis` tới từ `use`, `mod` hay glob trong nhánh
 `cfg` của macro, hay sau `#[cfg(…)]` nhắc tới `test`, `mock`, `fake`, `stub`, thì
-crate `redis` khai trong `Cargo.toml` cũng được tính. Điều kiện khác, như
-`#[cfg(feature = "redis")]`, thì che: chỗ dùng cũng nằm sau điều kiện đó.
+crate `redis` khai trong `Cargo.toml` cũng được tính; không khai thì `⚠`. So theo
+từ: `test-util` tính, `latest` không. `#[cfg(not(feature = "redis"))]` cũng vậy, vì
+khi bật thì tên đó là crate. Điều kiện khác, như `#[cfg(feature = "redis")]`, thì
+che: chỗ dùng cũng nằm sau điều kiện đó. Macro tự thêm `#[cfg(test)]` vào thứ nó
+bọc, hay có tên như `cfg_test!`, cũng tính là mock.
 
 **Macro.** Lời gọi ở tầng module được khai triển theo `macro_rules!` tìm thấy
 trong file, trong crate, hay ở crate anh em mà `Cargo.toml` khai, kể cả macro gọi
-macro và tên ghép bằng `paste!`. Khai triển ra `mod redis` thì `redis::f()` là
+macro và tên ghép bằng `paste!`. Tên macro cũng theo phạm vi: `use foo::gen;` là
+macro của `foo`, và nhiều file cùng khai `gen` thì không biết là bản nào, trừ bản ở
+ngay file đó. Khai triển ra `mod redis` thì `redis::f()` là
 module; không ra thì `redis` là crate. Macro không có định nghĩa trong repo
-(macro của gói ngoài, proc macro) thì:
+(macro của gói ngoài, proc macro), hay khai triển quá 2 triệu bước mỗi file, thì:
 
 - `Cargo.toml` khai `redis`: tính là crate. Macro đó có thể đã sinh ra module
   trùng tên, nhưng báo nhầm thấy được, bỏ sót thì không.
 - Không khai, mà lời gọi có viết tên đó hay một phần của nó: `⚠ CHƯA PHÂN GIẢI`,
   khi có luật cấm `external` trùng tên.
+
+Hai thứ bộ quét không đọc từ phần khai triển: đường dẫn crate mà macro ghép từ
+tham số (`gen! { redis }` sinh `redis::open()`), và `mod` do macro sinh ra nhưng
+file khác gọi tới bằng `crate::…`.
 
 Viết rõ `use ::redis;` (crate) hay `use gói::redis;` thì hết cảnh báo.
 

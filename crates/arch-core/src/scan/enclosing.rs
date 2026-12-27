@@ -29,7 +29,7 @@ impl Functions {
     pub fn of(path: &str, src: &str) -> Functions {
         let Some(lang) = Lang::for_path(path) else { return Functions::default() };
         let view = source_view(path, src);
-        let toks = lang.tokens(&view);
+        let toks = lang.tokens_of(path, &view);
         Functions(match lang {
             Lang::Python => python(&view, &toks),
             _ => braces(lang, &toks),

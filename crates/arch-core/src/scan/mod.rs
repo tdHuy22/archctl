@@ -81,9 +81,23 @@ pub struct Import {
     /// Rust: các module trong file (`self`, `self::a`) mà tên này thuộc về và có
     /// gọi macro: macro đó có thể đã sinh ra tên này.
     pub macros_in: Vec<String>,
-    /// Rust: tên này đã có nghĩa khác, nhưng chỉ ở một cấu hình. Nó chỉ là crate
-    /// nếu `Cargo.toml` khai đúng tên đó.
-    pub only_if_declared: bool,
+    /// Rust: đoạn đầu trùng một tên khác trong phạm vi.
+    pub shadow: Shadow,
+}
+
+/// Rust: đoạn đầu của đường dẫn có trùng một tên không phải crate không. Trùng thì
+/// nó chỉ là crate khi `Cargo.toml` khai crate đó.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Shadow {
+    #[default]
+    None,
+    /// Tên kia luôn có: không khai thì chắc chắn không phải crate.
+    Always,
+    /// Tên kia chỉ có ở một cấu hình: không khai thì không biết.
+    Sometimes,
+    /// Tên kia khai trong một lời gọi macro ở module `macros_in`: chỉ định nghĩa
+    /// của macro nói được nó luôn có, hay chỉ có khi thử nghiệm.
+    Wrapped,
 }
 
 /// Rust: một câu `use …::*`.
@@ -166,6 +180,7 @@ impl Lang {
             Lang::TypeScript => LexConfig {
                 char_literals: CharLit::AsString,
                 regex_literals: true,
+                jsx: true,
                 backtick: Backtick::Template,
                 cr_line_breaks: true,
                 unicode_line_breaks: true,
@@ -236,7 +251,29 @@ impl Lang {
     /// `knex('payments')`, `db.collection('payments')`. Lý do ở
     /// [`find_tables`].
     pub fn scan_all(self, src: &str, needles: &Needles, tables: &[&str]) -> FileScan {
-        let (toks, unread_from) = lexer::lex_checked(src, &self.config());
+        self.scan_with(self.config(), src, needles, tables)
+    }
+
+    /// Như [`Self::scan_all`], cho `view` là [`source_view`] của file `path`.
+    pub fn scan_file(self, path: &str, view: &str, needles: &Needles, tables: &[&str]) -> FileScan {
+        self.scan_with(self.config_of(path, view), view, needles, tables)
+    }
+
+    /// Như [`Self::tokens`], cho `view` là [`source_view`] của file `path`.
+    pub fn tokens_of(self, path: &str, view: &str) -> Vec<Token> {
+        lexer::lex(view, &self.config_of(path, view))
+    }
+
+    /// `.ts` không có JSX: `<T>x` ở đó luôn là ép kiểu. Không biết đuôi file thì
+    /// coi như có.
+    fn config_of(self, path: &str, view: &str) -> LexConfig {
+        let plain = [".ts", ".mts", ".cts"].iter().any(|e| path.ends_with(e))
+            || path.ends_with(".vue") && !view.contains(VUE_JSX);
+        LexConfig { jsx: self == Lang::TypeScript && !plain, ..self.config() }
+    }
+
+    fn scan_with(self, config: LexConfig, src: &str, needles: &Needles, tables: &[&str]) -> FileScan {
+        let (toks, unread_from) = lexer::lex_checked(src, &config);
         let mut refs_cut = false;
         let (imports, refs) = match self {
             Lang::TypeScript => (ts::extract(&toks), Vec::new()),
@@ -480,18 +517,13 @@ pub fn rust_bindings(src: &str) -> Vec<(String, String)> {
     rustlang::bindings(&lexer::lex(src, &Lang::Rust.config()))
 }
 
-pub use rustlang::{MacroCall, Module, ModuleName, ModuleNames};
-pub use rustmacro::MacroDef;
-
-/// Mọi `macro_rules!` khai trong một file Rust.
-pub fn rust_macros(src: &str) -> std::collections::HashMap<String, Vec<MacroDef>> {
-    rustmacro::definitions(&lexer::lex(src, &Lang::Rust.config()))
-}
+pub use rustlang::{MacroCall, MacroRules, Module, ModuleName, ModuleNames};
+pub use rustmacro::{FILE_FUEL as MACRO_FUEL, MacroDef};
 
 /// Tên mà một lời gọi macro đưa vào module chứa nó, khi khai triển theo `def`.
-/// `None`: không khai triển được.
-pub fn rust_expand(def: &MacroDef, call: &MacroCall) -> Option<ModuleNames> {
-    Some(rustlang::module_names(&def.expand(&call.args)?))
+/// `None`: không khai triển được, hay hết `fuel` ([`MACRO_FUEL`] cho mỗi file).
+pub fn rust_expand(def: &MacroDef, args: &[Token], fuel: &mut usize) -> Option<ModuleNames> {
+    Some(rustlang::module_names(&def.expand(args, fuel)?))
 }
 
 /// Mọi tên ở tầng ngoài cùng của một file Rust mà `use …::*` từ nơi khác có
@@ -502,7 +534,7 @@ pub fn rust_module_names(src: &str) -> ModuleNames {
 
 pub fn imports_for(path: &str, src: &str) -> Option<(Lang, Vec<Import>)> {
     let lang = Lang::for_path(path)?;
-    Some((lang, lang.imports(&source_view(path, src))))
+    Some((lang, lang.scan_file(path, &source_view(path, src), &Needles::new(), &[]).imports))
 }
 
 /// Bước dịch đầu tiên của javac (JLS 3.3): `\uXXXX` (một hay nhiều `u`) đứng
@@ -581,7 +613,16 @@ pub fn source_view<'a>(path: &str, src: &'a str) -> std::borrow::Cow<'a, str> {
         let Some(tag_end) = rest[open..].find('>').map(|k| open + k + 1) else {
             break;
         };
-        out.push_str(&blank(&rest[..tag_end]));
+        let tag = blank(&rest[..tag_end]);
+        let jsx = ["\"tsx\"", "'tsx'", "\"jsx\"", "'jsx'"].iter().any(|l| rest[open..tag_end].contains(l));
+        // Thẻ dài hơn dấu này, và phần cuối của nó không có xuống dòng nào.
+        match tag.strip_suffix(&" ".repeat(VUE_JSX.len())) {
+            Some(head) if jsx => {
+                out.push_str(head);
+                out.push_str(VUE_JSX);
+            }
+            _ => out.push_str(&tag),
+        }
         let body_end = rest[tag_end..]
             .find("</script")
             .map_or(rest.len(), |k| tag_end + k);
@@ -591,6 +632,9 @@ pub fn source_view<'a>(path: &str, src: &'a str) -> std::borrow::Cow<'a, str> {
     out.push_str(&blank(rest));
     std::borrow::Cow::Owned(out)
 }
+
+/// Dấu mà [`source_view`] để lại ở chỗ của `<script lang="tsx">` trong `.vue`.
+const VUE_JSX: &str = "/*jsx*/";
 
 pub fn is_supported(path: &str) -> bool {
     Lang::for_path(path).is_some()

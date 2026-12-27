@@ -1384,7 +1384,7 @@ fn cmd_scan(args: &[String]) -> ExitCode {
             }
         };
         let view = scan::source_view(file, arch_core::strip_bom(&src));
-        let scanned = lang.scan(&view, &[]);
+        let scanned = lang.scan_file(file, &view, &Default::default(), &[]);
         if !as_json {
             say!("{file} ({})", lang.name());
         }

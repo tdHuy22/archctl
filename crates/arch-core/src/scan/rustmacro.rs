@@ -5,17 +5,20 @@
 //! phải crate `redis`; cũng có thể chỉ là một cái tên. Chỉ định nghĩa của `gen!`
 //! nói được, nên đọc định nghĩa thay vì đoán theo hình dạng lời gọi.
 //!
-//! Không khớp được, hay hết [`FUEL`], thì trả `None`: người gọi coi là không
+//! Không khớp được, hay hết số bước, thì trả `None`: người gọi coi là không
 //! biết.
 
 use super::lexer::{Tok, Token};
 use std::collections::HashMap;
 
-/// Số bước cho một lời gọi. Macro thật dùng vài trăm; trần này chặn đệ quy và
-/// lặp lồng nhau.
-const FUEL: usize = 50_000;
+/// Số bước cho mọi lời gọi macro trong một file. Mỗi token đọc hay sinh ra là một
+/// bước. Macro thật dùng vài trăm bước mỗi lời gọi; trần này giữ cho mã đối kháng
+/// (đệ quy, lặp lồng, nghìn nhánh) không kéo dài việc quét.
+pub const FILE_FUEL: usize = 2_000_000;
 /// Ngoặc lồng sâu hơn thế này thì không đọc.
 const MAX_DEPTH: usize = 48;
+/// `..=`.
+const MAX_SEPARATOR: usize = 3;
 
 /// Các nhánh của một `macro_rules!`: `(mẫu) => { thân }`.
 #[derive(Debug, Clone, Default)]
@@ -29,8 +32,8 @@ enum Node {
     /// `$n:ident` trong mẫu; trong thân thì loại để trống.
     Var(String, String),
     Group(char, Vec<Node>),
-    /// `$( … ),*`.
-    Repeat(Vec<Node>, Option<Tok>, char),
+    /// `$( … ),*`. Dấu ngăn có thể là vài token: `$( … )::*`.
+    Repeat(Vec<Node>, Vec<Tok>, char),
 }
 
 #[derive(Debug, Clone)]
@@ -41,27 +44,30 @@ enum Bound {
 
 type Bindings = HashMap<String, Bound>;
 
-/// Mọi `macro_rules!` trong file. Một tên khai nhiều lần khi có `#[cfg]`.
-pub fn definitions(toks: &[Token]) -> HashMap<String, Vec<MacroDef>> {
-    let mut out: HashMap<String, Vec<MacroDef>> = HashMap::new();
-    let mut i = 0;
-    while i + 3 < toks.len() {
-        let name = match (&toks[i].tok, &toks[i + 1].tok, &toks[i + 2].tok) {
-            (Tok::Word(w), Tok::Punct('!'), Tok::Word(name)) if w == "macro_rules" => name,
-            _ => {
-                i += 1;
-                continue;
+/// Đọc thân của `macro_rules! tên { … }`. Không đọc được thì định nghĩa không có
+/// nhánh nào, và mọi lời gọi đều không khớp.
+pub fn read(body: &[Token]) -> MacroDef {
+    definition(&split_paths(body)).unwrap_or_default()
+}
+
+/// `crate::m::$n` là một từ của lexer, nhưng macro khớp và thay từng đoạn. Lúc đọc
+/// lại phần khai triển, bộ quét tự ghép chúng thành một đường dẫn.
+fn split_paths(toks: &[Token]) -> Vec<Token> {
+    let mut out = Vec::with_capacity(toks.len());
+    for t in toks {
+        match &t.tok {
+            Tok::Word(w) if w.contains("::") => {
+                for (k, part) in w.split("::").enumerate() {
+                    if k > 0 {
+                        out.extend([Tok::Punct(':'), Tok::Punct(':')].map(|tok| Token { tok, line: t.line }));
+                    }
+                    if !part.is_empty() {
+                        out.push(Token { tok: Tok::Word(part.to_string()), line: t.line });
+                    }
+                }
             }
-        };
-        let end = group_end(toks, i + 3).unwrap_or(toks.len());
-        if let Some(def) = toks.get(i + 4..end.saturating_sub(1)).and_then(definition) {
-            out.entry(name.clone()).or_default().push(def);
-        } else {
-            // Có khai mà không đọc được: ghi lại để không tưởng là macro lạ
-            // của crate ngoài, nhưng mọi lời gọi đều không khớp.
-            out.entry(name.clone()).or_default().push(MacroDef::default());
+            _ => out.push(t.clone()),
         }
-        i = end.max(i + 3);
     }
     out
 }
@@ -94,7 +100,7 @@ fn closing(open: char) -> Option<char> {
 }
 
 /// Ngay sau dấu đóng của ngoặc mở ở `open`.
-fn group_end(toks: &[Token], open: usize) -> Option<usize> {
+pub fn group_end(toks: &[Token], open: usize) -> Option<usize> {
     if !matches!(toks.get(open)?.tok, Tok::Punct('(' | '[' | '{')) {
         return None;
     }
@@ -129,13 +135,10 @@ fn parse(toks: &[Token], matcher: bool, depth: usize) -> Option<Vec<Node>> {
                     Some(Tok::Punct(c @ ('*' | '+' | '?'))) => Some(*c),
                     _ => None,
                 };
-                if let Some(c) = op(end) {
-                    out.push(Node::Repeat(inner, None, c));
-                    i = end + 1;
-                } else {
-                    out.push(Node::Repeat(inner, Some(toks.get(end)?.tok.clone()), op(end + 1)?));
-                    i = end + 2;
-                }
+                let at = (end..=end + MAX_SEPARATOR).find(|at| op(*at).is_some())?;
+                let separator = toks[end..at].iter().map(|t| t.tok.clone()).collect();
+                out.push(Node::Repeat(inner, separator, op(at)?));
+                i = at + 1;
             }
             Tok::Word(w) if matcher && w.starts_with('$') && w != "$crate" => {
                 let (Tok::Punct(':'), Tok::Word(kind)) = (&toks.get(i + 1)?.tok, &toks.get(i + 2)?.tok) else {
@@ -144,8 +147,7 @@ fn parse(toks: &[Token], matcher: bool, depth: usize) -> Option<Vec<Node>> {
                 out.push(Node::Var(w.clone(), kind.clone()));
                 i += 3;
             }
-            Tok::Word(w) if w.starts_with('$') && !w.starts_with("$crate") => {
-                // `$n::x`: lexer gộp thành một từ.
+            Tok::Word(w) if w.len() > 1 && w.starts_with('$') && w != "$crate" => {
                 out.push(Node::Var(w.clone(), String::new()));
                 i += 1;
             }
@@ -165,13 +167,16 @@ fn parse(toks: &[Token], matcher: bool, depth: usize) -> Option<Vec<Node>> {
 
 impl MacroDef {
     /// Token mà `tên! { args }` sinh ra.
-    pub fn expand(&self, args: &[Token]) -> Option<Vec<Token>> {
-        let mut fuel = FUEL;
+    pub fn expand(&self, args: &[Token], fuel: &mut usize) -> Option<Vec<Token>> {
+        spend(fuel, args.len())?;
+        let args = &split_paths(args)[..];
+        spend(fuel, args.len())?;
         for (matcher, body) in &self.rules {
+            spend(fuel, 1)?;
             let mut bound = Bindings::new();
-            if matches(matcher, args, &mut bound, &mut fuel) == Some(args.len()) {
+            if matches(matcher, args, &mut bound, fuel) == Some(args.len()) {
                 let mut out = Vec::new();
-                transcribe(body, &bound, &mut out, &mut fuel)?;
+                transcribe(body, &bound, &mut out, fuel)?;
                 return Some(out);
             }
         }
@@ -179,9 +184,11 @@ impl MacroDef {
     }
 }
 
+/// Hết thì giữ ở 0: lần gọi sau cũng dừng ngay.
 fn spend(fuel: &mut usize, n: usize) -> Option<()> {
-    *fuel = fuel.checked_sub(n)?;
-    Some(())
+    let left = fuel.checked_sub(n);
+    *fuel = left.unwrap_or(0);
+    left.map(|_| ())
 }
 
 /// Khớp `nodes` vào đầu `args`; trả số token đã dùng.
@@ -200,8 +207,10 @@ fn matches(nodes: &[Node], args: &[Token], bound: &mut Bindings, fuel: &mut usiz
                 if args.get(at)?.tok != Tok::Punct(*open) {
                     return None;
                 }
-                let end = group_end(args, at)?;
-                spend(fuel, end - at)?;
+                let end = after(args, at, fuel)?;
+                if end == at + 1 {
+                    return None;
+                }
                 if matches(inner, &args[at + 1..end - 1], bound, fuel)? != end - at - 2 {
                     return None;
                 }
@@ -212,7 +221,7 @@ fn matches(nodes: &[Node], args: &[Token], bound: &mut Bindings, fuel: &mut usiz
                     Some(Node::Token(t)) => Some(&t.tok),
                     _ => None,
                 };
-                let len = fragment(kind, &args[at..], until)?;
+                let len = fragment(kind, &args[at..], until, fuel).filter(|n| *n <= args.len() - at)?;
                 spend(fuel, len)?;
                 bound.insert(name.clone(), Bound::One(args[at..at + len].to_vec()));
                 at += len;
@@ -221,11 +230,12 @@ fn matches(nodes: &[Node], args: &[Token], bound: &mut Bindings, fuel: &mut usiz
                 let mut rounds: Vec<Bindings> = Vec::new();
                 loop {
                     let mut start = at;
-                    if let (Some(s), false) = (separator, rounds.is_empty()) {
-                        if args.get(at).is_none_or(|t| t.tok != *s) {
+                    if !rounds.is_empty() {
+                        start += separator.len();
+                        let found = args.get(at..start).is_some_and(|a| a.iter().map(|t| &t.tok).eq(separator));
+                        if !found {
                             break;
                         }
-                        start += 1;
                     }
                     let mut round = Bindings::new();
                     match matches(inner, &args[start..], &mut round, fuel) {
@@ -254,7 +264,7 @@ fn variables(nodes: &[Node]) -> Vec<&str> {
     let mut out = Vec::new();
     for node in nodes {
         match node {
-            Node::Var(name, _) => out.push(name.split("::").next().unwrap_or(name)),
+            Node::Var(name, _) => out.push(name.as_str()),
             Node::Group(_, inner) | Node::Repeat(inner, ..) => out.extend(variables(inner)),
             Node::Token(_) => {}
         }
@@ -262,34 +272,41 @@ fn variables(nodes: &[Node]) -> Vec<&str> {
     out
 }
 
+/// Ngay sau token ở `i`, hay sau cả ngoặc mở ở đó. Tính bước theo số token đọc.
+fn after(args: &[Token], i: usize, fuel: &mut usize) -> Option<usize> {
+    if !matches!(args.get(i).map(|t| &t.tok), Some(Tok::Punct('(' | '[' | '{'))) {
+        spend(fuel, 1)?;
+        return Some(i + 1);
+    }
+    let end = group_end(args, i);
+    spend(fuel, end.unwrap_or(args.len()) - i)?;
+    Some(end.unwrap_or(i + 1))
+}
+
 /// Độ dài của mảnh loại `kind` ở đầu `args`. `until`: token đứng sau nó trong
 /// mẫu.
-fn fragment(kind: &str, args: &[Token], until: Option<&Tok>) -> Option<usize> {
+fn fragment(kind: &str, args: &[Token], until: Option<&Tok>, fuel: &mut usize) -> Option<usize> {
     let word = |i: usize| match args.get(i).map(|t| &t.tok) {
         Some(Tok::Word(w)) => Some(w.as_str()),
         _ => None,
     };
     let punct = |i: usize, c: char| args.get(i).is_some_and(|t| t.tok == Tok::Punct(c));
-    let one = |i: usize| group_end(args, i).unwrap_or(i + 1);
+    let mut one = |i: usize| after(args, i, fuel);
     Some(match kind {
         "vis" => match word(0) {
-            Some("pub") if punct(1, '(') => group_end(args, 1)?,
+            Some("pub") if punct(1, '(') => one(1)?,
             Some("pub") => 1,
             _ => 0,
         },
-        "ident" => {
-            word(0).filter(|w| !w.contains("::"))?;
-            1
-        }
+        "ident" => word(0).map(|_| 1)?,
         "tt" => {
             args.first()?;
-            one(0)
+            one(0)?
         }
-        "literal" | "lifetime" => {
-            args.first()?;
-            1 + usize::from(punct(0, '-'))
-        }
-        "block" if punct(0, '{') => group_end(args, 0)?,
+        "literal" => literal(args)?,
+        // Lexer không giữ lại lifetime.
+        "lifetime" => 0,
+        "block" if punct(0, '{') => one(0)?,
         "block" => return None,
         "item" => {
             let mut i = 0;
@@ -297,7 +314,7 @@ fn fragment(kind: &str, args: &[Token], until: Option<&Tok>) -> Option<usize> {
                 args.get(i)?;
                 let body = punct(i, '{');
                 let end = punct(i, ';');
-                i = one(i);
+                i = one(i)?;
                 if body || end {
                     break i;
                 }
@@ -305,16 +322,71 @@ fn fragment(kind: &str, args: &[Token], until: Option<&Tok>) -> Option<usize> {
         }
         _ => {
             let mut i = 0;
+            // `Map<A, B>`; trong biểu thức thì `<` là so sánh.
+            let mut angle = 0usize;
             while let Some(t) = args.get(i) {
+                if punct(i, ':') && punct(i + 1, ':') {
+                    i += 2;
+                    continue;
+                }
+                if matches!(kind, "ty" | "path") {
+                    let arrow = i > 0 && (punct(i - 1, '-') || punct(i - 1, '='));
+                    if punct(i, '<') {
+                        angle += 1;
+                    } else if punct(i, '>') && !arrow && angle > 0 {
+                        angle -= 1;
+                        i += 1;
+                        continue;
+                    }
+                    if angle > 0 {
+                        i = one(i)?;
+                        continue;
+                    }
+                }
                 let arrow = punct(i, '=') && punct(i + 1, '>');
                 if arrow || punct(i, ',') || punct(i, ';') || i > 0 && Some(&t.tok) == until {
                     break;
                 }
-                i = one(i);
+                i = one(i)?;
             }
             (i > 0).then_some(i)?
         }
     })
+}
+
+/// `-1.5e3f64`, `"x"`, `b"x"`, `true`. Lexer tách số thành từng chữ số, và bỏ
+/// `'a'`: macro nhận ký tự thì không khớp.
+fn literal(args: &[Token]) -> Option<usize> {
+    let digit = |i: usize| matches!(args.get(i).map(|t| &t.tok), Some(Tok::Punct('0'..='9')));
+    let mut i = usize::from(matches!(args.first()?.tok, Tok::Punct('-')));
+    match &args.get(i)?.tok {
+        Tok::Str(_) => return Some(i + 1),
+        Tok::Word(w) if matches!(w.as_str(), "true" | "false") => return Some(i + 1),
+        Tok::Word(w) if matches!(w.as_str(), "b" | "c" | "br" | "cr") => {
+            return matches!(args.get(i + 1)?.tok, Tok::Str(_)).then_some(i + 2);
+        }
+        Tok::Punct('0'..='9') => {}
+        _ => return None,
+    }
+    while let Some(t) = args.get(i) {
+        let part = match &t.tok {
+            Tok::Punct('0'..='9') => true,
+            Tok::Punct('.') => digit(i + 1),
+            // Hậu tố, số mũ, `0xff`, `1_000`.
+            Tok::Word(w) => {
+                w.starts_with('_')
+                    || matches!(w.as_str(), "usize" | "isize")
+                    || w.strip_prefix(['u', 'i', 'f', 'e', 'E', 'x', 'o', 'b'])
+                        .is_some_and(|r| r.chars().all(|c| c.is_ascii_hexdigit() || c == '_'))
+            }
+            _ => false,
+        };
+        if !part {
+            break;
+        }
+        i += 1;
+    }
+    Some(i)
 }
 
 fn transcribe(nodes: &[Node], bound: &Bindings, out: &mut Vec<Token>, fuel: &mut usize) -> Option<()> {
@@ -328,20 +400,14 @@ fn transcribe(nodes: &[Node], bound: &Bindings, out: &mut Vec<Token>, fuel: &mut
                 transcribe(inner, bound, out, fuel)?;
                 out.push(Token { tok: Tok::Punct(closing(*open)?), line });
             }
-            Node::Var(name, _) => {
-                let (var, rest) = name.split_once("::").map_or((name.as_str(), None), |(v, r)| (v, Some(r)));
-                let Some(Bound::One(value)) = bound.get(var) else {
-                    // `$x` của một `macro_rules!` viết trong thân.
-                    out.push(Token { tok: Tok::Word(name.clone()), line: 1 });
-                    continue;
-                };
-                spend(fuel, value.len())?;
-                out.extend(value.iter().cloned());
-                if let (Some(rest), Some(Token { tok: Tok::Word(w), .. })) = (rest, out.last_mut()) {
-                    w.push_str("::");
-                    w.push_str(rest);
+            Node::Var(name, _) => match bound.get(name) {
+                Some(Bound::One(value)) => {
+                    spend(fuel, value.len())?;
+                    out.extend(value.iter().cloned());
                 }
-            }
+                // `$x` của một `macro_rules!` viết trong thân.
+                _ => out.push(Token { tok: Tok::Word(name.clone()), line: 1 }),
+            },
             Node::Repeat(inner, separator, _) => {
                 let used = variables(inner);
                 spend(fuel, used.len())?;
@@ -364,8 +430,8 @@ fn transcribe(nodes: &[Node], bound: &Bindings, out: &mut Vec<Token>, fuel: &mut
                             here.insert((*v).to_string(), value.clone());
                         }
                     }
-                    if let (Some(tok), true) = (separator, round > 0) {
-                        out.push(Token { tok: tok.clone(), line: 1 });
+                    if round > 0 {
+                        out.extend(separator.iter().map(|tok| Token { tok: tok.clone(), line: 1 }));
                     }
                     transcribe(inner, &here, out, fuel)?;
                 }

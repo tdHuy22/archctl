@@ -7,6 +7,10 @@
 use arch_core::check::{Reason, Via, check};
 use std::path::{Path, PathBuf};
 
+#[path = "../src/testclock.rs"]
+#[allow(dead_code)]
+mod testclock;
+
 fn shop() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/shop")
 }
@@ -322,6 +326,40 @@ fn rust_khai_trien_macro_de_biet_module() {
         ("", "paste! { pub mod [<red is>] {} }".into(), DEP, 0, 0),
         ("", "macro_rules! gen { ($n:ident) => { paste::paste! { mod [<$n:lower is>] {} } } }\ngen! { Red }".into(), DEP, 0, 0),
         ("", "macro_rules! gen { ($n:ident) => { paste::paste! { mod [<$n:lower is>] {} } } }\ngen! { Bad }".into(), DEP, 1, 0),
+        // Chỉ sinh ra khi thử nghiệm thì không che crate.
+        ("", "macro_rules! gen { ($n:ident) => { #[cfg(test)] mod $n {} } }\ngen! { redis }".into(), DEP, 1, 0),
+        ("", format!("{EACH}#[cfg(test)] gen! {{ redis }}"), DEP, 1, 0),
+        ("", format!("{EACH}#[cfg(feature = \"mock\")] gen! {{ redis }}"), DEP, 1, 0),
+        ("", "cfg_test! { mod redis {} }".into(), DEP, 1, 0),
+        ("macro_rules! gen { ($n:ident) => { #[cfg(test)] pub mod $n {} } }\npub mod net { gen! { redis } }", "use crate::net::*;".into(), DEP, 1, 0),
+        // `literal` không nhận tên; `$n` nằm giữa một đường dẫn.
+        ("", "macro_rules! gen { ($l:literal) => {}; ($n:ident) => { mod $n {} } }\ngen! { redis }".into(), DEP, 0, 0),
+        ("", "macro_rules! gen { ($l:literal, $n:ident) => { mod $n {} } }\ngen! { -1.5e3f64, redis }".into(), DEP, 0, 0),
+        ("pub mod m { pub mod redis {} }", "macro_rules! gen { ($p:ident) => { use crate::m::$p; } }\ngen! { redis }".into(), DEP, 0, 0),
+        ("pub mod m { pub mod redis {} }", "macro_rules! gen { () => { use crate::m::*; } }\ngen!();".into(), DEP, 0, 0),
+        ("pub mod m { pub mod redis {} }", "macro_rules! w { ($($i:item)*) => { $($i)* } }\nw! { use crate::m::*; }".into(), DEP, 0, 0),
+        // Bản khai trùng tên ở chỗ khác không phải macro được gọi.
+        (EACH, "use foo::gen;\ngen! { redis }".into(), DEP, 1, 0),
+        ("mod t { macro_rules! gen { ($n:ident) => { mod $n {} } } }", "gen! { redis }".into(), DEP, 1, 0),
+        ("", "mod t { macro_rules! gen { ($n:ident) => { mod $n {} } } }\ngen! { redis }".into(), DEP, 1, 0),
+        ("mod t { macro_rules! gen { ($n:ident) => { mod $n {} } } pub(crate) use gen; }", "use crate::t::gen;\ngen! { redis }".into(), DEP, 0, 0),
+        // Kiểu có dấu phẩy; đường dẫn ghép từ từng đoạn; `mod` lồng trong phần
+        // khai triển.
+        ("", "macro_rules! gen { ($($n:ident: $v:ty),+) => { $(pub mod $n { type A = $v; })+ } }\ngen! { kafka: Map<A, B>, redis: u8 }".into(), DEP, 0, 0),
+        ("pub mod m { pub mod redis {} }", "macro_rules! gen { ($($n:ident)::*) => { use $($n)::*; } }\ngen! { crate::m::redis }".into(), DEP, 0, 0),
+        ("pub mod m { pub mod redis {} }", "macro_rules! gen { ($p:path) => { use $p; } }\ngen! { crate::m::redis }".into(), DEP, 0, 0),
+        ("pub mod m { pub mod redis {} }", "macro_rules! gen { ($p:ident) => { mod inner { pub use crate::m::$p; } pub use inner::*; } }\ngen! { redis }".into(), DEP, 0, 0),
+        ("pub mod m { pub mod redis {} }", "macro_rules! gen { ($p:ident) => { mod inner { use crate::m::$p; } pub use inner::*; } }\ngen! { redis }".into(), DEP, 1, 0),
+        // Macro bọc item tự thêm `#[cfg(test)]`.
+        ("pub mod m { pub mod redis {} }", "macro_rules! w { ($($i:item)*) => { $(#[cfg(test)] $i)* } }\nw! { use crate::m::redis; }".into(), DEP, 1, 0),
+        ("pub mod m { pub mod redis {} }", "macro_rules! w { ($($i:item)*) => { $(#[cfg(test)] $i)* } }\nw! { use crate::m::*; }".into(), DEP, 1, 0),
+        ("", "macro_rules! w { ($($i:item)*) => { $(#[cfg(test)] $i)* } }\nw! { mod redis {} }".into(), DEP, 1, 0),
+        ("", "macro_rules! w { ($($i:item)*) => { $(#[cfg(test)] $i)* } }\nw! { mod redis {} }".into(), "", 0, 1),
+        ("", "macro_rules! w { ($($i:item)*) => { $(#[cfg(unix)] $i)* } }\nw! { mod redis {} }".into(), DEP, 0, 0),
+        ("pub mod n { macro_rules! w { ($($i:item)*) => { $(#[cfg(test)] $i)* } }\nw! { pub mod redis {} } }", "use crate::n::*;".into(), DEP, 1, 0),
+        // Tham số thiếu, hay viết dở.
+        ("", "macro_rules! op { ($($l:literal)* ; $t:tt) => {} }\nop! { 1 2 ; - }".into(), DEP, 1, 0),
+        ("", "macro_rules! op { ($l:literal) => {} }\nop! { - }".into(), DEP, 1, 0),
         // Macro của crate ngoài.
         ("", "gen! { redis }".into(), DEP, 1, 0),
         ("", "gen! { redis }".into(), "", 0, 1),
@@ -379,6 +417,72 @@ fn rust_use_qua_module_tai_cho_khong_phai_crate() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// `rustls-webpki` có thư viện tên `webpki`: `Cargo.toml` không nói được điều đó.
+/// Một tên trùng chỉ có ở một cấu hình thì không đủ để kết luận là không phải
+/// crate.
+#[test]
+fn rust_ten_thu_vien_la_va_module_o_mot_cau_hinh() {
+    let law = "component A at src/a/** @human #accepted\n\
+               external Redis at redis @human #accepted\n\
+               deny A -> Redis @human #accepted\n";
+    let mut wrong = Vec::new();
+    for (a, unsure) in [
+        ("#[cfg(test)] mod redis;\nuse redis::X;", true),
+        ("#[cfg(feature = \"r\")] use redis::X;\n#[cfg(not(feature = \"r\"))] mod redis {}", true),
+        ("#[cfg(test)] use crate::m::redis;\nuse redis::X;", true),
+        ("#[cfg(test)] use crate::m::*;\nuse redis::X;", true),
+        ("#[cfg(test)] use crate::m::redis;\nfn z() { redis::x(); }", true),
+        ("mod redis;\nuse redis::X;", false),
+    ] {
+        let files = [
+            ("Cargo.toml", "[package]\nname = \"app\"\nedition = \"2021\"\n[dependencies]\nrustls-redis = \"1\"\n"),
+            ("src/lib.rs", "mod a; mod m;\n"),
+            ("src/a/mod.rs", a),
+            ("src/m.rs", "pub mod redis {}\n"),
+        ];
+        let (v, u) = kiem("rust-ten-thu-vien", &files, law);
+        if !v.is_empty() || u.is_empty() == unsure {
+            wrong.push(format!("{a}: {v:?} {u:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Edition 2015: `use net::X` tính từ gốc crate, không theo glob ở đó.
+#[test]
+fn rust_2015_use_tinh_tu_goc() {
+    let law = "component A at src/a.rs @human #accepted\n\
+               component N at src/net.rs @human #accepted\n\
+               deny A -> N @human #accepted\n";
+    let files = [
+        ("Cargo.toml", "[package]\nname = \"app\"\n"),
+        ("src/lib.rs", "mod a; mod m; mod net;\n"),
+        ("src/a.rs", "use m::*;\nuse net::X;\n"),
+        ("src/m.rs", "pub mod net {}\n"),
+        ("src/net.rs", ""),
+    ];
+    assert_eq!(vi_pham("rust-2015", &files, law).len(), 1);
+}
+
+/// Mã đối kháng: nhiều nhánh, nhiều lời gọi, nhiều bản khai trùng tên.
+#[test]
+fn rust_khai_trien_macro_khong_treo() {
+    let law = "component A at src/a.rs @human #accepted\n";
+    let tail = "\nfn z() { redis::x(); }\n";
+    let nested = format!("macro_rules! g {{ () => {{ {} }} }}\n{}", "a! { x } ".repeat(6_000), "g!();\n".repeat(5));
+    let arms = format!("macro_rules! g {{ {} }}\n{}", "($i:item) => {};".repeat(5_000), format!("g! {{ {} }}\n", "x ".repeat(4_000)).repeat(30));
+    let wide = format!("macro_rules! g {{ () => {{ {} }} }}\n{}", "fn f() {} ".repeat(5_000), "g!();\n".repeat(5_000));
+    let same = format!("{}{}", "macro_rules! g { () => {} }\n".repeat(5_000), "g!();\n".repeat(500));
+    let used = format!("{}fn y() {{ {} }}", "h! { aaa bbb }\n".repeat(5_000), (0..5_000).map(|i| format!("m{i}::x();")).collect::<String>());
+    let t = testclock::Clock::start();
+    for a in [nested, arms, wide, same, used] {
+        let a = format!("{a}{tail}");
+        let files = [("Cargo.toml", "[package]\nname = \"app\"\nedition = \"2021\"\n"), ("src/lib.rs", "mod a;\n"), ("src/a.rs", a.as_str())];
+        vi_pham("rust-macro-treo", &files, law);
+    }
+    assert!(t.elapsed().as_secs() < 20, "{:?}", t.elapsed());
+}
+
 /// Mock chỉ có khi thử nghiệm thì không che crate thật: cả hai là phụ thuộc.
 /// Điều kiện khác (`feature = "redis"`) thì chỗ dùng cũng nằm sau điều kiện đó.
 #[test]
@@ -403,6 +507,12 @@ fn rust_ten_chi_co_khi_thu_nghiem_khong_che_crate() {
         ("#[cfg(not(test))] use crate::mock::redis;", false, true),
         ("#[cfg(feature = \"redis\")] use crate::mock::*;", false, true),
         ("#[test] use crate::mock::redis;", false, true),
+        // Theo từ, không theo chuỗi con.
+        ("#[cfg(feature = \"latest\")] use crate::mock::redis;", false, true),
+        ("#[cfg(feature = \"attestation\")] mod redis {}", false, false),
+        ("#[cfg(feature = \"test-util\")] use crate::mock::redis;", true, true),
+        // Chỗ thay cho crate khi không bật feature.
+        ("#[cfg(not(feature = \"redis\"))] mod redis {}", true, false),
         ("use crate::mock::*;", false, true),
     ] {
         let a = format!("{m}\nfn z() {{ redis::x(); }}\n");
@@ -684,7 +794,7 @@ fn rust_edition_2015_hai_cham_dan_dau_la_goc_crate() {
 /// Glob trỏ vào `mod` viết lồng thì lấy tên của `mod` đó, không phải của file.
 #[test]
 fn rust_glob_vao_mod_long_va_mod_trong_macro() {
-    let law = "component A at src/a.rs, src/m.rs, src/x.rs, src/p.rs, src/q.rs @human #accepted\n\
+    let law = "component A at src/a.rs, src/m.rs, src/x.rs, src/y.rs, src/w.rs, src/p.rs, src/q.rs @human #accepted\n\
                component B at src/b.rs @human #accepted\n\
                component L at src/log.rs @human #accepted\n\
                component R at src/m/redis.rs @human #accepted\n\
@@ -694,7 +804,7 @@ fn rust_glob_vao_mod_long_va_mod_trong_macro() {
         ("Cargo.toml", "[package]\nname = \"app\"\nedition = \"2021\"\n[dependencies]\nlog = \"1\"\n"),
         (
             "src/lib.rs",
-            "extern crate redis as r;\nmod a; mod b; mod c; mod m; mod x; mod log; mod p; mod q; mod real;\n\
+            "extern crate redis as r;\nmod a; mod b; mod c; mod m; mod x; mod log; mod p; mod q; mod real; mod y; mod w;\n\
              pub mod prelude { pub use crate::c::q; pub use crate::b as store; use crate::b as hidden; }\n\
              pub use real as other;\n",
         ),
@@ -708,12 +818,14 @@ fn rust_glob_vao_mod_long_va_mod_trong_macro() {
         ("src/m/redis.rs", ""),
         // `extern crate … as` ở gốc crate có hiệu lực ở mọi file.
         ("src/x.rs", "fn z() {\n    r::x();\n}\n"),
+        ("src/y.rs", "use r::X;\n"),
+        ("src/w.rs", "use foo::*;\nuse r::X;\n"),
         ("src/real.rs", "pub use crate::b as store;\n"),
         ("src/p.rs", "use crate::other::*;\nfn z() {\n    store::g();\n}\n"),
         // `mod redis;` riêng tư của `m`: glob không đưa ra, nên đây là crate.
         ("src/q.rs", "use crate::m::*;\nfn z() {\n    redis::x();\n}\n"),
     ];
-    let want = [("src/a.rs", "B", 4), ("src/m.rs", "R", 3), ("src/p.rs", "B", 3), ("src/q.rs", "Redis", 3), ("src/x.rs", "Redis", 2)];
+    let want = [("src/a.rs", "B", 4), ("src/m.rs", "R", 3), ("src/p.rs", "B", 3), ("src/q.rs", "Redis", 3), ("src/w.rs", "Redis", 2), ("src/x.rs", "Redis", 2), ("src/y.rs", "Redis", 1)];
     let want: Vec<_> = want.iter().map(|(f, t, l)| (f.to_string(), t.to_string(), *l)).collect();
     assert_eq!(vi_pham("rust-glob-long", &files, law), want);
 }

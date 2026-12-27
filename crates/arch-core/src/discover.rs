@@ -619,7 +619,7 @@ fn scan_files(root: &Path, files: &[String], wanted: impl Fn(&str) -> bool) -> V
             continue;
         }
         let src = crate::scan::source_view(file, &src);
-        let scan = lang.scan_all(&src, &Default::default(), &[]);
+        let scan = lang.scan_file(file, &src, &Default::default(), &[]);
         let mut s = Scanned {
             file: file.clone(),
             targets: Vec::new(),

@@ -979,6 +979,21 @@ fn ts_jsx_la_chu_giua_hai_the() {
         "<p>`</p> / 2 + '/' + a",
         "(() => { if (x) /don'`t/.test(y) })()",
         "(() => { while (f(x)) /[`]/.test(y) })()",
+        "(async () => { for await (const a of b) /[`]/.test(a) })()",
+        // Không phải regex.
+        "x.with(0, 1) / b + `a/b`",
+        "x.if(0) / b + `a/b`",
+        "i++ / 2 + `/`",
+        "a! / b + `/`",
+        "a.in / 2 + `/`",
+        // Kiểu có `{ }` trong thẻ; khoảng trắng sau `<`; `<` sau một toán tử.
+        "<Table<{ id: string, k: `a${b}` }> data={x}>it's ` t</Table>",
+        "<a>< b>`</ b>< /a>",
+        "!<p>`</p>",
+        "[...<p>`</p>]",
+        "c > <p>`</p>",
+        "'' + <p>`</p>",
+        "(() => { if (a) return 1; else if (b) <p>`</p> })()",
         "f(x) / 2 + '`' + 1 / 3",
         // Không phải JSX.
         "<T>(x: T) => { return '`' }",
@@ -1005,6 +1020,26 @@ fn ts_jsx_la_chu_giua_hai_the() {
     let src = "const a = <p onClick={() => import('./b')}>Don't require('fs') {require('./c')} from './d'</p>";
     let got = Lang::TypeScript.imports(src);
     assert_eq!(got.iter().map(|i| i.spec.as_str()).collect::<Vec<_>>(), ["./b", "./c"]);
+}
+
+/// `.ts` không có JSX: `<T>x` là ép kiểu, dù phía sau có chữ giống thẻ đóng.
+#[test]
+fn ts_khong_co_jsx_trong_file_ts() {
+    let src = "const q = <any>x;\nimport a from './a'\nconst s = '</any>';\n";
+    let count = |path: &str, src: &str| arch_core::scan::imports_for(path, src).map(|(_, i)| i.len());
+    for path in ["a.ts", "a.mts", "a.cts"] {
+        assert_eq!(count(path, src), Some(1), "{path}");
+    }
+    let jsx = "const q = <li>type ` here</li>\nimport a from './a'\n";
+    for (path, src, n) in [
+        ("a.tsx", jsx.to_string(), 1),
+        ("a.js", jsx.to_string(), 1),
+        ("a.vue", format!("<script lang=\"ts\">\n{src}</script>\n"), 1),
+        ("a.vue", format!("<script setup lang=\"tsx\">\n{jsx}</script>\n"), 1),
+        ("a.vue", format!("<script lang='jsx'>{jsx}</script>\n"), 1),
+    ] {
+        assert_eq!(count(path, &src), Some(n), "{path} {src}");
+    }
 }
 
 /// Không tìm thấy chỗ đóng thì nói ra, không im lặng bỏ phần sau của file.

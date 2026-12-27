@@ -74,6 +74,8 @@ pub struct LexConfig {
     pub char_literals: CharLit,
     /// Chỉ JavaScript và TypeScript.
     pub regex_literals: bool,
+    /// `<p>it's</p>` là JSX: chữ giữa hai thẻ không phải mã.
+    pub jsx: bool,
     /// Gộp `a.b.c` hoặc `a::b::c` thành một từ, để đường dẫn module không bị
     /// vỡ thành nhiều token.
     pub path_separator: Option<&'static str>,
@@ -107,6 +109,7 @@ impl LexConfig {
             raw_hash_strings: false,
             char_literals: CharLit::Quoted,
             regex_literals: false,
+            jsx: false,
             path_separator: None,
             preprocessor_includes: false,
             multiline_strings: false,
@@ -187,8 +190,8 @@ pub fn lex(src: &str, cfg: &LexConfig) -> Vec<Token> {
 }
 
 /// Như [`lex`], kèm dòng mà từ đó phần còn lại của file chưa đọc được: một
-/// template hay chú thích của JS, TS không có chỗ đóng. Mã chạy được không có
-/// thứ đó, nên hoặc file đang viết dở, hoặc lexer đã đọc sai.
+/// template hay chú thích của JS, TS mà không tìm thấy chỗ đóng. Hoặc file đang
+/// viết dở, hoặc lexer đã đọc sai.
 pub fn lex_checked(src: &str, cfg: &LexConfig) -> (Vec<Token>, Option<usize>) {
     let mut lx = Lexer {
         cs: line_breaks(src, cfg),
@@ -322,9 +325,7 @@ impl Lexer<'_> {
                         self.open_jsx();
                         continue;
                     }
-                    '(' => {
-                        self.parens.push(matches!(&self.prev, Prev::Word(w) if matches!(w.as_str(), "if" | "while" | "for" | "with")));
-                    }
+                    '(' => self.parens.push(self.control_head()),
                     ')' => self.control = self.parens.pop().unwrap_or(false),
                     _ => {}
                 }
@@ -474,11 +475,37 @@ impl Lexer<'_> {
         s.chars().enumerate().all(|(k, c)| self.cs.get(at + k) == Some(&c))
     }
 
+    fn token_before_last(&self) -> Option<&Tok> {
+        self.out.len().checked_sub(2).map(|k| &self.out[k].tok)
+    }
+
+    /// `(` ở đây mở điều kiện của `if`, `while`, `for`, `with`: sau `)` của nó là
+    /// một câu lệnh. `x.with(…)` là lời gọi.
+    fn control_head(&self) -> bool {
+        let Prev::Word(w) = &self.prev else { return false };
+        let before = self.token_before_last();
+        match w.as_str() {
+            "if" | "while" | "for" | "with" => before != Some(&Tok::Punct('.')),
+            "await" => matches!(before, Some(Tok::Word(w)) if w == "for"),
+            _ => false,
+        }
+    }
+
     fn regex_allowed(&self) -> bool {
         match &self.prev {
             Prev::Nothing => true,
-            Prev::Word(w) => REGEX_AFTER_WORD.contains(&w.as_str()),
+            // `sizes.in / 2`: tên thuộc tính.
+            Prev::Word(w) => REGEX_AFTER_WORD.contains(&w.as_str()) && self.token_before_last() != Some(&Tok::Punct('.')),
             Prev::Punct(')') => self.control,
+            // `i++ / 2`.
+            Prev::Punct(c @ ('+' | '-')) => self.last < 2 || self.cs[self.last - 2] != *c,
+            // `total! / 2` của TypeScript, khác `!/re/.test(x)`.
+            Prev::Punct('!') => !match self.token_before_last() {
+                _ if self.last < 2 || self.cs[self.last - 2].is_whitespace() => false,
+                Some(Tok::Word(w)) => !REGEX_AFTER_WORD.contains(&w.as_str()),
+                Some(Tok::Punct(c)) => matches!(c, ')' | ']'),
+                _ => false,
+            },
             Prev::Punct(c) => "(,=:[!&|?{};+-*%~^<>".contains(*c),
         }
     }

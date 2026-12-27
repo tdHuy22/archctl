@@ -14,6 +14,7 @@ Bộ quét không được im lặng khi nó không biết. Mỗi chỗ từng g
 | `#[cfg(test)] use crate::mock::redis;` | che crate | cả hai là phụ thuộc |
 | `use redis::X;` sau `mod redis;` | báo là crate `redis` | module |
 | Template, chú thích JS không có chỗ đóng | im lặng | cảnh báo, kèm dòng |
+| Tên trùng crate chỉ có ở một cấu hình (`#[cfg]`, macro tự thêm `#[cfg(test)]`), crate không khai | im lặng, hay báo là crate | cảnh báo, chỉ khi có luật cấm tên đó |
 | Chữ JSX có nháy, backtick, `/*` | nuốt mã phía sau | là chữ |
 
 `check --strict` tính cảnh báo là trượt, nên repo đang xanh có thể đỏ khi gặp hai
@@ -22,7 +23,10 @@ dòng cảnh báo mới. Cách tắt đúng: viết rõ `use ::tên;` hay `use g
 ## Constraints
 
 - Không đọc `~/.cargo/registry`: kết quả không được khác nhau giữa các máy.
-- Không thêm dependency; mã đối kháng chạy theo độ dài file.
+- Không thêm dependency; mã đối kháng chạy theo độ dài file. Khai triển macro có
+  một trần bước chung cho mỗi file (`FILE_FUEL`), hết thì coi là không đọc được.
+- Ngoài phạm vi: crate mà macro ghép từ tham số (`gen! { redis }` sinh
+  `redis::open()`), và `mod` do macro sinh ra mà file khác gọi bằng `crate::…`.
 - JS/TS: không mất import nào so với bản trước trên bộ repo ở máy.
 
 ## Check

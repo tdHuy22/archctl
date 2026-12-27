@@ -126,7 +126,7 @@ impl UnresolvedReason {
                 "không rõ là crate mà luật cấm, hay tên tới từ `use …::*` hoặc macro của crate ngoài; viết rõ `use ::tên;` hay `use gói::tên;` thì hết"
             }
             (UnresolvedReason::Unread, _) => {
-                "template hay chú thích mở ở đây không có chỗ đóng: phần sau của file chưa được kiểm"
+                "không tìm thấy chỗ đóng của template hay chú thích mở ở đây: phần sau của file chưa được kiểm"
             }
             (UnresolvedReason::Rpc, _) => "không ghép được lời gọi gRPC với server",
             (UnresolvedReason::Queue, _) => "không ghép được chỗ gửi, nhận qua hàng đợi",
@@ -387,7 +387,7 @@ fn check_with(
         }
         symbol_scanned += 1;
         let src = scan::source_view(path, &src);
-        let scan = lang.scan_all(&src, &needle_set, &as_refs(&table_needles));
+        let scan = lang.scan_file(path, &src, &needle_set, &as_refs(&table_needles));
         let mut told = Told::new();
         let place = Place { lang, path, from };
         for import in &scan.imports {
@@ -1749,7 +1749,7 @@ fn queue_other_side(
             continue;
         }
         let view = scan::source_view(&f, &text);
-        let toks = lang.tokens(&view);
+        let toks = lang.tokens_of(&f, &view);
         let imports = lang.imports(&view);
         for site in scan::queue::scan(&toks, lang, &imports).sites {
             let keep = match (&site.role, &site.name) {
@@ -1866,7 +1866,7 @@ fn other_side_pass(
         if grpc::generated_stub_path(&f) || !(class_hit || mentions(&text, want_servers, want_callers)) {
             continue;
         }
-        let found = grpc::scan(&lang.tokens(&scan::source_view(&f, &text)), lang);
+        let found = grpc::scan(&lang.tokens_of(&f, &scan::source_view(&f, &text)), lang);
         let site = |s: &grpc::Site| RpcSite {
             from: from.clone(),
             file: f.clone(),
@@ -2269,7 +2269,6 @@ fn inspect(
             if external_named(doc, name).is_some_and(|to| to != from && judge(doc, from, &to).is_some()) {
                 unresolved(UnresolvedReason::Uncertain);
             }
-            return natives;
         }
         // Trỏ vào `mod` viết lồng trong file: không có file đích, không có
         // cạnh, và không có gì để báo.
@@ -3464,7 +3463,7 @@ pub(crate) fn direct_targets(root: &Path, resolver: &Resolver, file: &str) -> Ta
     };
     let src = deploy::read_in(root, file, MAX_FILE_BYTES)?;
     let src = scan::source_view(file, &src);
-    let scanned = lang.scan_all(&src, &Default::default(), &[]);
+    let scanned = lang.scan_file(file, &src, &Default::default(), &[]);
     let mut out = Vec::new();
     for import in &scanned.imports {
         let base = resolver.resolve(lang, file, import);
