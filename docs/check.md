@@ -382,6 +382,8 @@ chỗ như vậy. Luật đọc:
 | `a::b`, phạm vi có glob không đọc được (`use serde::*`) | crate `a` khi `Cargo.toml` khai một gói tên gần giống: khác nhau ở `-`, `_`, hay ở `rust-`, `rs-`, `-rust`, `-rs`. Không có gói nào như vậy thì không tính, vì `a` có thể tới từ glob đó; luật cấm một `external` tên `a` thì in `⚠ CHƯA PHÂN GIẢI` |
 | `redis::f()` khi file, hay module mà glob trỏ tới, có `gen! { redis }` | tuỳ `gen!` sinh ra gì; xem dưới bảng |
 | `use redis::X;` khi `redis` là module ở ngay đó | module, không phải crate `redis`; module đó chỉ có sau một `#[cfg(…)]` mà `Cargo.toml` không khai `redis` thì `⚠` |
+| `use redis::X;`, `use ::redis::X;` khi repo có `src/redis.rs` mà file này không khai `mod redis;` | crate `redis` khi `Cargo.toml` khai nó. Trước đây tính là file đó, kể cả `use serde::Deserialize;` viết ngay trong `src/serde.rs` |
+| `redis_1::f()` với `redis_1 = { package = "redis" }` | `external` viết `redis` hay `redis_1` đều khớp; tên có `-` viết `-` hay `_` đều được |
 | `use r::X;` khi file gốc có `extern crate redis as r;` | crate `redis` |
 | `use net::X;` ở edition 2015 | tên `net` ở gốc crate (`mod`, `use`, glob, macro ở đó); không có thì crate `net` |
 | `pub(in crate::a)`, `u32::MAX`, `#[rustfmt::skip]` | không phải phụ thuộc |
@@ -400,20 +402,24 @@ Khi `redis` trùng tên một module hay `use` chỉ có ở một cấu hình:
 | Tên đó nằm | Ở cấu hình kia, `redis` là |
 | --- | --- |
 | sau `#[cfg(…)]` nhắc tới `test`, `mock`, `fake`, `stub` (so theo từ: `test-util` tính, `latest` không); trong `cfg_test! { … }`; hay trong macro tự thêm `#[cfg(test)]` | crate: tính cả hai |
-| sau `#[cfg(not(feature = "use-redis"))]`, tên feature có chữ `redis` | crate: tính cả hai |
+| sau `#[cfg(not(feature = "use-redis"))]`, tên feature có từ `redis` (`runtime` không nhắc tới `time`) | crate: tính cả hai |
 | `use` trong một nhánh của `cfg_if!` | crate: tính cả hai |
 | sau `#[cfg(not(feature = "std"))]`, hay là `mod` trong một nhánh của `cfg_if!` | không biết: `⚠` khi `Cargo.toml` khai `redis` |
 | sau điều kiện khác, như `#[cfg(feature = "redis")]`, `#[cfg(unix)]` | không xét: chỗ dùng cũng nằm sau điều kiện đó |
-| ở từ hai cấu hình trở lên (`unix` và `not(unix)`) | luôn là module |
+| là module ở cả hai cấu hình (`unix` và `not(unix)`, hay hai nhánh của một `cfg_if!`) | luôn là module, trừ phần điều kiện chung: `all(unix, not(feature = "redis"))` và `all(windows, not(feature = "redis"))` vẫn là `not(feature = "redis")` |
+| là module ở một nhánh, là `extern crate redis;` hay `use redis;` ở nhánh kia | crate: tính cả hai |
 
 "Tính cả hai" mà `Cargo.toml` không khai `redis` thì `⚠`. Mọi `⚠` ở đây chỉ in khi có
 luật cấm `external` trùng tên.
 
 **Macro.** Lời gọi ở tầng module được khai triển theo `macro_rules!` tìm thấy
 trong file, trong crate, hay ở crate anh em mà `Cargo.toml` khai, kể cả macro gọi
-macro và tên ghép bằng `paste!`. Tên macro tìm như rustc: khai ở module này hay
-module chứa nó, qua `#[macro_use] mod`, qua `use`, hay `#[macro_export]` gọi bằng
-`crate::`. Một `gen!` riêng tư ở file khác không phải macro được gọi. Khai triển ra `mod redis` thì `redis::f()` là
+macro và tên ghép bằng `paste!`. Tên macro tìm ở module này hay module chứa nó,
+qua `#[macro_use] mod`, rồi theo đúng đường dẫn đã viết: `foo::gen!`, `use
+crate::t::gen;` và mọi `pub use` trên đường đi. `pub use foo::gen;` là macro của
+`foo`, dù crate này có một `gen` khác; một `gen` riêng tư ở file khác cũng không
+phải nó. Hai chỗ khác rustc: không xét thứ tự viết, và không đọc `#[macro_use]`
+nằm trong `cfg_attr` hay đi với `#[path]`. Khai triển ra `mod redis` thì `redis::f()` là
 module; không ra thì `redis` là crate. Macro không có định nghĩa trong repo
 (macro của gói ngoài, proc macro), lời gọi dài hơn 4.096 token, hay khai triển
 quá trần bước (1 triệu mỗi file, 10 triệu mỗi lần quét), thì:
@@ -422,6 +428,9 @@ quá trần bước (1 triệu mỗi file, 10 triệu mỗi lần quét), thì:
   trùng tên, nhưng báo nhầm thấy được, bỏ sót thì không.
 - Không khai, mà lời gọi có viết tên đó hay một phần của nó: `⚠ CHƯA PHÂN GIẢI`,
   khi có luật cấm `external` trùng tên.
+
+Trần của cả lần quét chỉ mã cố tình mới chạm tới; chạm rồi thì các file quét sau
+cũng tính theo hai cách trên.
 
 Hai thứ bộ quét không đọc từ phần khai triển: đường dẫn crate mà macro ghép từ
 tham số (`gen! { redis }` sinh `redis::open()`), và `mod` do macro sinh ra nhưng

@@ -212,6 +212,14 @@ fn spend(fuel: &mut usize, n: usize) -> Option<()> {
     left.map(|_| ())
 }
 
+/// Phần giá thêm khi chép một token dài: một chuỗi 100 KB chép hàng nghìn lần.
+fn weight(t: &Token) -> usize {
+    match &t.tok {
+        Tok::Word(s) | Tok::Str(s) => s.len() / 64,
+        _ => 0,
+    }
+}
+
 /// Khớp `nodes` vào đầu `args`; trả số token đã dùng.
 fn matches(nodes: &[Node], args: &[Token], bound: &mut Bindings, fuel: &mut usize) -> Option<usize> {
     let mut at = 0;
@@ -419,7 +427,10 @@ fn transcribe(nodes: &[Node], bound: &Bindings, own: &str, out: &mut Vec<Token>,
             Node::Token(t) if matches!(&t.tok, Tok::Word(w) if w == "$crate") => {
                 out.push(Token { tok: Tok::Word(own.to_string()), line: t.line });
             }
-            Node::Token(t) => out.push(t.clone()),
+            Node::Token(t) => {
+                spend(fuel, weight(t))?;
+                out.push(t.clone());
+            }
             Node::Group(open, inner) => {
                 let line = out.last().map_or(1, |t| t.line);
                 out.push(Token { tok: Tok::Punct(*open), line });
@@ -428,7 +439,7 @@ fn transcribe(nodes: &[Node], bound: &Bindings, own: &str, out: &mut Vec<Token>,
             }
             Node::Var(name, _) => match bound.get(name) {
                 Some(Bound::One(value)) => {
-                    spend(fuel, value.len())?;
+                    spend(fuel, value.iter().map(|t| 1 + weight(t)).sum())?;
                     out.extend(value.iter().cloned());
                 }
                 // `$x` của một `macro_rules!` viết trong thân.

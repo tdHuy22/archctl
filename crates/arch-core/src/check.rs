@@ -2255,7 +2255,16 @@ fn inspect(
         // khai báo mọi gói npm hay mọi header hệ thống sẽ khiến file luật dài
         // vô ích.
         Resolved::Package(pkg) if lang == Lang::Java => targets.extend(external_java(doc, pkg)),
-        Resolved::Package(pkg) => targets.extend(external_named(doc, pkg)),
+        Resolved::Package(pkg) => {
+            targets.extend(if lang == Lang::Rust { external_crate(doc, pkg) } else { external_named(doc, pkg) });
+            // `crossterm_0_29 = { package = "crossterm" }`: luật viết tên nào cũng được.
+            if lang == Lang::Rust
+                && let Some(to) = resolver.rust_package(path, pkg).and_then(|real| external_crate(doc, &real))
+                && !targets.contains(&to)
+            {
+                targets.push(to);
+            }
+        }
         Resolved::Alias => {
             unresolved(UnresolvedReason::Alias);
             return natives;
@@ -2266,7 +2275,9 @@ fn inspect(
         }
         // Chỉ nói khi nó đáng kể: có luật nhắc tới tên đó, và luật đó cấm.
         Resolved::Uncertain(name) => {
-            if external_named(doc, name).is_some_and(|to| to != from && judge(doc, from, &to).is_some()) {
+            let named = external_crate(doc, name);
+            let real = resolver.rust_package(path, name).and_then(|real| external_crate(doc, &real));
+            if named.into_iter().chain(real).any(|to| to != from && judge(doc, from, &to).is_some()) {
                 unresolved(UnresolvedReason::Uncertain);
             }
         }
@@ -2568,6 +2579,14 @@ fn external_named(doc: &Document, package: &str) -> Option<String> {
                 || c.name.eq_ignore_ascii_case(package)
         })
         .map(|c| c.name.clone())
+}
+
+/// Mã Rust viết `async_std`, `Cargo.toml` viết `async-std`; luật viết cách nào
+/// cũng được.
+fn external_crate(doc: &Document, name: &str) -> Option<String> {
+    let same = |p: &String| p.contains('-') && p.replace('-', "_").eq_ignore_ascii_case(name);
+    external_named(doc, name)
+        .or_else(|| doc.components.iter().find(|c| c.external && c.paths.iter().any(same)).map(|c| c.name.clone()))
 }
 
 /// `com.google.common.collect.ImmutableList` thuộc `external Guava at

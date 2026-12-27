@@ -85,6 +85,8 @@ pub struct Import {
     pub shadow: Shadow,
     /// Rust: `extern crate a;`, nên `a` là crate dù có module nào trùng tên.
     pub external: bool,
+    /// Rust: `use ::a::b`. Từ edition 2018, `a` cũng chắc chắn là crate.
+    pub rooted: bool,
 }
 
 /// Rust: đoạn đầu của đường dẫn có trùng một tên không phải crate không. Trùng thì
@@ -121,10 +123,11 @@ pub struct Glob {
 pub struct Cfg {
     /// `#[cfg(test)]`, `#[cfg(feature = "mock")]`.
     pub test: bool,
-    /// `#[cfg(not(feature = "x"))]`: `["x"]`.
+    /// `#[cfg(not(feature = "x"))]`: `["x"]`. Tên quá dài thì cắt: mỗi tên khai
+    /// sau điều kiện đó giữ một bản.
     pub without: Vec<String>,
-    /// Trong một nhánh của `cfg_if!`.
-    pub branch: bool,
+    /// Trong bao nhiêu nhánh `cfg_if!` lồng nhau.
+    pub branches: u8,
 }
 
 /// Một tên trùng tên crate có ở những cấu hình nào.
@@ -144,16 +147,11 @@ impl Cfg {
     const MAX_FEATURES: usize = 4;
 
     pub fn when(&self, name: &str) -> When {
-        let flat = |s: &str| s.replace(['-', '_'], "").to_lowercase();
         // `not(feature = "use-redis")` là chỗ thay cho `redis`; `not(feature =
         // "std")` thì không nói gì về nó.
-        let stands_in = || {
-            let name = flat(name);
-            name.len() > 2 && self.without.iter().any(|f| flat(f).contains(&name))
-        };
-        if self.test || stands_in() {
+        if self.test || self.without.iter().any(|f| mentions(f, name)) {
             When::Elsewhere
-        } else if self.branch || !self.without.is_empty() {
+        } else if self.branches > 0 || !self.without.is_empty() {
             When::Perhaps
         } else {
             When::Always
@@ -163,7 +161,7 @@ impl Cfg {
     pub fn and(&self, other: &Cfg) -> Cfg {
         let mut out = self.clone();
         out.test |= other.test;
-        out.branch |= other.branch;
+        out.branches = out.branches.saturating_add(other.branches);
         for f in &other.without {
             if out.without.len() < Self::MAX_FEATURES && !out.without.contains(f) {
                 out.without.push(f.clone());
@@ -171,6 +169,30 @@ impl Cfg {
         }
         out
     }
+}
+
+/// Tên feature có nhắc tới crate `name`, so theo từ: `use-redis`, `md-5` cho
+/// `md5`, `serde1` cho `serde`; `runtime` không nhắc tới `time`.
+fn mentions(feature: &str, name: &str) -> bool {
+    let words = |s: &str| -> Vec<String> {
+        s.split(['-', '_', '/']).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
+    };
+    let name = words(name).concat();
+    let feature = words(feature);
+    !name.is_empty()
+        && (0..feature.len()).any(|from| {
+            let mut found = String::new();
+            for word in &feature[from..] {
+                found.push_str(word);
+                if found == name || found.trim_end_matches(|c: char| c.is_ascii_digit()) == name {
+                    return true;
+                }
+                if found.len() > name.len() {
+                    break;
+                }
+            }
+            false
+        })
 }
 
 /// Một thư mục trong `sys.path` do chính file thêm vào.

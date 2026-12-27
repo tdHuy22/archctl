@@ -189,6 +189,8 @@ pub struct Resolver {
     edition_2015: RefCell<HashMap<String, bool>>,
     /// Tên crate mà mỗi gói dùng được, theo thư mục `src` của gói. Đọc một lần.
     rust_deps: RefCell<HashMap<String, HashSet<String>>>,
+    /// Theo thư mục `src`: tên dùng trong mã → tên gói, khi `Cargo.toml` đổi tên.
+    rust_packages: RefCell<HashMap<String, Rc<HashMap<String, String>>>>,
     /// Gốc crate của từng file đã hỏi. Một file có nhiều câu `use`.
     crate_of: RefCell<HashMap<String, Option<CrateRoot>>>,
     /// Tên mà một file gốc crate đưa vào phạm vi bằng `use`. Đọc một lần.
@@ -222,6 +224,12 @@ struct CrateRoot {
 /// Các bản khai của một macro, kèm tên thay cho `$crate` trong thân nó.
 type MacroDefs = Rc<Vec<(Rc<MacroDef>, String)>>;
 
+/// `(file khai, định nghĩa)`.
+type FoundMacros = Vec<(String, Rc<MacroDef>)>;
+
+/// Số bản khai trùng tên của một macro được xét.
+const MAX_MACRO_DEFS: usize = 16;
+
 /// Re-export của re-export thì đi tiếp; `pub use crate::X` trỏ vào chính nó
 /// thì dừng ở đây.
 const MAX_REEXPORT_DEPTH: usize = 3;
@@ -245,8 +253,8 @@ struct Generated {
     /// Từ các lời gọi không khai triển được: chữ ở chỗ của tên module, và mọi chữ
     /// (viết thường, bỏ `_`) mà một tên có thể được ghép từ đó.
     unread_names: HashSet<String>,
-    /// Có lời gọi quá dài để khai triển.
-    long: bool,
+    /// Tên trong các lời gọi quá dài để khai triển.
+    long: HashSet<String>,
     ///
     /// `true`: chữ gốc viết khác, như `Redis`, nên cả tên `redis` cũng có thể là
     /// nó đổi kiểu chữ. Còn chữ `redis` không ở chỗ của tên module thì không.
@@ -282,7 +290,9 @@ impl Generated {
     }
 
     fn unread(&mut self, call: &MacroCall) {
-        self.long |= call.long;
+        if call.long {
+            self.long.extend(call.names.iter().cloned());
+        }
         self.unread_names.extend(call.names.iter().cloned());
         for t in &call.args {
             if let Tok::Word(w) = &t.tok
@@ -374,6 +384,7 @@ impl Resolver {
             listing: RefCell::new(HashMap::new()),
             rust_roots: RefCell::new(HashMap::new()),
             rust_deps: RefCell::new(HashMap::new()),
+            rust_packages: RefCell::new(HashMap::new()),
             module_names: RefCell::new(HashMap::new()),
             generated: RefCell::new(HashMap::new()),
             macros: RefCell::new(HashMap::new()),
@@ -873,15 +884,27 @@ impl Resolver {
             let (_, real) = names.renamed_crates.iter().find(|(new, _)| new == name)?;
             Some(self.rust(&root, &format!("{real}::{rest}")))
         };
-        if import.external && !matches!(name, "self" | "std" | "core" | "alloc") && !self.rust_crates.iter().any(|c| c.name == name) {
+        let keyword = matches!(name, "crate" | "self" | "super" | "std" | "core" | "alloc");
+        let sibling = || self.rust_crates.iter().any(|c| c.name == name);
+        let certain = import.external || import.rooted && !self.edition_2015(importer);
+        if certain && !keyword && !sibling() {
             return (Resolved::Package(name.to_string()), None);
         }
         let nothing_else = import.shadow == Shadow::None && import.globs.is_empty() && import.macros_in.is_empty();
         // Edition 2015: câu `use` tính từ gốc crate, không theo phạm vi.
         // Tra ở đó như tra một glob của nó.
-        let from_root = direct.is_none()
-            && !matches!(name, "crate" | "self" | "super" | "std" | "core" | "alloc")
-            && self.edition_2015(importer);
+        let from_root = direct.is_none() && !keyword && self.edition_2015(importer);
+        // Từ edition 2018, `redis` trong `use redis::X` là tên ở ngay phạm vi đó
+        // hay crate, không phải `src/redis.rs`. Trùng cả hai thì rustc không cho.
+        if direct.is_none()
+            && !from_root
+            && !keyword
+            && matches!(import.shadow, Shadow::None | Shadow::Sometimes)
+            && self.names_crate(importer, name)
+            && !sibling()
+        {
+            return (Resolved::Package(name.to_string()), None);
+        }
         if direct.is_none() && nothing_else && !from_root {
             return (renamed().unwrap_or_else(|| self.rust(importer, &import.spec)), None);
         }
@@ -890,7 +913,7 @@ impl Resolver {
         let when = |module: &String| {
             let generated = self.generated_in(importer, module);
             // Lời gọi quá dài để khai triển: không biết macro có thêm `cfg` nào không.
-            let other = if generated.long { When::Perhaps } else { When::Always };
+            let other = if generated.long.contains(name) { When::Perhaps } else { When::Always };
             generated.names.get(name).map_or(other, |n| n.when)
         };
         let (shadow, macros_in) = match import.shadow {
@@ -934,10 +957,12 @@ impl Resolver {
                 return (target, None);
             }
             let also = if let Resolved::Path(p) = target { Some(p) } else { None };
-            let external = match self.rust(importer, &import.spec) {
-                _ if !declared || when == When::Perhaps => Resolved::Uncertain(name.to_string()),
-                Resolved::Internal => Resolved::Package(name.to_string()),
-                found => found,
+            let external = if !declared || when == When::Perhaps {
+                Resolved::Uncertain(name.to_string())
+            } else if sibling() {
+                self.rust(importer, &import.spec)
+            } else {
+                Resolved::Package(name.to_string())
             };
             (external, also)
         };
@@ -1072,7 +1097,7 @@ impl Resolver {
         while let Some((call, depth)) = todo.pop_front() {
             // Khai nhiều lần theo `#[cfg]`: gom mọi bản.
             let read = depth < MAX_NESTED && fuel > 0 && !call.long;
-            let defs = if read { self.macro_defs(file, inner, &call.path) } else { Rc::default() };
+            let defs = if read { self.macro_defs(file, inner, &call.path, &mut fuel) } else { Rc::default() };
             let expanded: Vec<ModuleNames> =
                 defs.iter().filter_map(|(d, own)| crate::scan::rust_expand(d, &call.args, own, &mut fuel)).collect();
             if expanded.is_empty() {
@@ -1135,70 +1160,137 @@ impl Resolver {
     /// Các bản khai của macro viết là `path` trong module `inner` của `file`: ở
     /// chính file, rồi trong crate, rồi ở crate anh em mà `Cargo.toml` khai. Rỗng
     /// khi macro của crate ngoài, hay không biết chắc là bản nào.
-    fn macro_defs(&self, file: &str, inner: &str, path: &str) -> MacroDefs {
+    fn macro_defs(&self, file: &str, inner: &str, path: &str, fuel: &mut usize) -> MacroDefs {
+        /// Số module được mở để tìm một macro, và giá của mỗi lần mở.
+        const MAX_STEPS: usize = 64;
+        const STEP_COST: usize = 100;
+
         let key = (file.to_string(), inner.to_string(), path.to_string());
         if let Some(found) = self.macro_defs.borrow().get(&key) {
             return Rc::clone(found);
         }
-        let found = Rc::new(self.find_macro(file, inner, path));
+        let start = MAX_STEPS.min(*fuel / STEP_COST);
+        let mut steps = start;
+        let found = self.find_macro(file, inner, path, &mut steps);
+        *fuel -= (start - steps) * STEP_COST;
+        // `$crate` trong thân macro là crate khai nó.
+        let root = |f: &str| self.crate_root(f).and_then(|r| r.file);
+        let here = root(file);
+        let own = |f: &str| {
+            let src = self.crate_src(f);
+            let other = self.rust_crates.iter().find(|c| c.src == src).filter(|_| f != file && root(f) != here);
+            other.map_or_else(|| "crate".to_string(), |c| c.name.clone())
+        };
+        let found: MacroDefs = Rc::new(found.into_iter().map(|(f, def)| (def, own(&f))).collect());
         self.macro_defs.borrow_mut().insert(key, Rc::clone(&found));
         found
     }
 
-    fn find_macro(&self, file: &str, inner: &str, path: &str) -> Vec<(Rc<MacroDef>, String)> {
-        /// Số bản khai trùng tên được xét.
-        const MAX_DEFS: usize = 16;
-
-        let name = path.rsplit("::").next().unwrap_or(path);
+    fn find_macro(&self, file: &str, inner: &str, path: &str, steps: &mut usize) -> FoundMacros {
         let names = self.module_names_of(file);
         let module = names.modules.get(inner);
-        let qualified = path.contains("::");
-        // Theo thứ tự viết: `macro_rules!` ở module này hay module chứa nó.
-        let within = |m: &MacroRules| {
-            m.exported && qualified
-                || inner == m.module
-                || inner.strip_prefix(&m.module).is_some_and(|r| r.starts_with("::"))
-        };
-        let here = names.macros.get(name).into_iter().flatten().filter(|m| within(m)).take(MAX_DEFS);
-        let here: Vec<_> = here.map(|m| (Rc::clone(&m.def), "crate".to_string())).collect();
+        // Viết rõ nó ở đâu: `foo::gen!`, `t::gen!` với `mod t;`.
+        if let Some((first, rest)) = path.split_once("::") {
+            let known = module.and_then(|m| m.names.get(first)).and_then(|n| n.path.as_deref());
+            let path = known.map_or_else(|| path.to_string(), |known| format!("{known}::{rest}"));
+            return self.macro_at(file, inner, &path, steps).unwrap_or_default();
+        }
+        let here = self.macros_here(file, inner, path);
         if !here.is_empty() {
             return here;
         }
-        // Viết rõ nó ở đâu: `foo::gen!`, hay `use foo::gen;`.
-        let written = if qualified {
-            Some(path)
-        } else {
-            module.and_then(|m| m.names.get(name)).and_then(|n| n.path.as_deref())
-        };
-        // `use crate::t::gen as g;`.
-        let name = written.and_then(|w| w.rsplit("::").next()).unwrap_or(name);
-        let own = self.crate_src(file);
-        // Chỉ nhận khi đúng một file khai tên đó mà chỗ gọi thấy được.
-        let under = |src: &str, own: &str, visible: &dyn Fn(&str, &MacroRules) -> bool| {
-            let index = self.macros_under(src);
-            let all = index.get(name).into_iter().flatten();
-            let found: Vec<_> = all.filter(|(f, m)| visible(f, m)).take(MAX_DEFS).collect();
-            let one = found.windows(2).all(|w| w[0].0 == w[1].0);
-            if one { found.into_iter().map(|(_, m)| (Rc::clone(&m.def), own.to_string())).collect() } else { Vec::new() }
-        };
-        // `pub(crate) use gen;` ngay sau chỗ khai.
-        let reexported = |f: &str, m: &MacroRules| {
-            self.module_names_of(f).modules.get(&m.module).and_then(|m| m.names.get(name)).is_some_and(|n| n.public)
-        };
-        let sibling = |first: &str| self.rust_crates.iter().find(|c| c.name == first && c.src != own);
-        if let Some(written) = written {
-            let first = written.split("::").next().unwrap_or(written);
-            if let Some(c) = sibling(first) {
-                return under(&c.src, &c.name, &|_, m| m.exported);
-            }
-            let local = matches!(first, "crate" | "self" | "super")
-                || self.rust_crates.iter().any(|c| c.name == first)
-                || module.is_some_and(|m| m.names.contains_key(first));
-            if !local {
-                return Vec::new();
-            }
-            return under(&own, "crate", &|f, m| m.exported || reexported(f, m));
+        // `use foo::gen;`, `use crate::t::gen as g;`.
+        if let Some(written) = module.and_then(|m| m.names.get(path)).and_then(|n| n.path.as_deref())
+            && written != format!("{inner}::{path}")
+        {
+            return self.macro_at(file, inner, written, steps).unwrap_or_default();
         }
+        let above = self.macros_above(file, path);
+        if !above.is_empty() {
+            return above;
+        }
+        for glob in module.map(|m| &m.globs[..]).unwrap_or_default() {
+            match self.macro_at(file, inner, &format!("{}::{path}", glob.path), steps) {
+                Some(found) if !found.is_empty() => return found,
+                _ => {}
+            }
+        }
+        // `#[macro_use] extern crate anh_em;` ở gốc.
+        let own = self.crate_src(file);
+        let root = self.crate_root(file).and_then(|r| r.file).map(|r| self.module_names_of(&r));
+        let Some(root) = root.as_ref().and_then(|r| r.modules.get("self")) else { return Vec::new() };
+        self.rust_crates
+            .iter()
+            .filter(|c| c.src != own && root.names.contains_key(&c.name))
+            .map(|c| self.macros_in(&c.src, path, |_, m| m.exported))
+            .find(|f| !f.is_empty())
+            .unwrap_or_default()
+    }
+
+    /// Macro mà đường dẫn `path`, viết ở module `inner` của `file`, chỉ tới; lần
+    /// theo `pub use`. Rỗng: có tên đó mà không đọc được định nghĩa, như `pub use
+    /// foo::gen;`. `None`: không có tên đó.
+    fn macro_at(&self, file: &str, inner: &str, path: &str, steps: &mut usize) -> Option<FoundMacros> {
+        let Some((module, name)) = path.rsplit_once("::") else {
+            // `pub(crate) use gen;` ngay sau chỗ khai.
+            let here = self.macros_here(file, inner, path);
+            return Some(if here.is_empty() { self.macros_above(file, path) } else { here });
+        };
+        let (mut file, mut module) = (file.to_string(), module.to_string());
+        let inner = loop {
+            if *steps == 0 {
+                return Some(Vec::new());
+            }
+            *steps -= 1;
+            match self.glob_target(&file, &module) {
+                GlobTarget::Module(f, inner) => {
+                    file = f;
+                    break inner;
+                }
+                GlobTarget::Alias(f, path) => (file, module) = (f, path),
+                GlobTarget::Unknown => return Some(Vec::new()),
+            }
+        };
+        let names = self.module_names_of(&file);
+        let found = names.modules.get(&inner)?;
+        // `mod gen;` cùng tên với macro thì không phải nó.
+        if let Some(written) = found.names.get(name).and_then(|n| n.path.as_deref())
+            && written != format!("{inner}::{name}")
+        {
+            return self.macro_at(&file, &inner, written, steps);
+        }
+        // `#[macro_export]` đưa macro ra gốc crate.
+        if inner == "self" && self.crate_root(&file).and_then(|r| r.file).as_deref() == Some(&file) {
+            let exported = self.macros_in(&self.crate_src(&file), name, |_, m| m.exported);
+            if !exported.is_empty() {
+                return Some(exported);
+            }
+        }
+        let mut unread = false;
+        for glob in found.globs.iter().filter(|g| g.public) {
+            match self.macro_at(&file, &inner, &format!("{}::{name}", glob.path), steps) {
+                Some(found) if !found.is_empty() => return Some(found),
+                Some(_) => unread = true,
+                None => {}
+            }
+        }
+        unread.then(Vec::new)
+    }
+
+    /// Macro khai trong chính file, ở module `inner` hay module chứa nó. Không xét
+    /// thứ tự viết.
+    fn macros_here(&self, file: &str, inner: &str, name: &str) -> FoundMacros {
+        let names = self.module_names_of(file);
+        let within = |m: &MacroRules| {
+            inner == m.module || inner.strip_prefix(&m.module).is_some_and(|r| r.starts_with("::"))
+        };
+        let found = names.macros.get(name).into_iter().flatten().filter(|m| within(m)).take(MAX_MACRO_DEFS);
+        found.map(|m| (file.to_string(), Rc::clone(&m.def))).collect()
+    }
+
+    /// Macro khai ở file khác mà `file` thấy theo thứ tự viết: module chứa nó, hay
+    /// `#[macro_use] mod`.
+    fn macros_above(&self, file: &str, name: &str) -> FoundMacros {
         let above = self.ancestors(file);
         // Các bản khai của một file nằm liền nhau: hỏi một lần mỗi file.
         let last = RefCell::new((String::new(), false));
@@ -1209,35 +1301,19 @@ impl Resolver {
             }
             last.borrow().1
         };
-        let found = under(&own, "crate", &|f, m| m.module == "self" && reaches(f));
-        if !found.is_empty() {
-            return found;
+        self.macros_in(&self.crate_src(file), name, |f, m| m.module == "self" && reaches(f))
+    }
+
+    /// Các bản khai `name` trong thư mục `src` mà `visible` nhận, khi chúng ở cùng
+    /// một file. Ở nhiều file thì không biết là bản nào.
+    fn macros_in(&self, src: &str, name: &str, visible: impl Fn(&str, &MacroRules) -> bool) -> FoundMacros {
+        let index = self.macros_under(src);
+        let all = index.get(name).into_iter().flatten();
+        let found: Vec<_> = all.filter(|(f, m)| visible(f, m)).take(MAX_MACRO_DEFS).collect();
+        if found.windows(2).any(|w| w[0].0 != w[1].0) {
+            return Vec::new();
         }
-        let globs = module.map(|m| &m.globs[..]).unwrap_or_default();
-        let from = |g: &Glob| g.path.split("::").next().unwrap_or_default().to_string();
-        // `use crate::macros::*`.
-        let own_glob = |g: &Glob| {
-            let first = from(g);
-            matches!(first.as_str(), "crate" | "self" | "super") || module.is_some_and(|m| m.names.contains_key(&first))
-        };
-        if globs.iter().any(own_glob) {
-            let found = under(&own, "crate", &|f, m| reexported(f, m));
-            if !found.is_empty() {
-                return found;
-            }
-        }
-        // `use anh_em::*`, hay `#[macro_use] extern crate anh_em;` ở gốc.
-        let root = self.crate_root(file).and_then(|r| r.file).map(|r| self.module_names_of(&r));
-        let declared = |c: &str| {
-            globs.iter().any(|g| from(g) == c)
-                || root.as_ref().and_then(|r| r.modules.get("self")).is_some_and(|m| m.names.contains_key(c))
-        };
-        self.rust_crates
-            .iter()
-            .filter(|c| c.src != own && declared(&c.name))
-            .map(|c| under(&c.src, &c.name, &|_, m| m.exported))
-            .find(|f| !f.is_empty())
-            .unwrap_or_default()
+        found.into_iter().map(|(f, m)| (f.clone(), Rc::clone(&m.def))).collect()
     }
 
     /// File của `file` và của mọi module chứa nó, tới file gốc của crate.
@@ -1479,8 +1555,16 @@ impl Resolver {
                 // Không dùng file gốc ở đây: `serde::X` không có module file
                 // nào thì là crate ngoài, không phải một item ở gốc crate.
                 let base = root.map_or_else(|| self.crate_src(importer), |r| r.dir);
+                // Có `src/redis.rs` mà file này không khai `mod redis;` thì
+                // `redis` đã khai trong `Cargo.toml` vẫn là crate.
+                let child = || {
+                    let names = self.module_names_of(importer);
+                    let path = names.modules.get("self").and_then(|m| m.names.get(other)).and_then(|n| n.path.as_ref());
+                    path.is_some_and(|p| p.strip_prefix("self::") == Some(other))
+                };
                 return self
                     .rust_module(&base, &parts, None, depth)
+                    .filter(|_| self.edition_2015(importer) || !self.names_crate(importer, other) || child())
                     .unwrap_or_else(|| Resolved::Package(other.to_string()));
             }
         };
@@ -1545,6 +1629,11 @@ impl Resolver {
         {
             let bindings = self.bindings_of(root_file);
             if let Some((_, spec)) = bindings.iter().find(|(bound, _)| bound == name) {
+                // `pub use ::redis::X;`.
+                let spec = match spec.strip_prefix("::") {
+                    Some(rest) if !self.names_crate(root_file, rest.split("::").next().unwrap_or(rest)) => rest,
+                    _ => spec,
+                };
                 let found = self.rust_at(root_file, spec, depth + 1);
                 if matches!(found, Resolved::Path(_) | Resolved::Package(_)) {
                     return found;
@@ -1635,6 +1724,32 @@ impl Resolver {
         let yes = names.contains(name);
         self.rust_deps.borrow_mut().insert(src, names);
         yes
+    }
+
+    /// Tên gói của dependency mà mã gọi là `name`, khi `Cargo.toml` đặt tên khác:
+    /// `crossterm_0_29 = { package = "crossterm" }`.
+    pub fn rust_package(&self, importer: &str, name: &str) -> Option<String> {
+        let src = self.crate_src(importer);
+        if let Some(found) = self.rust_packages.borrow().get(&src) {
+            return found.get(name).cloned();
+        }
+        let mut dir = dir_of(&src).to_string();
+        let Renames { mut packages, inherited, .. } = cargo_renames(&self.root.join(&dir).join("Cargo.toml"));
+        // `crossterm_0_29.workspace = true`: khai ở `Cargo.toml` của workspace.
+        while !inherited.is_empty() {
+            let Renames { workspace, .. } = cargo_renames(&self.root.join(&dir).join("Cargo.toml"));
+            if let Some(shared) = workspace {
+                packages.extend(shared.into_iter().filter(|(key, _)| inherited.contains(key)));
+                break;
+            }
+            if dir.is_empty() {
+                break;
+            }
+            dir = dir_of(&dir).to_string();
+        }
+        let found = packages.get(name).cloned();
+        self.rust_packages.borrow_mut().insert(src, Rc::new(packages));
+        found
     }
 
     /// `Cargo.toml` khai một gói mang tên gần giống `name`: thư viện của `md-5`
@@ -2099,6 +2214,62 @@ fn cargo_crates(manifest: &Path) -> HashSet<String> {
         }
     }
     out.into_iter().map(|n| n.replace('-', "_")).collect()
+}
+
+#[derive(Default)]
+struct Renames {
+    /// Tên trong mã → tên gói, cả hai viết như trong mã.
+    packages: HashMap<String, String>,
+    /// Tên khai bằng `workspace = true`.
+    inherited: HashSet<String>,
+    /// Như `packages`, của `[workspace.dependencies]`; `None` khi không có bảng đó.
+    workspace: Option<HashMap<String, String>>,
+}
+
+/// Các dependency mà `Cargo.toml` gọi bằng tên khác tên gói.
+fn cargo_renames(manifest: &Path) -> Renames {
+    let text = crate::read_config(manifest).unwrap_or_default();
+    let mut out = Renames::default();
+    let code = |s: &str| s.trim().trim_matches(['"', '\'']).replace('-', "_");
+    // `(bảng của workspace, tên)`; tên là `None` khi mỗi dòng là một dependency.
+    let mut table: Option<(bool, Option<String>)> = None;
+    for line in crate::strip_bom(&text).lines() {
+        let line = line.trim();
+        if let Some(head) = line.strip_prefix('[') {
+            let head: String = head.split(']').next().unwrap_or_default().split_whitespace().collect();
+            let shared = head.starts_with("workspace.");
+            table = if head.ends_with("dependencies") {
+                Some((shared, None))
+            } else {
+                head.rsplit_once('.').filter(|(h, _)| h.ends_with("dependencies")).map(|(_, name)| (shared, Some(code(name))))
+            };
+            if shared && table.is_some() {
+                out.workspace.get_or_insert_default();
+            }
+            continue;
+        }
+        let (Some((shared, dependency)), Some((key, value))) = (&table, line.split_once('=')) else { continue };
+        let (name, fields) = match dependency {
+            Some(name) => (name.clone(), format!("{key}={value}")),
+            // `a.package = "b"`, `a = { package = "b" }`.
+            None => match key.split_once('.') {
+                Some((name, field)) => (code(name), format!("{field}={value}")),
+                None => (code(key), value.to_string()),
+            },
+        };
+        for field in fields.split(['{', ',', '}', '#']) {
+            let Some((key, value)) = field.split_once('=') else { continue };
+            match key.trim() {
+                "package" => {
+                    let to = if *shared { out.workspace.get_or_insert_default() } else { &mut out.packages };
+                    to.insert(name.clone(), code(value));
+                }
+                "workspace" if value.trim() == "true" => drop(out.inherited.insert(name.clone())),
+                _ => {}
+            }
+        }
+    }
+    out
 }
 
 /// Khoá `name` của một bảng: `[package]` hay `[lib]`.

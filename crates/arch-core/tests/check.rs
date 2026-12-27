@@ -375,6 +375,12 @@ fn rust_khai_trien_macro_de_biet_module() {
         ("", "#[cfg(test)] mod redis {}\n#[cfg(not(test))] mod redis {}".into(), DEP, 0, 0),
         ("", "#[cfg(test)] mod redis {}\n#[cfg(feature = \"mock\")] mod redis {}".into(), DEP, 1, 0),
         ("", "#[cfg(unix)] mod redis {}\n#[cfg(not(unix))] mod redis {}\nuse redis::X;".into(), "", 0, 0),
+        ("", "#[cfg(all(unix, not(feature = \"redis\")))] mod redis {}\n#[cfg(all(windows, not(feature = \"redis\")))] mod redis {}".into(), DEP, 1, 0),
+        ("", "#[cfg(not(feature = \"runtime-redisx\"))] mod redis {}".into(), DEP, 0, 1),
+        ("", "cfg_if! { if #[cfg(test)] { mod redis {} } else { mod redis {} } }".into(), DEP, 0, 0),
+        ("mod m { pub mod redis {} }", "cfg_if! { if #[cfg(test)] { use crate::m::redis; } else { use crate::m::redis; } }".into(), DEP, 0, 0),
+        ("", "cfg_if! { if #[cfg(test)] { mod redis {} } else if #[cfg(unix)] { mod redis {} } }".into(), DEP, 0, 1),
+        ("", "cfg_if! { if #[cfg(unix)] { cfg_if! { if #[cfg(test)] { mod redis {} } else { mod redis {} } } } }".into(), DEP, 0, 1),
         // Tên macro có chữ `test` mà không phải mock.
         ("", "cfg_not_test! { mod redis {} }".into(), DEP, 0, 0),
         ("", "testing::w! { mod redis {} }".into(), DEP, 0, 0),
@@ -382,6 +388,11 @@ fn rust_khai_trien_macro_de_biet_module() {
         ("", format!("{EACH}gen! {{ {} redis }}", "n, ".repeat(3_000)), "", 0, 1),
         ("", format!("macro_rules! w {{ ($($i:item)*) => {{ $(#[cfg(test)] $i)* }} }}\nw! {{ mod redis {{}} fn f() {{ {} }} }}", "x(); ".repeat(1_500)), DEP, 0, 1),
         ("pub mod t { macro_rules! gen { ($n:ident) => { mod $n {} } }\npub(crate) use gen; }", "use crate::t::gen as g;\ng! { redis }".into(), DEP, 0, 0),
+        // Lời gọi dài không liên quan thì không đổi gì.
+        ("", format!("cfg_net! {{ mod redis {{}} }}\nother! {{ {} }}", "n, ".repeat(3_000)), DEP, 0, 0),
+        // Đường dẫn đã viết nói rõ macro của crate nào.
+        ("", "macro_rules! gen { ($n:ident) => { mod $n {} } }\nfoo::gen! { redis }".into(), DEP, 1, 0),
+        ("", "mod t { macro_rules! gen { ($n:ident) => { mod $n {} } }\npub(crate) use gen; }\nt::gen! { redis }".into(), DEP, 0, 0),
         // `$crate`.
         ("pub mod m { pub mod redis {} }", "macro_rules! gen { ($n:ident) => { use $crate::$n::redis; } }\ngen! { m }".into(), DEP, 0, 0),
         // Tham số thiếu, hay viết dở.
@@ -509,6 +520,10 @@ fn rust_macro_giua_cac_file() {
         ("mod net;", "use crate::net::gen;\ngen! { redis }", format!("{GEN}pub(crate) use gen;"), "M"),
         ("mod net;", "use crate::net::*;\ngen! { redis }", format!("{GEN}pub(crate) use gen;"), "M"),
         ("mod net;", "crate::gen! { redis }", format!("#[macro_export] {GEN}"), "M"),
+        ("mod net;\nmod p { pub use foo::gen; }", "use crate::p::gen;\ngen! { redis }", format!("#[macro_export] {GEN}"), "Redis"),
+        ("mod net;\nmod p { pub use foo::gen; }", "use crate::p::*;\ngen! { redis }", format!("{GEN}pub(crate) use gen;"), "Redis"),
+        ("mod net;\nmod p { pub use crate::net::gen; }", "use crate::p::*;\ngen! { redis }", format!("{GEN}pub(crate) use gen;"), "M"),
+        ("mod net;\npub(crate) use net::*;", "use crate::*;\ngen! { redis }", format!("{GEN}pub(crate) use gen;"), "M"),
         ("mod net;", "use foo::gen;\ngen! { redis }", format!("#[macro_export] {GEN}"), "Redis"),
     ] {
         let lib = format!("{lib}\nmod a; mod m;\n");
@@ -523,6 +538,73 @@ fn rust_macro_giua_cac_file() {
         let got: Vec<_> = vi_pham("rust-macro-file", &files, LAW).into_iter().map(|(_, to, _)| to).collect();
         if got != [want] {
             wrong.push(format!("{lib}{a}{net}: {got:?}, cần {want}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Từ edition 2018, có `src/redis.rs` không làm `redis` ở file khác thành module.
+#[test]
+fn rust_file_cung_ten_khong_che_crate() {
+    let law = "component All at src/** @human #accepted\n\
+               external Redis at redis @human #accepted\n\
+               deny All -> Redis @human #accepted\n";
+    let mut wrong = Vec::new();
+    for (edition, lib, a, n) in [
+        ("2021", "mod redis;", "use redis::X;", 1),
+        ("2021", "mod redis;", "use ::redis::X;", 1),
+        ("2021", "mod redis;", "use ::redis as r;\nfn z() { r::x(); }", 1),
+        ("2021", "mod redis;", "use foo::*;\nuse redis::X;", 1),
+        ("2021", "mod redis;", "fn z() { redis::x(); }", 1),
+        ("2021", "mod redis;", "use crate::redis::X;", 0),
+        ("2021", "mod redis;", "use super::redis;\nfn z() { redis::x(); }", 0),
+        ("2021", "mod redis;\nfn z() { redis::x(); }", "", 0),
+        ("2021", "mod redis;\npub use ::redis::Client;", "use crate::Client;", 2),
+        ("2021", "#[cfg(test)] mod redis;\nuse redis::X;", "", 1),
+        ("2021", "mod redis;\nmod t { use redis::X; }", "", 1),
+        ("2015", "mod redis;", "use redis::X;", 0),
+        ("2015", "#[cfg(unix)] extern crate redis;\n#[cfg(not(unix))] mod redis;", "use redis::X;", 2),
+        ("2015", "mod redis;", "use ::redis::X;", 0),
+    ] {
+        let lib = format!("{lib}\nmod a;\n");
+        let cargo = format!("[package]\nname = \"app\"\nedition = \"{edition}\"\n[dependencies]\nredis = \"1\"\n");
+        let files =
+            [("Cargo.toml", cargo.as_str()), ("src/lib.rs", lib.as_str()), ("src/a.rs", a), ("src/redis.rs", "pub struct X;\n")];
+        let got = vi_pham("rust-file-cung-ten", &files, law);
+        if got.len() != n {
+            wrong.push(format!("{edition} {lib}{a}: {got:?}, cần {n}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// `redis_1 = { package = "redis" }`: luật viết tên gói hay tên trong mã đều được.
+#[test]
+fn rust_dependency_doi_ten() {
+    let mut wrong = Vec::new();
+    for (deps, shared, law, n) in [
+        ("[dependencies]\nredis_1 = { version = \"1\", package = \"redis\" }\n", "", "redis", 1),
+        ("[dependencies]\nredis_1 = { version = \"1\", package = \"redis\" }\n", "", "redis_1", 1),
+        ("[dependencies.redis-1]\nversion = \"1\"\npackage = \"redis\"\n", "", "redis", 1),
+        ("[target.'cfg(unix)'.dependencies]\nredis_1.package = \"redis\"\n", "", "redis", 1),
+        ("[dependencies]\nredis-1 = \"1\"\n", "", "redis-1", 1),
+        ("[dependencies]\nredis_1.workspace = true\n", "redis_1 = { package = \"redis\", version = \"1\" }", "redis", 1),
+        ("[dependencies]\nredis_1 = { workspace = true }\n", "redis_1 = { package = \"fred\", version = \"1\" }", "redis", 0),
+        ("[dependencies]\nredis_1 = \"1\"\n", "redis_1 = { package = \"redis\", version = \"1\" }", "redis", 0),
+    ] {
+        let root = format!("[workspace]\nmembers = [\"app\"]\n[workspace.dependencies]\n{shared}\n");
+        let cargo = format!("[package]\nname = \"app\"\nedition = \"2021\"\n{deps}");
+        let files = [
+            ("Cargo.toml", root.as_str()),
+            ("app/Cargo.toml", cargo.as_str()),
+            ("app/src/lib.rs", "use redis_1 as redis;\nfn z() { redis::x(); }\n"),
+        ];
+        let law = format!(
+            "component All at app/src/** @human #accepted\nexternal Redis at {law} @human #accepted\ndeny All -> Redis @human #accepted\n"
+        );
+        let got = vi_pham("rust-doi-ten-goi", &files, &law);
+        if got.len().min(1) != n {
+            wrong.push(format!("{deps}{shared}: {got:?}, cần {n}"));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -545,9 +627,11 @@ fn rust_2015_ten_o_goc() {
         ("", "use redis::X;", 1),
         ("#[cfg(test)] mod redis {}", "extern crate redis;", 1),
         ("extern crate redis as redis_crate;\nmod redis {}", "use redis::X;", 1),
+        ("cfg_if! { if #[cfg(x)] { extern crate redis; } else { mod redis {} } }", "use redis::X;", 2),
+        ("cfg_if! { if #[cfg(x)] { extern crate redis; } else if #[cfg(y)] { mod redis {} } else { mod redis {} } }", "use redis::X;", 2),
     ] {
         let lib = format!("{lib}\nmod a;\n");
-        let files = [("Cargo.toml", "[package]\nname = \"app\"\n"), ("src/lib.rs", lib.as_str()), ("src/a.rs", a)];
+        let files = [("Cargo.toml", "[package]\nname = \"app\"\n[dependencies]\nredis = \"1\"\n"), ("src/lib.rs", lib.as_str()), ("src/a.rs", a)];
         let got = vi_pham("rust-2015-goc", &files, law);
         if got.len() != n {
             wrong.push(format!("{lib}{a}: {got:?}, cần {n}"));
@@ -573,8 +657,12 @@ fn rust_khai_trien_macro_khong_treo() {
     let globs = (0..60).map(|i| format!("mod q{i} {{ h! {{ zzz yyy }} }}\nuse q{i}::*;\n")).collect::<String>();
     let names = format!("{globs}fn y() {{ {long} }}");
     let hidden = format!("mod t {{ {} }}\n{}", "macro_rules! g { () => {} }\n".repeat(10_000), "g!();\n".repeat(30_000));
+    let text = format!(
+        "macro_rules! g {{ ($a:literal $($n:ident)*) => {{ $( #[cfg(feature = $a)] mod $n {{}} )* }} }}\n{}",
+        format!("g! {{ \"{}\" {} }}\n", "x".repeat(100_000), "q ".repeat(4_000)).repeat(20)
+    );
     let t = testclock::Clock::start();
-    for a in [nested, arms, wide, same, used, copies, empty, names, hidden] {
+    for a in [nested, arms, wide, same, used, copies, empty, names, hidden, text] {
         let a = format!("{a}{tail}");
         let files = [("Cargo.toml", "[package]\nname = \"app\"\nedition = \"2021\"\n"), ("src/lib.rs", "mod a;\n"), ("src/a.rs", a.as_str())];
         vi_pham("rust-macro-treo", &files, law);
