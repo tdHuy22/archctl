@@ -47,8 +47,10 @@ pub fn extract(toks: &[Token]) -> Vec<Import> {
     let mut seen = HashSet::new();
     for import in direct {
         // `use a::b` đã nói thì `::a::b()` viết thẳng không nói thêm gì.
-        if !used.contains(import.spec.trim_start_matches(':'))
-            && seen.insert((import.spec.clone(), import.globs.clone(), import.macros_in.clone(), import.shadow))
+        // Import theo nhánh `cfg` mang chính chữ của câu `use`, chỉ khác nhánh.
+        let arm = import.shadowed_by.clone().filter(|_| import.other_arm);
+        if (arm.is_some() || !used.contains(import.spec.trim_start_matches(':')))
+            && seen.insert((import.spec.clone(), import.globs.clone(), import.macros_in.clone(), import.shadow, arm))
         {
             out.push(import);
         }
@@ -94,6 +96,40 @@ impl Chain {
             chain.passes.push(std::mem::replace(&mut chain.last, next));
         }
         chain
+    }
+
+    /// Mọi đường dẫn mà `target` chỉ tới khi nó, hay một tên trên đường đi, khai ở
+    /// nhiều nhánh `cfg`: `#[cfg(unix)] use crate::sys as k; #[cfg(windows)] use
+    /// ::winapi as k;` cho cả hai. Rỗng khi không có tên nào như thế.
+    fn arms(target: &Target, scopes: &Scopes, scope: usize) -> Vec<(Arm, usize)> {
+        const MAX_STEPS: usize = 64;
+
+        // `(nhánh, phạm vi để tra đoạn đầu, đã qua một tên nhiều nhánh)`.
+        let mut todo: Vec<_> = target.arms().map(|arm| (arm, scope, !target.others.is_empty())).collect();
+        let mut out: Vec<(Arm, usize)> = Vec::new();
+        let mut at = 0;
+        while let Some((arm, scope, forked)) = todo.get(at).cloned() {
+            at += 1;
+            let first = arm.path.split("::").next().unwrap_or(&arm.path);
+            let next = match scopes.find(scope, first) {
+                _ if arm.rooted || matches!(first, "crate" | "self" | "super") => None,
+                Found::Name(t, _, home) if t.path.split("::").next() != Some(first) => Some((t, home)),
+                _ => None,
+            };
+            let Some((target, home)) = next else {
+                if forked && !out.iter().any(|(a, _)| a.written() == arm.written()) {
+                    out.push((arm, scope));
+                }
+                continue;
+            };
+            for next in target.arms() {
+                if todo.len() < MAX_STEPS {
+                    let path = format!("{}{}", next.path, &arm.path[first.len()..]);
+                    todo.push((Arm { path, ..next }, home, forked || !target.others.is_empty()));
+                }
+            }
+        }
+        out
     }
 
     fn written(&self) -> String {
@@ -168,6 +204,8 @@ pub struct ModuleName {
     pub when: When,
     /// Còn một đường dẫn khác ở nhánh `cfg` khác.
     pub split: bool,
+    /// Khi `split`: đường dẫn ở mọi nhánh đọc được.
+    pub arms: Vec<String>,
 }
 
 /// Tên của một module có thân nằm trong file.
@@ -243,7 +281,11 @@ pub fn module_names(toks: &[Token]) -> ModuleNames {
                 .map(|(name, e)| {
                     let when = e.target.as_ref().map_or(When::Always, |t| t.when(&name));
                     let split = e.target.as_ref().is_some_and(|t| t.split);
-                    (name, ModuleName { path: e.target.map(|t| t.written()), public: e.public, when, split })
+                    let arms = match &e.target {
+                        Some(t) if !t.others.is_empty() => t.arms().map(|a| a.written()).collect(),
+                        _ => Vec::new(),
+                    };
+                    (name, ModuleName { path: e.target.map(|t| t.written()), public: e.public, when, split, arms })
                 })
                 .collect();
             let calls = std::mem::take(&mut scopes.calls[at])
@@ -403,6 +445,23 @@ struct Target {
     split: bool,
     /// `use ::redis;`: đoạn đầu chắc chắn là crate.
     rooted: bool,
+    /// Đường dẫn ở các nhánh `cfg` khác.
+    others: Vec<Arm>,
+}
+
+/// Đường dẫn của một tên ở một nhánh `cfg`.
+#[derive(Clone)]
+struct Arm {
+    path: String,
+    rooted: bool,
+    /// Như [`Target::used`].
+    used: bool,
+}
+
+impl Arm {
+    fn written(&self) -> String {
+        if self.rooted { format!("::{}", self.path) } else { self.path.clone() }
+    }
 }
 
 /// Điều kiện của một tên, chỉ đủ để so hai điều kiện: chữ của nó dài tuỳ ý, mà
@@ -418,6 +477,14 @@ enum Gate {
 }
 
 impl Target {
+    fn arm(&self) -> Arm {
+        Arm { path: self.path.clone(), rooted: self.rooted, used: self.used }
+    }
+
+    fn arms(&self) -> impl Iterator<Item = Arm> {
+        std::iter::once(self.arm()).chain(self.others.iter().cloned())
+    }
+
     /// Đường dẫn như được viết, giữ `::` dẫn đầu.
     fn written(&self) -> String {
         if self.rooted { format!("::{}", self.path) } else { self.path.clone() }
@@ -463,6 +530,9 @@ impl Target {
 
     /// Gộp hai bản khai của `name`; `keep_old` chọn đường dẫn.
     fn merge(old: Target, new: Target, name: &str, keep_old: impl FnOnce(&Target, &Target, bool) -> bool) -> Target {
+        /// Số nhánh khác được giữ cho một tên.
+        const MAX_ARMS: usize = 32;
+
         let covered = old.covers(&new);
         let shared = covered.then(|| old.shared(&new));
         let gated = old.gated.is_some() || new.gated.is_some();
@@ -472,7 +542,18 @@ impl Target {
         // `mod fill; use fill::fill;`: một module và một hàm, cả hai đều có.
         let split = old.split || new.split || gated && old.path != new.path;
         let keep = if mixed { new.path == name } else { keep_old(&old, &new, covered) };
-        let mut out = if keep { old } else { new };
+        let (mut out, mut lost) = if keep { (old, new) } else { (new, old) };
+        let mut others = std::mem::take(&mut out.others);
+        others.append(&mut lost.others);
+        // `mixed`: `crate_too` đã nói nhánh kia là crate.
+        if gated && !mixed {
+            others.push(lost.arm());
+        }
+        for arm in others {
+            if out.others.len() < MAX_ARMS && out.arms().all(|known| known.written() != arm.written()) {
+                out.others.push(arm);
+            }
+        }
         if let Some(cfg) = shared {
             out.cfg = cfg;
             out.gated = None;
@@ -1159,7 +1240,7 @@ fn walk_joined(toks: &[Token]) -> Walked {
                 // `mod k { … }` viết ở cả hai nhánh `cfg`: chỉ đọc được một.
                 let split = is_punct(toks, after, '{') && scopes.modules.contains_key(&path);
                 let wrapped = scopes.wrapped().then(|| scopes.paths[scopes.module()].clone());
-                let target = Target { path: path.clone(), used: false, cfg, gated, crate_too: false, wrapped, split, rooted: false };
+                let target = Target { path: path.clone(), used: false, cfg, gated, crate_too: false, wrapped, split, rooted: false, others: Vec::new() };
                 let public = is_public(toks, i);
                 scopes.declare(name, public, Some(target.clone()));
                 i = after;
@@ -1242,6 +1323,7 @@ fn walk_joined(toks: &[Token]) -> Walked {
                     wrapped: None,
                     split: false,
                     rooted: leaf.rooted && !leaf.external,
+                    others: Vec::new(),
                 };
                 if wrapped.is_some() {
                     let hoisted = Target { cfg: outer.clone(), wrapped: wrapped.clone(), ..target.clone() };
@@ -1267,7 +1349,7 @@ fn walk_joined(toks: &[Token]) -> Walked {
     // Tra tên sau khi đọc hết file: item trong Rust dùng được trước chỗ khai.
     let direct = uses
         .into_iter()
-        .filter_map(|u| u.through_name(&scopes))
+        .flat_map(|u| u.through_name(&scopes))
         .chain(direct.into_iter().flat_map(|d| d.imports(&scopes)))
         .collect();
     Walked { leaves: out, direct, scopes, renamed_crates, rules, macro_use }
@@ -1300,7 +1382,7 @@ impl Direct {
                 vec![Import { globs, macros_in, ..Import::local(format!("::{}", self.path), self.line) }]
             }
             Found::Local => Vec::new(),
-            Found::Name(target, when, _) => {
+            Found::Name(target, when, home) => {
                 let via = target.used.then(|| target.path.clone());
                 let mut out = vec![Import { via, ..Import::local(format!("{}::{rest}", target.path), self.line) }];
                 // `#[cfg(test)] use crate::mock::redis;`: ở cấu hình kia `redis`
@@ -1316,6 +1398,11 @@ impl Direct {
                         (When::Always, None) => {}
                     }
                 }
+                out.extend(Chain::arms(target, scopes, home).into_iter().map(|(arm, _)| {
+                    let written = arm.written();
+                    let spec = format!("{written}::{rest}");
+                    Import { via: arm.used.then_some(written), other_arm: true, ..Import::local(spec, self.line) }
+                }));
                 out
             }
         }
@@ -1323,20 +1410,33 @@ impl Direct {
 
     /// Đường dẫn của một câu `use` mở đầu bằng tên đã có trong phạm vi. `via`
     /// là chính câu đó như nó được viết, để không báo hai lần cùng một đích.
-    fn through_name(self, scopes: &Scopes) -> Option<Import> {
-        let (first, rest) = self.path.split_once("::")?;
+    fn through_name(self, scopes: &Scopes) -> Vec<Import> {
+        let Some((first, rest)) = self.path.split_once("::") else { return Vec::new() };
         if matches!(first, "crate" | "self" | "super") {
-            return None;
+            return Vec::new();
         }
-        let Found::Name(target, _, home) = scopes.find(self.scope, first) else { return None };
+        let Found::Name(target, _, home) = scopes.find(self.scope, first) else { return Vec::new() };
         // `use log::log;` tự đặt tên `log`: đoạn đầu vẫn là crate.
         if target.path == self.path || target.path == first {
-            return None;
+            return Vec::new();
         }
+        let import = |path: &str, rooted: bool, scope: usize| {
+            let leaf = Leaf { path: format!("{path}::{rest}"), line: self.line, rooted, scope, ..Leaf::default() };
+            Import { via: Some(self.path.clone()), ..leaf.import(scopes) }
+        };
         let chain = Chain::of(target, scopes, home);
-        let path = format!("{}::{rest}", chain.last);
-        let leaf = Leaf { path, line: self.line, rooted: chain.rooted, scope: chain.scope, ..Leaf::default() };
-        Some(Import { via: Some(self.path), ..leaf.import(scopes) })
+        let mut out = vec![import(&chain.last, chain.rooted, chain.scope)];
+        let arms = Chain::arms(target, scopes, home);
+        for (arm, scope) in &arms {
+            out.push(Import { other_arm: true, ..import(&arm.path, arm.rooted, *scope) });
+            // Như câu `use` khi tên chỉ có nhánh này, để bước phân giải lần tiếp nếu
+            // nhánh lại trỏ tới một tên trung gian: `use crate::prelude::k;`.
+            if !arm.rooted && matches!(arm.path.split("::").next(), Some("crate" | "self" | "super")) {
+                let (shadow, shadowed_by) = (Shadow::Always, Some(arm.written()));
+                out.push(Import { shadow, shadowed_by, other_arm: true, ..Import::local(self.path.as_str(), self.line) });
+            }
+        }
+        out
     }
 }
 

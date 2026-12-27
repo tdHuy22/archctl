@@ -657,9 +657,14 @@ cảnh báo: mọi import tuyệt đối thành gói bên thứ ba.
   `src/api/x.rs`. Vì vậy có thể báo nhầm khi `api` ở đó thật ra là module khác,
   như một mock. Không lần: `k::api::x::y()` viết thẳng khi `k` là `mod` viết lồng chỉ
   re-export `api`. Tên khai trong một nhánh của `cfg_if!` cũng được dùng cho nhánh
-  khác của cùng macro. Một tên trỏ hai nơi theo `cfg`, như `#[cfg(unix)] use
-  crate::sys as k; #[cfg(windows)] use ::winapi as k;`, thì đường dẫn sau đó qua `k`
-  chỉ tính theo câu viết sau: ở đây phụ thuộc tới `sys/x.rs` của `k::x::f()` không được báo.
+  khác của cùng macro.
+- **Rust: một tên trỏ nhiều nơi theo `cfg` thì tính hết.** Với `#[cfg(unix)] use
+  crate::sys as k; #[cfg(windows)] use ::winapi as k;`, `k::x::f()` là phụ thuộc tới cả
+  `sys/x.rs` lẫn crate `winapi`, kể cả khi `k` khai ở file khác rồi được re-export.
+  archctl không đánh giá điều kiện: hai tên cùng chia theo một `cfg` cho ra cả tổ hợp
+  không bao giờ biên dịch cùng nhau (`#[cfg(a)] use crate::p::k;` với `k` trong `p` cũng
+  chia theo `a`), và nhánh `#[cfg(any())]` vẫn được tính. Giữ tối đa 33 nhánh cho một tên
+  và 64 đường dẫn cho một chỗ dùng; quá số đó thì phần thừa không được báo.
 
 ## Phạm vi quét
 

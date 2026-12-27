@@ -388,7 +388,7 @@ fn check_with(
         symbol_scanned += 1;
         let src = scan::source_view(path, &src);
         let scan = lang.scan_file(path, &src, &needle_set, &as_refs(&table_needles));
-        let mut told = Told::new();
+        let mut told = Told::default();
         let place = Place { lang, path, from };
         for import in &scan.imports {
             // Module không có mã Python nào trong repo có thể là module mở
@@ -403,7 +403,7 @@ fn check_with(
         for r in &scan.refs {
             let Some(spec) = resolver.java_ref(path, r) else { continue };
             let before = report.violations.len();
-            inspect(&resolver, doc, &place, &r.import(&spec), &mut Told::new(), &mut report);
+            inspect(&resolver, doc, &place, &r.import(&spec), &mut Told::default(), &mut report);
             // Dòng này không có câu import nào: nói rõ để người sửa không đi tìm.
             for v in &mut report.violations[before..] {
                 v.spec.push_str(" (không qua import)");
@@ -2201,9 +2201,16 @@ struct Place<'a> {
     from: &'a str,
 }
 
-/// Rust: đường dẫn viết thẳng → các đích đã báo trong file đang đọc. Cùng một
-/// đường dẫn ở hai module có thể ra hai đích, nên bộ quét đưa cả hai.
-type Told = HashMap<String, Vec<(Resolved, Vec<String>)>>;
+/// Rust: những gì đã báo trong file đang đọc.
+#[derive(Default)]
+struct Told {
+    /// Đường dẫn viết thẳng → các đích. Cùng một đường dẫn ở hai module có thể ra
+    /// hai đích, nên bộ quét đưa cả hai.
+    direct: HashMap<String, Vec<(Resolved, Vec<String>)>>,
+    /// Rust: `(dòng, component đích)` đã xét. Hai nhánh `cfg` của một tên có thể
+    /// cùng dẫn tới một chỗ.
+    lines: HashSet<(usize, String)>,
+}
 
 ///
 /// Trả về những module mà import này nạp nhưng repo không có mã Python nào
@@ -2229,7 +2236,7 @@ fn inspect(
     }
     let (submodules, natives) = resolver.import_targets(lang, path, import, &base);
     if lang == Lang::Rust && import.spec.starts_with("::") {
-        let seen = told.entry(import.spec.clone()).or_default();
+        let seen = told.direct.entry(import.spec.clone()).or_default();
         let found = (base.clone(), submodules.clone());
         if seen.contains(&found) {
             return natives;
@@ -2285,8 +2292,11 @@ fn inspect(
         }
         // Trỏ vào `mod` viết lồng trong file: không có file đích, không có
         // cạnh, và không có gì để báo.
-        Resolved::Internal => return natives,
+        Resolved::Internal if submodules.is_empty() => return natives,
+        Resolved::Internal => {}
     }
+    // Đích của chính import; còn lại là đích ở nhánh `cfg` khác hay module con.
+    let own = if import.other_arm { 0 } else { targets.len() };
     for sub in submodules {
         if let Some(name) = owners_of(doc, &sub).first()
             && !targets.contains(name)
@@ -2295,8 +2305,11 @@ fn inspect(
         }
     }
 
-    for to in targets {
+    for (at, to) in targets.into_iter().enumerate() {
         if to == from {
+            continue;
+        }
+        if lang == Lang::Rust && !told.lines.insert((import.line, to.clone())) && at >= own {
             continue;
         }
         pulled_in(

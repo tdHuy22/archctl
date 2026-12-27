@@ -93,6 +93,9 @@ pub struct Import {
     pub passes: Vec<String>,
     /// Rust: tên đó có hai đường dẫn ở hai nhánh `cfg`; `shadowed_by` là một.
     pub split: bool,
+    /// Rust: đi theo một nhánh `cfg` khác của một tên trỏ nhiều nơi. Import không có
+    /// cờ này đi theo nhánh kia, nên đích trùng nhau trên một dòng chỉ báo một lần.
+    pub other_arm: bool,
     /// Rust: `extern crate a;`, nên `a` là crate dù có module nào trùng tên.
     pub external: bool,
     /// Rust: `use ::a::b`. Từ edition 2018, `a` cũng chắc chắn là crate.

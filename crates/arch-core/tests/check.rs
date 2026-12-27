@@ -842,6 +842,68 @@ fn rust_nhieu_cau_use_noi_nhau() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Một tên khai ở nhiều nhánh `cfg`: mỗi nhánh là một phụ thuộc, dù viết theo thứ
+/// tự nào, và mỗi dòng chỉ báo một lần.
+#[test]
+fn rust_mot_ten_hai_nhanh_cfg() {
+    let law = "component A at src/a.rs @human #accepted\n\
+               component X at src/net/x.rs @human #accepted\n\
+               deny A -> X @human #accepted\n";
+    let arms = [
+        "#[cfg(unix)] pub use crate::net as k; #[cfg(windows)] pub use ::winapi as k;",
+        "#[cfg(windows)] pub use ::winapi as k; #[cfg(unix)] pub use crate::net as k;",
+        "#[cfg(not(test))] pub use crate::net as k; #[cfg(test)] pub use crate::mock as k;",
+        "#[cfg(test)] pub use crate::mock as k; #[cfg(not(test))] pub use crate::net as k;",
+        "#[cfg(a)] pub use crate::net as k; #[cfg(b)] pub use crate::mock as k; #[cfg(c)] pub use ::winapi as k;",
+        "cfg_if::cfg_if! { if #[cfg(windows)] { pub use winapi as k; } else { pub use crate::net as k; } }",
+    ];
+    // `(a.rs, các dòng bị báo)`; tên `k` khai ở chính file, ở module khác, ở gốc.
+    let cases = [
+        ("ARMS\nfn f() { k::x::Y; }", vec![2]),
+        ("ARMS\nuse k::x::Y;", vec![2]),
+        ("ARMS\nuse k::x;\nuse x::Y;", vec![2, 3]),
+        ("ARMS\nfn f() { use k::x::Y; }", vec![2]),
+        ("ARMS\nmod t { use super::k; use k::x::Y; }", vec![2]),
+        ("ARMS\nmod t { use super::*; fn f() { k::x::Y; } }", vec![2]),
+        ("use crate::pre::k;\nuse k::x::Y;", vec![2]),
+        ("use crate::pre::k;\nfn f() { k::x::Y; }", vec![2]),
+        ("use crate::pre::*;\nfn f() { k::x::Y; }", vec![2]),
+        ("use crate::k;\nuse k::x::Y;", vec![2]),
+        ("use crate::Y;", vec![1]),
+        ("ARMS\npub use k as j;\nmod t { use super::j; use j::x::Y; }", vec![3]),
+        ("ARMS\n#[cfg(a)] use k as j; #[cfg(not(a))] use crate::mock as j;\nfn f() { use j::x::*; }", vec![3]),
+        // Một nhánh trỏ tới tên trung gian ở file khác.
+        ("#[cfg(a)] use crate::pre::one as j;\n#[cfg(not(a))] use crate::mock as j;\nuse j::x::Y;", vec![3]),
+        ("#[cfg(not(a))] use crate::mock as j;\n#[cfg(a)] use crate::pre::k as j;\nfn f() { use j::x::*; }", vec![3]),
+        // `sys` lại chia nhánh lần nữa.
+        ("use crate::sys::unix;\nuse unix::m;\nuse m::x::Y;", vec![3]),
+    ];
+    let mut wrong = Vec::new();
+    for arm in arms {
+        for (a, lines) in &cases {
+            let item = "#[cfg(windows)] pub use ::winapi::Y; #[cfg(unix)] pub use net::x::Y;";
+            let lib = format!("mod a; mod pre; mod sys; mod nix; mod mock; pub mod net;\n{arm}\n{item}\n");
+            let (a, pre) = (a.replace("ARMS", arm), format!("{arm}\npub use crate::net as one;\n"));
+            let files = [
+                ("Cargo.toml", "[package]\nname = \"app\"\nedition = \"2021\"\n[dependencies]\nwinapi = \"1\"\n"),
+                ("src/lib.rs", lib.as_str()),
+                ("src/a.rs", a.as_str()),
+                ("src/pre.rs", pre.as_str()),
+                ("src/sys.rs", "#[cfg(windows)] pub use ::winapi as unix;\n#[cfg(unix)] pub use crate::nix as unix;\n"),
+                ("src/nix.rs", "#[cfg(linux)] pub use crate::net as m;\n#[cfg(macos)] pub use crate::mock as m;\n"),
+                ("src/mock.rs", "pub mod x { pub struct Y; }\n"),
+                ("src/net/mod.rs", "pub mod x;\n"),
+                ("src/net/x.rs", "pub struct Y;\n"),
+            ];
+            let got: Vec<usize> = vi_pham("rust-hai-nhanh", &files, law).into_iter().map(|(_, _, line)| line).collect();
+            if got != *lines {
+                wrong.push(format!("{arm} | {a}: {got:?}, cần {lines:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Module `src/redis` cùng tên với crate `redis`: tên trong phạm vi là module thì
 /// mọi đường dẫn đi qua nó là module, kể cả khi không lần được tới nơi.
 #[test]
