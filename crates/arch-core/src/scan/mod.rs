@@ -83,9 +83,11 @@ pub struct Import {
     pub macros_in: Vec<String>,
     /// Rust: đoạn đầu trùng một tên khác trong phạm vi.
     pub shadow: Shadow,
-    /// Rust, với [`Shadow::Always`]: đường dẫn mà tên kia đại diện. Nó có thể là
-    /// một hàm: `use crate::s::redis;` không che crate `redis` trong `use redis::X`.
+    /// Rust, khi `shadow` là một tên có đường dẫn: đường dẫn đó. Nó có thể là một
+    /// hàm: `use crate::s::redis;` không che crate `redis` trong `use redis::X`.
     pub shadowed_by: Option<String>,
+    /// Rust: tên đó có hai đường dẫn ở hai nhánh `cfg`; `shadowed_by` là một.
+    pub split: bool,
     /// Rust: `extern crate a;`, nên `a` là crate dù có module nào trùng tên.
     pub external: bool,
     /// Rust: `use ::a::b`. Từ edition 2018, `a` cũng chắc chắn là crate.
@@ -604,7 +606,7 @@ pub fn rust_bindings(src: &str) -> Vec<(String, String)> {
     rustlang::bindings(&lexer::lex(src, &Lang::Rust.config()))
 }
 
-pub use rustlang::{MacroCall, MacroRules, Module, ModuleName, ModuleNames};
+pub use rustlang::{MacroCall, MacroRules, Module, ModuleName, ModuleNames, UNKNOWN_GLOB};
 pub use rustmacro::{FILE_FUEL as MACRO_FUEL, MacroDef, REPO_FUEL as REPO_MACRO_FUEL};
 
 /// Tên mà một lời gọi macro đưa vào module chứa nó, khi khai triển theo `def`.

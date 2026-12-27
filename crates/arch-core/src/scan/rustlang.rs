@@ -71,13 +71,14 @@ impl Leaf {
         match scopes.find(self.scope, first) {
             // `use log::log;` tự đặt tên `log`: đoạn đầu vẫn là crate.
             Found::Name(t, _) if t.path.split("::").next() == Some(first) => import,
-            Found::Name(t, when) if when != When::Always || t.gated.is_some() => {
-                Import { shadow: Shadow::Sometimes, ..import }
+            Found::Name(t, when) => {
+                let import = Import { shadowed_by: Some(t.path.clone()), split: t.split, ..import };
+                match &t.wrapped {
+                    _ if when != When::Always || t.gated.is_some() => Import { shadow: Shadow::Sometimes, ..import },
+                    Some(module) => Import { shadow: Shadow::Wrapped, macros_in: vec![module.clone()], ..import },
+                    None => Import { shadow: Shadow::Always, ..import },
+                }
             }
-            Found::Name(Target { wrapped: Some(module), .. }, _) => {
-                Import { shadow: Shadow::Wrapped, macros_in: vec![module.clone()], ..import }
-            }
-            Found::Name(t, _) => Import { shadow: Shadow::Always, shadowed_by: Some(t.path.clone()), ..import },
             Found::Local => Import { shadow: Shadow::Always, ..import },
             Found::Outside(globs, macros_in) => Import { globs, macros_in, ..import },
         }
@@ -120,6 +121,8 @@ pub struct ModuleName {
     /// Có `pub`, kể cả `pub(crate)`. Không thì chỉ module con thấy.
     pub public: bool,
     pub when: When,
+    /// Còn một đường dẫn khác ở nhánh `cfg` khác.
+    pub split: bool,
 }
 
 /// Tên của một module có thân nằm trong file.
@@ -192,7 +195,8 @@ pub fn module_names(toks: &[Token]) -> ModuleNames {
                 .into_iter()
                 .map(|(name, e)| {
                     let when = e.target.as_ref().map_or(When::Always, |t| t.when(&name));
-                    (name, ModuleName { path: e.target.map(|t| t.path), public: e.public, when })
+                    let split = e.target.as_ref().is_some_and(|t| t.split);
+                    (name, ModuleName { path: e.target.map(|t| t.path), public: e.public, when, split })
                 })
                 .collect();
             let calls = std::mem::take(&mut scopes.calls[at])
@@ -344,6 +348,8 @@ struct Target {
     /// Khai trong một macro bọc ngoài của module này. Macro đó có thể tự thêm
     /// `#[cfg(test)]`; xem [`Shadow::Wrapped`].
     wrapped: Option<String>,
+    /// Gộp từ hai bản khai có đường dẫn khác nhau.
+    split: bool,
 }
 
 /// Điều kiện của một tên, chỉ đủ để so hai điều kiện: chữ của nó dài tuỳ ý, mà
@@ -405,6 +411,8 @@ impl Target {
         // `if #[cfg(x)] { extern crate redis; } else { mod redis { } }`.
         let mixed = gated && (old.path == name) != (new.path == name);
         let crate_too = mixed || old.crate_too || new.crate_too;
+        // `mod fill; use fill::fill;`: một module và một hàm, cả hai đều có.
+        let split = old.split || new.split || gated && old.path != new.path;
         let keep = if mixed { new.path == name } else { keep_old(&old, &new, covered) };
         let mut out = if keep { old } else { new };
         if let Some(cfg) = shared {
@@ -412,6 +420,7 @@ impl Target {
             out.gated = None;
         }
         out.crate_too = crate_too;
+        out.split = split;
         out
     }
 }
@@ -1082,8 +1091,10 @@ fn walk_joined(toks: &[Token]) -> Walked {
                 if has_attribute(toks, i, "macro_use") {
                     macro_use.insert(path.clone());
                 }
+                // `mod k { … }` viết ở cả hai nhánh `cfg`: chỉ đọc được một.
+                let split = is_punct(toks, after, '{') && scopes.modules.contains_key(&path);
                 let wrapped = scopes.wrapped().then(|| scopes.paths[scopes.module()].clone());
-                let target = Target { path: path.clone(), used: false, cfg, gated, crate_too: false, wrapped };
+                let target = Target { path: path.clone(), used: false, cfg, gated, crate_too: false, wrapped, split };
                 let public = is_public(toks, i);
                 scopes.declare(name, public, Some(target.clone()));
                 i = after;
@@ -1157,7 +1168,15 @@ fn walk_joined(toks: &[Token]) -> Walked {
             leaf.rooted |= rooted;
             leaf.scope = scopes.current();
             if let Some(name) = &leaf.name {
-                let target = Target { path: leaf.path.clone(), used: true, cfg: cfg.clone(), gated, crate_too: false, wrapped: None };
+                let target = Target {
+                    path: leaf.path.clone(),
+                    used: true,
+                    cfg: cfg.clone(),
+                    gated,
+                    crate_too: false,
+                    wrapped: None,
+                    split: false,
+                };
                 if wrapped.is_some() {
                     let hoisted = Target { cfg: outer.clone(), wrapped: wrapped.clone(), ..target.clone() };
                     scopes.declare_in_module(name, public, Some(hoisted));
@@ -1327,6 +1346,11 @@ fn from_file_module(path: &str, inline: &[&str]) -> String {
     let path = match path.match_indices("::").nth(MAX_SEGMENTS - 1) {
         Some((end, _)) => &path[..end],
         None => path,
+    };
+    // `self::super::a` là `super::a`.
+    let path = match path.strip_prefix("self::") {
+        Some(up) if up == "super" || up.starts_with("super::") => up,
+        _ => path,
     };
     if inline.is_empty() {
         return path.to_string();

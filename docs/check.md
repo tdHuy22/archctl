@@ -651,10 +651,12 @@ cảnh báo: mọi import tuyệt đối thành gói bên thứ ba.
   `#[macro_export]` luôn nằm ở gốc dù được định nghĩa ở đâu: cả hai trỏ về
   `lib.rs` thay vì nơi định nghĩa. `#[path = "…"]` không được đọc.
 - **Rust: tên trung gian.** `use crate::prelude::api; use api::x::Y;` được lần tới
-  `api/x.rs`. Không lần: `k::api::x::y()` viết thẳng khi `k` là `mod` viết lồng chỉ
-  re-export `api`. Module đặt bằng `#[path]` thì tra theo tên từ gốc crate. Một
-  đường dẫn xét tối đa 256 module, cả lần quét 1 triệu bước; quá đó thì dừng mà
-  không báo, chỉ gặp ở file sinh máy.
+  `api/x.rs`. Chỗ không lần được (module đặt bằng `#[path]`, `include!`, macro sinh
+  ra tên, một tên khai ở hai nhánh `cfg`, hơn 256 module cho một đường dẫn hay 1
+  triệu bước cho cả lần quét) thì tra theo tên từ gốc crate: `api::x` ra
+  `src/api/x.rs`. Vì vậy có thể báo nhầm khi `api` ở đó thật ra là module khác,
+  như một mock. Không lần: `k::api::x::y()` viết thẳng khi `k` là `mod` viết lồng chỉ
+  re-export `api`.
 
 ## Phạm vi quét
 

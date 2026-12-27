@@ -677,6 +677,110 @@ fn rust_use_qua_ten_da_nhap_van_la_phu_thuoc() {
     }
 }
 
+/// `mod fill; use fill::fill;`: module và hàm cùng tên. Cả hai đều có, không phải
+/// hai nhánh `cfg`.
+#[test]
+fn rust_module_va_ham_cung_ten() {
+    let law = "component Root at src/lib.rs, tests/t.rs @human #accepted\n\
+               component Fill at src/fill.rs, tests/fill.rs @human #accepted\n\
+               deny Root -> Fill @human #accepted\n";
+    for gate in ["", "#[cfg(unix)] "] {
+        let code = format!("{gate}mod fill;\n{gate}pub use fill::{{fill, refill}};\n");
+        let files = [
+            ("Cargo.toml", "[package]\nname = \"app\"\nedition = \"2021\"\n"),
+            ("src/lib.rs", code.as_str()),
+            ("src/fill.rs", "pub fn fill() {}\npub fn refill() {}\n"),
+            ("tests/t.rs", code.as_str()),
+            ("tests/fill.rs", "pub fn fill() {}\npub fn refill() {}\n"),
+        ];
+        let got = vi_pham("rust-module-va-ham", &files, law);
+        for file in ["src/lib.rs", "tests/t.rs"] {
+            assert!(got.iter().any(|v| v.0 == file && v.2 == 2), "{gate}{file}: {got:?}");
+        }
+    }
+}
+
+/// Không lần được tên trung gian (hai nhánh `cfg`, `#[path]`, macro, `include!`)
+/// thì tra theo tên từ gốc crate, không im lặng.
+#[test]
+fn rust_ten_dut_giua_duong_tra_theo_ten() {
+    let law = "component A at src/a.rs, src/os/** @human #accepted\n\
+               component X at src/api/x.rs @human #accepted\n\
+               external Api at api @human #accepted\n\
+               deny A -> X, Api @human #accepted\n";
+    const MOCK: &str = "mod api { pub mod x { pub struct Y; } }";
+    const GEN: &str = "macro_rules! g { ($i:ident) => { pub use crate::$i; } }\n";
+    const UNIX: &str = "#[cfg(unix)] #[path = \"os/unix.rs\"] mod imp;\n";
+    // `(thêm vào lib.rs, a.rs, prelude.rs, os/unix.rs, số vi phạm)`.
+    let mut cases: Vec<(&str, String, &str, &str, usize)> = Vec::new();
+    // Một tên khai ở hai nhánh `cfg`.
+    for (one, two) in [
+        ("#[cfg(not(test))] use crate::api;", format!("#[cfg(test)] {MOCK}")),
+        ("#[cfg(not(test))] use crate::api;", "#[cfg(test)] use crate::mock as api;".into()),
+        ("#[cfg(not(feature = \"m\"))] use crate::api;", "#[cfg(feature = \"m\")] use foo as api;".into()),
+    ] {
+        cases.push(("", format!("{one}\n{two}\nuse api::x::Y;"), "", "", 1));
+        cases.push(("", format!("{two}\n{one}\nuse api::x::Y;"), "", "", 1));
+    }
+    let through = "use crate::prelude::api;\nuse api::x::Y;";
+    cases.extend([
+        ("", through.into(), "#[cfg(not(test))] pub use crate::api;\n#[cfg(test)] pub mod api { pub mod x {} }", "", 1),
+        (
+            "#[cfg(a)] mod k { pub mod api {} }\n#[cfg(not(a))] mod k { pub use crate::api; }\n",
+            "use crate::k::api;\nuse api::x::Y;".into(),
+            "",
+            "",
+            1,
+        ),
+        // `#[path]`.
+        (UNIX, String::new(), "", "use super::api;\nuse api::x::Y;", 1),
+        (UNIX, String::new(), "", "use super::*;\nuse api::x::Y;", 1),
+        (UNIX, through.into(), "pub use crate::imp::api;", "pub use crate::api;", 1),
+        (UNIX, through.into(), "pub use crate::imp::*;", "pub use crate::api;", 1),
+        (UNIX, "use crate::imp;\nuse imp::api;\nuse api::x::Y;".into(), "", "pub use crate::api;", 1),
+        (UNIX, "use crate::imp::*;\nuse api::x::Y;".into(), "", "pub use crate::api;", 1),
+        (UNIX, "use crate::imp::api;\nmod t { use super::api; use api::x::Y; }".into(), "", "pub use crate::api;", 1),
+        // Macro và `include!`.
+        (GEN, through.into(), "g! { api }", "", 1),
+        ("", through.into(), "include!(\"names.in\");", "", 1),
+        // Đường vòng.
+        ("", "use self::super::api;\nuse api::x::Y;".into(), "", "", 1),
+        ("", "mod api { pub use crate::prelude::*; }\nuse api::x::Y;".into(), "pub use crate::api::*;", "", 1),
+        ("", "fn z() { mod k { pub use crate::api; } use k::api; use api::x::Y; }".into(), "", "", 1),
+        // Tên trung gian tới từ một glob.
+        ("", "use crate::prelude::*;\nuse api::x::Y;".into(), "pub mod api { pub use crate::api::x; }", "", 1),
+        ("", "use crate::prelude::*;\nuse api::x::Y;".into(), "mod i { pub use crate::*; }\npub use self::i::api;", "", 1),
+        (GEN, "mod m { pub use crate::prelude::api; }\nuse m::*;\nuse api::x::Y;".into(), "g! { api }", "", 1),
+        ("", "use crate::prelude::*;\nuse api::x::Y;".into(), "pub mod api { pub mod x { pub struct Y; } }", "", 0),
+        // Lần được, và không phải `src/api`.
+        ("", format!("{MOCK}\nuse api::x::Y;"), "", "", 0),
+        ("", format!("{MOCK}\nmod t {{ use super::api; use api::x::Y; }}"), "", "", 0),
+        ("", through.into(), "pub mod api { pub mod x { pub struct Y; } }", "", 0),
+    ]);
+    let mut wrong = Vec::new();
+    for (lib, a, prelude, unix, n) in &cases {
+        for dep in ["", "api-rs = \"1\"\n"] {
+            let cargo = format!("[package]\nname = \"app\"\nedition = \"2021\"\n[dependencies]\nfoo = \"1\"\n{dep}");
+            let lib = format!("{lib}pub mod api; mod a; mod prelude;\n#[cfg(test)] mod mock;\n");
+            let files = [
+                ("Cargo.toml", cargo.as_str()),
+                ("src/lib.rs", lib.as_str()),
+                ("src/a.rs", a.as_str()),
+                ("src/prelude.rs", prelude),
+                ("src/os/unix.rs", unix),
+                ("src/mock.rs", "pub mod x { pub struct Y; }\n"),
+                ("src/api/mod.rs", "pub mod x;\n"),
+                ("src/api/x.rs", "pub struct Y;\n"),
+            ];
+            let got = vi_pham("rust-dut-giua-duong", &files, law);
+            if got.len() != *n || got.iter().any(|v| v.1 != "X") {
+                wrong.push(format!("{dep}{a} | {prelude} | {unix}: {got:?}, cần {n}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// `md-5` gọi là `md5`: file `src/md5.rs` không che nó, trừ khi một glob thật sự
 /// đưa module đó vào.
 #[test]
