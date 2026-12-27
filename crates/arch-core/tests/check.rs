@@ -305,11 +305,75 @@ fn rust_ten_toi_tu_glob_duoc_lan_ra() {
         ("src/a.rs", "Md5", 4),
         ("src/c.rs", "Http", 3),
         ("src/c.rs", "LogCrate", 4),
-        // `use serde::*` có thể đưa `md5` vào: không biết thì không kết luận.
+        // `use serde::*` không đọc được, nhưng gói có khai `md-5`.
+        ("src/d.rs", "Md5", 2),
         ("src/e.rs", "Md5", 2),
     ];
     let want: Vec<_> = want.iter().map(|(f, t, l)| (f.to_string(), t.to_string(), *l)).collect();
     assert_eq!(vi_pham("rust-glob", &files, law), want);
+}
+
+/// Glob không đọc được thì `Cargo.toml` phân xử: có gói nào mang tên gần giống
+/// thì là crate đó, không thì không kết luận.
+#[test]
+fn rust_glob_ngoai_doi_chieu_voi_cargo() {
+    let law = "component A at src/a.rs @human #accepted\n\
+               external X at md5 @human #accepted\n\
+               external Y at crypto @human #accepted\n\
+               deny A -> X, Y @human #accepted\n";
+    let mut wrong = Vec::new();
+    for (dep, n) in [("md-5", 1), ("md5", 1), ("rust-crypto", 1), ("crypto-rs", 1), ("serde", 0), ("md-55", 0), ("cryptography", 0)] {
+        let cargo = format!("[package]\nname = \"app\"\nedition = \"2021\"\n[dependencies]\n{dep} = \"1\"\n");
+        let files = [
+            ("Cargo.toml", cargo.as_str()),
+            ("src/lib.rs", "mod a;\n"),
+            ("src/a.rs", "use serde::*;\nfn f() { md5::compute(); crypto::x(); }\n"),
+        ];
+        let got = vi_pham("rust-glob-ngoai", &files, law).len();
+        if got != n {
+            wrong.push(format!("{dep}: {got}, cần {n}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// `gen!{redis}` có thể sinh ra `mod redis`: không báo là crate `redis`, trừ
+/// khi gói khai nó. `mod` trong thân hàm thì chỉ hàm đó thấy.
+#[test]
+fn rust_ten_module_do_macro_sinh_ra() {
+    let law = "component A at src/a.rs, src/b.rs @human #accepted\n\
+               external Redis at redis @human #accepted\n\
+               deny A -> Redis @human #accepted\n";
+    let dep = "[dependencies]\nredis = \"1\"\n";
+    let mut wrong = Vec::new();
+    for (m, dep, n) in [
+        ("gen! { redis }", "", 0),
+        ("gen!(kafka, pub redis);", "", 0),
+        ("gen! { redis => \"x\" }", "", 0),
+        ("macro_rules! g { () => { pub mod redis { pub fn x() {} } } }", "", 0),
+        ("cfg_if! { if #[cfg(x)] { pub mod redis { pub fn x() {} } } }", "", 0),
+        ("gen! { redis }", dep, 2),
+        // Không phải chỗ đặt tên module.
+        ("gen! { fn y() { let redis = 1; } }", "", 2),
+        ("lazy! { static ref C: u8 = redis::open(); }", "", 3),
+        ("fn y() { mod redis { pub fn x() {} } redis::x(); }", "", 2),
+        ("fn y() { gen! { redis } }", "", 2),
+        ("fn y(a: [u8; 3]) { cfg! { mod redis {} } }", "", 2),
+    ] {
+        let cargo = format!("[package]\nname = \"app\"\nedition = \"2021\"\n{dep}");
+        let a = format!("{m}\nfn z() {{ redis::x(); }}\n");
+        let files = [
+            ("Cargo.toml", cargo.as_str()),
+            ("src/lib.rs", "mod a;\nmod b;\n"),
+            ("src/a.rs", a.as_str()),
+            ("src/b.rs", "use crate::a::*;\nfn z() { redis::x(); }\n"),
+        ];
+        let got = vi_pham("rust-gen", &files, law).len();
+        if got != n {
+            wrong.push(format!("{m} {dep}: {got}, cần {n}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Edition 2015: `::b::f()` tính từ gốc crate. Từ 2018 thì `b` là crate.

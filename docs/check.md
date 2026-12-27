@@ -35,6 +35,9 @@ Giờ chuỗi thường và char literal **dừng ở cuối dòng**, trừ khi 
 của Rust được bắc qua dòng. Một dấu nháy lạc — chữ trong JSX như
 `<h1>I'm not a pretzel!</h1>` (từng nuốt 386 dòng của `excalidraw-app/App.tsx`),
 regex sau `)` bị đọc thành phép chia — chỉ còn hỏng phần còn lại của dòng đó.
+Ở JS và TS, dấu nháy đứng liền sau một từ không phải từ khoá (`it's`) không mở
+chuỗi nữa. Trong `${…}` của template, dấu nháy không đóng trên dòng (`'tis`)
+cũng vậy: trước đây nó nuốt chỗ đóng của template, và mọi `import` phía sau.
 
 Rồi từng chỗ châm ngòi tìm được trên repo thật được sửa tận gốc:
 
@@ -367,7 +370,8 @@ chỗ như vậy. Luật đọc:
 | `::b::f()` | crate `b`; edition 2015 mà không có crate đó thì là module `b` ở gốc |
 | `crate :: b :: f()`, `crate::/* c */b` | như khi viết liền |
 | `a::b`, `a` không có ở đâu trong những chỗ trên | crate `a`, dù `Cargo.toml` không khai đúng tên: `md-5` gọi là `md5` |
-| `a::b`, phạm vi có glob không đọc được (`use serde::*`) | **không tính, không báo**: `a` có thể tới từ glob đó |
+| `a::b`, phạm vi có glob không đọc được (`use serde::*`) | crate `a` khi `Cargo.toml` khai một gói tên gần giống: khác nhau ở `-`, `_`, hay ở `rust-`, `rs-`, `-rust`, `-rs`. Không có gói nào như vậy thì **không tính, không báo**: `a` có thể tới từ glob đó |
+| `redis::f()` khi file, hay module mà glob trỏ tới, có `gen! { redis }` | như dòng trên: macro có thể sinh ra `mod redis` |
 | `pub(in crate::a)`, `u32::MAX`, `#[rustfmt::skip]` | không phải phụ thuộc |
 
 Tên tra theo phạm vi: tên nhập trong `mod tests` hay trong một hàm khác không
@@ -375,9 +379,17 @@ che được crate ở chỗ đang đọc. Mỗi đường dẫn ghi một lần
 tiên gặp. Đường dẫn trong thân macro cũng được đọc.
 
 Glob trỏ vào `mod` viết lồng (`pub mod prelude { … }`) thì chỉ lấy tên của `mod`
-đó. `mod x;` nằm trong macro như `cfg_if!` vẫn là module con. Còn sót: tên module
-do chính macro sinh ra (`gen!{redis}`) không thấy được, nên `redis::f()` tới qua
-glob bị đọc là crate `redis`; chỉ báo nhầm khi luật có `external` trùng tên đó.
+đó. `mod x` nằm trong macro như `cfg_if!` vẫn là module con; nằm trong thân hàm
+thì chỉ hàm đó thấy.
+
+Còn sót, vì archctl không chạy macro và không đọc mã của gói ngoài:
+
+- `gen! { redis }` mà `Cargo.toml` cũng khai `redis`: `redis::f()` được tính là
+  crate, dù macro có thể đã sinh ra module trùng tên.
+- Tên module mà macro tự ghép (`paste!`) không đọc được, nên bị coi là crate;
+  chỉ báo nhầm khi luật có `external` trùng tên.
+- Gói có tên thư viện khác hẳn tên gói, dùng trong phạm vi có glob của gói
+  ngoài, hay trùng một tên viết trong macro: không báo.
 
 Hai chỗ đọc mã đi kèm, vì thiếu chúng thì bản sửa trên sinh cạnh giả:
 

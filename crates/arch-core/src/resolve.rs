@@ -797,6 +797,7 @@ impl Resolver {
                     None => Resolved::Internal,
                 };
             }
+            unknown |= names.generated.contains(name);
             for (next, public) in &module.globs {
                 if !*public && !inside {
                     continue;
@@ -817,7 +818,7 @@ impl Resolver {
             return self.rust(&root, &format!("{real}::{rest}"));
         }
         match self.rust(importer, &import.spec) {
-            Resolved::Internal if !unknown => Resolved::Package(name.to_string()),
+            Resolved::Internal if !unknown || self.near_crate(importer, name) => Resolved::Package(name.to_string()),
             found => found,
         }
     }
@@ -1140,6 +1141,24 @@ impl Resolver {
         let yes = names.contains(name);
         self.rust_deps.borrow_mut().insert(src, names);
         yes
+    }
+
+    /// `Cargo.toml` khai một gói mang tên gần giống `name`: thư viện của `md-5`
+    /// tên `md5`, của `rust-crypto` tên `crypto`. Tên thư viện chỉ có trong mã
+    /// nguồn của gói đó nên đây là đoán, chỉ dùng khi `name` cũng có thể tới từ
+    /// một glob không đọc được.
+    fn near_crate(&self, importer: &str, name: &str) -> bool {
+        let flat = |s: &str| s.replace('_', "");
+        self.names_crate(importer, name) || {
+            let wanted = flat(name);
+            self.rust_deps.borrow().get(&self.crate_src(importer)).is_some_and(|deps| {
+                deps.iter().any(|dep| {
+                    flat(dep) == wanted
+                        || ["rust_", "rs_"].iter().filter_map(|p| dep.strip_prefix(p)).any(|d| flat(d) == wanted)
+                        || ["_rust", "_rs"].iter().filter_map(|p| dep.strip_suffix(p)).any(|d| flat(d) == wanted)
+                })
+            })
+        }
     }
 
     /// Gói chứa `importer` dùng edition 2015: khai vậy, hay không khai gì.

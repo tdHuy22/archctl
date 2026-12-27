@@ -98,6 +98,8 @@ pub struct ModuleNames {
     /// `(tên mới, crate)` của `extern crate a as b;` ở tầng ngoài cùng. Trong
     /// file gốc thì tên mới dùng được ở cả crate.
     pub renamed_crates: Vec<(String, String)>,
+    /// Tên mà một macro trong file có thể sinh ra module: `gen! { redis }`.
+    pub generated: HashSet<String>,
 }
 
 /// Glob không biết đưa vào tên gì. Có nó thì bước phân giải không được kết luận
@@ -116,7 +118,7 @@ pub fn module_names(toks: &[Token]) -> ModuleNames {
             (path, Module { names, globs: std::mem::take(&mut scopes.globs[at]) })
         })
         .collect();
-    ModuleNames { modules, renamed_crates }
+    ModuleNames { modules, renamed_crates, generated: scopes.generated }
 }
 
 struct Walked {
@@ -141,12 +143,35 @@ struct Scopes {
     globs: Vec<Vec<(String, bool)>>,
     /// Đường dẫn của mỗi module có thân nằm trong file này → phạm vi của nó.
     modules: HashMap<String, usize>,
-    /// Tên của `mod x { }` nằm trong một khối: thân hàm, hay macro bọc ngoài
-    /// như `cfg_if!`. Không biết là cái nào, nên ngoài khối đó thì tên này
-    /// không chắc là crate.
-    loose: HashSet<String>,
+    kinds: Vec<Block>,
+    /// Tên mà macro có thể sinh ra module: `gen! { redis }`, hay `mod redis { }`
+    /// trong `macro_rules!`. Không biết chắc, nên tên này không chắc là crate.
+    generated: HashSet<String>,
     /// Nơi các glob của mỗi phạm vi dẫn tới, tính một lần khi cần.
     reach: Vec<OnceCell<Reach>>,
+}
+
+/// Cặp `{ }` mở một phạm vi là gì.
+#[derive(Clone, Copy, PartialEq)]
+enum Block {
+    Module,
+    Function,
+    /// `cfg_if! { … }`.
+    Macro,
+    /// Thân của `macro_rules!`.
+    Rules,
+    Other,
+}
+
+/// `mod x { }` ở đây thuộc về đâu.
+#[derive(PartialEq)]
+enum Home {
+    /// Module chứa nó, dù qua một macro bọc ngoài.
+    Module,
+    /// Chỉ khối này thấy.
+    Block,
+    /// Nơi gọi macro.
+    Caller,
 }
 
 #[derive(Default)]
@@ -189,7 +214,8 @@ impl Scopes {
             names: vec![HashMap::new()],
             globs: vec![Vec::new()],
             modules: HashMap::from([("self".to_string(), 0)]),
-            loose: HashSet::new(),
+            kinds: vec![Block::Module],
+            generated: HashSet::new(),
             reach: vec![OnceCell::new()],
         }
     }
@@ -200,10 +226,11 @@ impl Scopes {
 
     /// Quá [`MAX_SCOPES`] tầng thì dùng chung phạm vi đang mở, để việc tra tên
     /// không dài theo độ lồng của mã đối kháng.
-    fn enter(&mut self, module: bool) {
+    fn enter(&mut self, kind: Block) {
         let mut at = self.current();
         if self.open.len() < MAX_SCOPES {
-            self.outer.push((!module).then_some(at));
+            self.outer.push((kind != Block::Module).then_some(at));
+            self.kinds.push(kind);
             self.names.push(HashMap::new());
             self.globs.push(Vec::new());
             self.reach.push(OnceCell::new());
@@ -249,6 +276,24 @@ impl Scopes {
         self.outer[self.current()].is_some()
     }
 
+    fn home(&self) -> Home {
+        let mut at = self.current();
+        let mut found = Home::Block;
+        loop {
+            match self.kinds[at] {
+                Block::Rules => return Home::Caller,
+                Block::Function => return Home::Block,
+                Block::Macro => found = Home::Module,
+                Block::Module | Block::Other => {}
+            }
+            match self.outer[at] {
+                Some(outer) => at = outer,
+                None if at == self.current() => return Home::Module,
+                None => return found,
+            }
+        }
+    }
+
     fn find(&self, from: usize, name: &str) -> Found<'_> {
         let mut at = Some(from);
         let mut outside: Vec<String> = Vec::new();
@@ -268,7 +313,7 @@ impl Scopes {
                 }
             }
         }
-        if self.loose.contains(name) || outside.len() == MAX_GLOBS {
+        if self.generated.contains(name) || outside.len() == MAX_GLOBS {
             outside.push(UNKNOWN_GLOB.to_string());
         }
         Found::Outside(outside)
@@ -350,6 +395,56 @@ fn join_paths(toks: &[Token]) -> Cow<'_, [Token]> {
     Cow::Owned(out)
 }
 
+/// Dấu `{` ở `i` mở thân của một macro không.
+fn macro_block(toks: &[Token], i: usize) -> Option<Block> {
+    if i >= 2 && is_punct(toks, i - 1, '!') && next_word(toks, i - 2).is_some() {
+        return Some(Block::Macro);
+    }
+    (i >= 3 && is_punct(toks, i - 2, '!') && next_word(toks, i - 3) == Some("macro_rules")).then_some(Block::Rules)
+}
+
+/// Các tên đứng riêng trong ngoặc mở ở `open`, như `redis` trong `gen! { redis,
+/// pub kafka => "x" }`, và vị trí ngoặc đóng. Thân hàm trong đó thì bỏ qua: biến
+/// không phải tên module.
+fn macro_names(toks: &[Token], open: usize, out: &mut HashSet<String>) -> usize {
+    let mut level = 0usize;
+    let mut signature = false;
+    // Độ sâu ngay ngoài thân hàm đang đọc.
+    let mut body: Option<usize> = None;
+    let mut i = open;
+    while let Some(token) = toks.get(i) {
+        match &token.tok {
+            Tok::Punct(c @ ('{' | '(' | '[')) => {
+                if *c == '{' && std::mem::take(&mut signature) {
+                    body = body.or(Some(level));
+                }
+                level += 1;
+            }
+            Tok::Punct('}' | ')' | ']') => {
+                level -= 1;
+                if level == 0 {
+                    return i;
+                }
+                if body == Some(level) {
+                    body = None;
+                }
+            }
+            Tok::Word(w) if w == "fn" => signature = next_word(toks, i + 1).is_some(),
+            Tok::Word(w) if body.is_none() && !w.contains("::") && !w.starts_with(char::is_uppercase) => {
+                let starts = matches!(&toks[i - 1].tok, Tok::Punct('{' | '(' | '[' | ',' | ';'))
+                    || next_word(toks, i - 1) == Some("pub");
+                let ends = matches!(toks.get(i + 1).map(|t| &t.tok), Some(Tok::Punct('}' | ')' | ']' | ',' | ';' | ':' | '=' | '{')));
+                if starts && ends {
+                    out.insert(w.clone());
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    i
+}
+
 /// Câu ở `i` (`use`, `mod`) có `pub` hay `pub(…)` đứng trước không.
 fn is_public(toks: &[Token], i: usize) -> bool {
     if i >= 1 && next_word(toks, i - 1) == Some("pub") {
@@ -381,12 +476,18 @@ fn walk(toks: &[Token]) -> Walked {
     let mut depth = 0usize;
     // `mod tên { ... }` đang mở, kèm độ sâu ngoặc ngay bên ngoài nó.
     let mut inline: Vec<(String, usize)> = Vec::new();
+    // Đã thấy `fn tên`, chưa tới thân; số là độ sâu ngoặc vuông từ đó, vì
+    // `[u8; 3]` có `;` mà không hết khai báo.
+    let mut signature: Option<usize> = None;
+    // Hết macro ngoài cùng đang đọc.
+    let mut macro_end = 0;
     let mut i = 0;
     while i < toks.len() {
         let word = match &toks[i].tok {
             Tok::Punct('{') => {
                 depth += 1;
-                scopes.enter(false);
+                let function = signature.take().is_some();
+                scopes.enter(macro_block(toks, i).unwrap_or(if function { Block::Function } else { Block::Other }));
                 i += 1;
                 continue;
             }
@@ -400,11 +501,31 @@ fn walk(toks: &[Token]) -> Walked {
                 continue;
             }
             Tok::Word(word) => word.as_str(),
+            Tok::Punct(c) => {
+                signature = match (signature, c) {
+                    (Some(n), '[') => Some(n + 1),
+                    (Some(n), ']') => Some(n.saturating_sub(1)),
+                    (Some(0), ';') => None,
+                    (same, _) => same,
+                };
+                i += 1;
+                continue;
+            }
             _ => {
                 i += 1;
                 continue;
             }
         };
+        if word == "fn" && next_word(toks, i + 1).is_some() {
+            signature = Some(0);
+        }
+        if i >= macro_end
+            && is_punct(toks, i + 1, '!')
+            && ['{', '(', '['].iter().any(|c| is_punct(toks, i + 2, *c))
+            && scopes.home() == Home::Module
+        {
+            macro_end = macro_names(toks, i + 2, &mut scopes.generated);
+        }
         let names: Vec<&str> = inline.iter().map(|(n, _)| n.as_str()).collect();
         let start = out.len();
         let mut public = false;
@@ -432,14 +553,20 @@ fn walk(toks: &[Token]) -> Walked {
                     if is_punct(toks, i, ';') {
                         scopes.declare_in_module(name, public, target);
                     } else {
-                        scopes.loose.insert(name.to_string());
+                        match scopes.home() {
+                            Home::Module => scopes.declare_in_module(name, public, target),
+                            Home::Caller => {
+                                scopes.generated.insert(name.to_string());
+                            }
+                            Home::Block => {}
+                        }
                     }
                 }
                 if is_punct(toks, i, '{') {
                     if inline.len() < MAX_MODS {
                         inline.push((name.to_string(), depth));
                     }
-                    scopes.enter(true);
+                    scopes.enter(Block::Module);
                     scopes.modules.insert(path, scopes.current());
                     depth += 1;
                     i += 1;

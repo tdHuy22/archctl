@@ -125,6 +125,14 @@ const REGEX_AFTER_WORD: &[&str] = &[
     "else", "await",
 ];
 
+/// Sau các từ này (cùng [`REGEX_AFTER_WORD`]), một dấu nháy viết liền vẫn mở
+/// chuỗi: `from'./z'` của mã đã nén. Sau từ khác thì đó là chữ: `it's`.
+const STRING_AFTER_WORD: &[&str] = &[
+    "import", "from", "export", "default", "extends", "as", "is", "with", "assert", "satisfies", "instanceof",
+    "keyof", "readonly", "get", "set", "static", "async", "public", "private", "protected", "override", "abstract",
+    "declare", "accessor",
+];
+
 enum Prev {
     Nothing,
     Punct(char),
@@ -146,6 +154,8 @@ struct Lexer<'a> {
     fdepth: usize,
     /// Đã có một `${…}` đọc kỹ mà không thấy chỗ đóng.
     plain_templates: bool,
+    /// Trước vị trí này đã biết là không có `'`, rồi `"`, nào đóng được chuỗi.
+    unclosed: [usize; 2],
     /// Vị trí ngay sau từ vừa đọc. `f"..."` là f-string chỉ khi `f` liền nháy.
     word_end: usize,
     out: Vec<Token>,
@@ -162,6 +172,7 @@ pub fn lex(src: &str, cfg: &LexConfig) -> Vec<Token> {
             raw: false,
             fdepth: 0,
         plain_templates: false,
+        unclosed: [0; 2],
         word_end: usize::MAX,
         out: Vec::new(),
     };
@@ -220,6 +231,11 @@ impl Lexer<'_> {
                 continue;
             }
             if self.cfg.raw_hash_strings && matches!(c, 'r' | 'b' | 'c') && self.raw_string() {
+                continue;
+            }
+            if self.cfg.regex_literals && matches!(c, '"' | '\'') && self.quote_in_text(0) {
+                self.i += 1;
+                self.step(Prev::Punct(c));
                 continue;
             }
             if c == '"' || (c == '\'' && self.cfg.char_literals == CharLit::AsString) {
@@ -789,6 +805,48 @@ impl Lexer<'_> {
         1
     }
 
+    /// Dấu nháy ở đây đứng liền sau một từ, nên là chữ trong JSX
+    /// (`<p>it's</p>`), không mở chuỗi. Chỉ đúng cho JS và TS: Python có
+    /// `rb'…'`, C++ có `L'…'`. `from` là chỗ mã bắt đầu.
+    fn quote_in_text(&self, from: usize) -> bool {
+        const MAX_WORD: usize = 12;
+        let start = (from.max(self.i.saturating_sub(MAX_WORD))..self.i)
+            .rev()
+            .find(|&k| !is_ident_part(self.cs[k]))
+            .map_or(from.max(self.i.saturating_sub(MAX_WORD)), |k| k + 1);
+        let word: String = self.cs[start..self.i].iter().collect();
+        !word.is_empty() && !REGEX_AFTER_WORD.contains(&word.as_str()) && !STRING_AFTER_WORD.contains(&word.as_str())
+    }
+
+    /// Như [`Self::quote_in_text`], cho mã trong `${…}`; ở đó dấu nháy không
+    /// đóng trên dòng của nó (`<p>'tis</p>`) cũng là chữ.
+    ///
+    /// Ngoài `${…}` thì không suy vậy: một regex bị đọc thành phép chia, như
+    /// `['"`]`, sẽ mở một template nuốt hết file, còn đọc `'` tới cuối dòng thì
+    /// chỉ hỏng dòng đó. Trong `${…}` thì đọc hỏng đã có cách đọc lại.
+    fn stray_quote(&mut self, from: usize) -> bool {
+        if self.quote_in_text(from) {
+            return true;
+        }
+        let quote = self.cs[self.i];
+        let kind = usize::from(quote == '"');
+        if self.i < self.unclosed[kind] {
+            return true;
+        }
+        let mut at = self.i + 1;
+        while let Some(&c) = self.cs.get(at) {
+            match c {
+                '\\' if self.cs.get(at + 1) == Some(&'\r') && self.cs.get(at + 2) == Some(&'\n') => at += 3,
+                '\\' => at += 2,
+                '\n' => break,
+                c if c == quote => return false,
+                _ => at += 1,
+            }
+        }
+        self.unclosed[kind] = at;
+        true
+    }
+
     fn read_until(&mut self, quote: char) -> String {
         let multiline = self.cfg.multiline_strings && quote == '"';
         self.i += 1;
@@ -932,13 +990,14 @@ impl Lexer<'_> {
     fn plain_interpolation(&mut self) {
         let mut depth = 1;
         self.i += 2;
+        let from = self.i;
         while self.i < self.cs.len() && depth > 0 {
-            match self.cs[self.i] {
+            let quote = self.cs[self.i];
+            match quote {
                 '\n' => self.line += 1,
                 '{' => depth += 1,
                 '}' => depth -= 1,
-                '"' | '\'' => {
-                    let quote = self.cs[self.i];
+                '"' | '\'' if !self.stray_quote(from) => {
                     self.read_until(quote);
                     continue;
                 }
@@ -983,7 +1042,7 @@ impl Lexer<'_> {
                 }
                 (Some(In::Code(depth)), '}') => *depth -= 1,
                 (Some(In::Code(_)), '`') => stack.push(In::Template),
-                (Some(In::Code(_)), '"' | '\'') => {
+                (Some(In::Code(_)), '"' | '\'') if !self.stray_quote(from) => {
                     self.read_until(c);
                     last = self.i;
                     continue;

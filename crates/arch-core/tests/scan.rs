@@ -905,6 +905,48 @@ fn ts_dau_gach_cheo_trong_template_khong_phai_luc_nao_cung_la_regex() {
     }
 }
 
+/// Dấu nháy trong chữ của JSX không mở chuỗi: `it's` từng nuốt chỗ đóng của
+/// `${…}`, và mọi `import` phía sau mất theo.
+#[test]
+fn ts_dau_nhay_trong_chu_jsx_khong_mo_chuoi() {
+    let mut wrong = Vec::new();
+    for q in [
+        "`${<p>it's</p>}`",
+        "`${r(<p>it's</p>)} x`",
+        "`${<p>'tis</p>}`",
+        "`${<p>the '90s</p>}`",
+        "`${<p>it's {n} o'clock</p>}`",
+        "`${<p>5\" wide</p>}`",
+        "`${a ? <p>it's</p> : `b ${<i>I'm</i>}`}`",
+        // Ngoài template: nháy lạc nuốt dấu mở template, và nhịp lệch từ đó.
+        "<p>it's {`a\n${b}`}</p>",
+        "<p>I'm {a ? `x\n` : 'y'}</p>",
+        // Ngược lại: đúng là chuỗi, dù đứng sát một từ khoá.
+        "`${(()=>{ switch (a) { case'}': return'`' } })()}`",
+        "`${a in'}'}`",
+        "`${typeof'}`'}`",
+        "`${a > '}'}`",
+        "`${a['}']}`",
+        "if (a) /['\"`]/.test(b)",
+        "`${'a\\\n}'}`",
+    ] {
+        let src = format!("const q = {q}\nimport a from './z'\n");
+        let got = Lang::TypeScript.imports(&src);
+        let got: Vec<_> = got.iter().map(|i| (i.spec.as_str(), i.line)).collect();
+        if got != [("./z", 2 + q.matches('\n').count())] {
+            wrong.push(format!("{q}: {got:?}"));
+        }
+        // File cụt ở đâu cũng không sập.
+        for (end, _) in src.char_indices() {
+            Lang::TypeScript.imports(&src[..end]);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    for src in ["import\"./z\"", "import{a}from\"./z\"", "export*from\"./z\"", "import a,{b}from\"./z\"", "import'./z'", "import a from'./z'", "export * from'./z'", "const {a}=await import('./z')"] {
+        assert_eq!(Lang::TypeScript.imports(src).len(), 1, "{src}");
+    }
+}
+
 /// Mỗi tên tra qua mọi glob, mỗi `/` dò tới hết dòng: hai chỗ dễ thành bậc hai.
 #[test]
 fn doi_khang_nhieu_glob_va_gach_cheo() {
@@ -916,6 +958,20 @@ fn doi_khang_nhieu_glob_va_gach_cheo() {
     Lang::Rust.imports(&format!("{mods}{}", "fn f() { z::x(); }\n".repeat(n)));
     Lang::TypeScript.imports(&format!("`${{{}", "=/[".repeat(n * 5)));
     Lang::TypeScript.imports(&"`${ `".repeat(n * 5));
+    assert!(t.elapsed().as_secs() < 8, "{:?}", t.elapsed());
+}
+
+/// Dấu nháy không đóng và macro lồng: mỗi chỗ dò tới hết dòng hay hết ngoặc.
+#[test]
+fn doi_khang_nhay_lac_va_macro_long() {
+    let n = 40_000;
+    let t = std::time::Instant::now();
+    Lang::TypeScript.imports(&format!("`${{{}", "\\'".repeat(n)));
+    Lang::TypeScript.imports(&format!("`${{{}", "\\'\\\"".repeat(n)));
+    Lang::TypeScript.imports(&"\\'".repeat(n));
+    Lang::TypeScript.imports(&"a'\\\"".repeat(n));
+    Lang::Rust.imports(&"a!{b ".repeat(n));
+    Lang::Rust.imports(&"a!(b ".repeat(n));
     assert!(t.elapsed().as_secs() < 8, "{:?}", t.elapsed());
 }
 
