@@ -379,8 +379,8 @@ che được crate ở chỗ đang đọc. Mỗi đường dẫn ghi một lần
 tiên gặp. Đường dẫn trong thân macro cũng được đọc.
 
 Glob trỏ vào `mod` viết lồng (`pub mod prelude { … }`) thì chỉ lấy tên của `mod`
-đó. `mod x` nằm trong macro như `cfg_if!` vẫn là module con; nằm trong thân hàm
-thì chỉ hàm đó thấy.
+đó. `mod x`, `use` nằm trong macro bọc ngoài như `cfg_if!` vẫn thuộc về module;
+nằm trong thân hàm thì chỉ hàm đó thấy.
 
 Còn sót, vì archctl không chạy macro và không đọc mã của gói ngoài:
 

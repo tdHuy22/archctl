@@ -264,12 +264,24 @@ impl Scopes {
 
     /// `mod x;` nằm trong một khối thì khối đó là macro (`cfg_if!`), vì trong
     /// thân hàm không khai được module có file riêng: tên thuộc về module.
-    fn declare_in_module(&mut self, name: &str, public: bool, target: Target) {
+    fn declare_in_module(&mut self, name: &str, public: bool, target: Option<Target>) {
+        let at = self.module();
+        self.names[at].entry(name.to_string()).or_insert(Entry { target, public });
+    }
+
+    /// Phạm vi của module chứa phạm vi đang mở.
+    fn module(&self) -> usize {
         let mut at = self.current();
         while let Some(outer) = self.outer[at] {
             at = outer;
         }
-        self.names[at].entry(name.to_string()).or_insert(Entry { target: Some(target), public });
+        at
+    }
+
+    /// Đang ở trong macro bọc item của module (`cfg_net! { use crate::net; }`):
+    /// tên khai ở đây cả module thấy.
+    fn wrapped(&self) -> bool {
+        self.in_block() && self.home() == Home::Module
     }
 
     fn in_block(&self) -> bool {
@@ -532,7 +544,11 @@ fn walk(toks: &[Token]) -> Walked {
         match word {
             "struct" | "enum" | "union" | "type" | "trait" => {
                 if let Some(name) = next_word(toks, i + 1) {
-                    scopes.declare(name, is_public(toks, i), None);
+                    let public = is_public(toks, i);
+                    scopes.declare(name, public, None);
+                    if scopes.wrapped() {
+                        scopes.declare_in_module(name, public, None);
+                    }
                 }
                 i += 1;
                 continue;
@@ -551,10 +567,10 @@ fn walk(toks: &[Token]) -> Walked {
                 i += 2;
                 if scopes.in_block() {
                     if is_punct(toks, i, ';') {
-                        scopes.declare_in_module(name, public, target);
+                        scopes.declare_in_module(name, public, Some(target));
                     } else {
                         match scopes.home() {
-                            Home::Module => scopes.declare_in_module(name, public, target),
+                            Home::Module => scopes.declare_in_module(name, public, Some(target)),
                             Home::Caller => {
                                 scopes.generated.insert(name.to_string());
                             }
@@ -608,15 +624,24 @@ fn walk(toks: &[Token]) -> Walked {
                 continue;
             }
         }
+        let wrapped = scopes.wrapped();
         for leaf in &mut out[start..] {
             leaf.path = from_file_module(&leaf.path, &names);
             leaf.top = depth == 0;
             if let Some(name) = &leaf.name {
-                scopes.declare(name, public, Some(Target { path: leaf.path.clone(), used: true }));
+                let target = Target { path: leaf.path.clone(), used: true };
+                if wrapped {
+                    scopes.declare_in_module(name, public, Some(target.clone()));
+                }
+                scopes.declare(name, public, Some(target));
             }
             if leaf.glob && brings_modules(&leaf.path) {
                 let at = scopes.current();
                 scopes.globs[at].push((leaf.path.clone(), public));
+                if wrapped {
+                    let at = scopes.module();
+                    scopes.globs[at].push((leaf.path.clone(), public));
+                }
             }
             // `use net::http` sau `use crate::net`, hay sau `mod net;`.
             if leaf.path.contains("::") && !leaf.path.starts_with(char::is_uppercase) {

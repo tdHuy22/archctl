@@ -376,6 +376,37 @@ fn rust_ten_module_do_macro_sinh_ra() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// `use` nằm trong macro bọc item của module thì cả module thấy tên đó.
+#[test]
+fn rust_use_trong_macro_boc_item() {
+    let law = "component A at src/a.rs, src/c.rs @human #accepted\n\
+               component B at src/net.rs @human #accepted\n\
+               deny A -> B @human #accepted\n";
+    let mut wrong = Vec::new();
+    for (m, n) in [
+        ("cfg_net! { pub use crate::x::*; }\n", 2),
+        ("cfg_net! { use crate::x::*; }\n", 1),
+        ("fn y() { use crate::x::*; }\n", 0),
+        ("fn y() { cfg_net! { use crate::x::*; } }\n", 0),
+    ] {
+        let a = format!("{m}fn z() {{ net::g(); }}\n");
+        let c = format!("{}fn z() {{ net::g(); }}\n", if n == 2 { "use crate::a::*;\n" } else { "" });
+        let files = [
+            ("Cargo.toml", "[package]\nname = \"app\"\nedition = \"2021\"\n"),
+            ("src/lib.rs", "mod a; mod c; mod x; mod net;\n"),
+            ("src/a.rs", a.as_str()),
+            ("src/c.rs", c.as_str()),
+            ("src/x.rs", "pub use crate::net;\n"),
+            ("src/net.rs", ""),
+        ];
+        let got: Vec<_> = vi_pham("rust-use-macro", &files, law).into_iter().filter(|v| v.2 == 2).collect();
+        if got.len() != n {
+            wrong.push(format!("{m}: {got:?}, cần {n}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Edition 2015: `::b::f()` tính từ gốc crate. Từ 2018 thì `b` là crate.
 #[test]
 fn rust_edition_2015_hai_cham_dan_dau_la_goc_crate() {
