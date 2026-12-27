@@ -1533,13 +1533,34 @@ impl Resolver {
             if todo.len() >= MAX_GLOB_STEPS {
                 break;
             }
+            // Hai module `use` lẫn nhau.
+            if todo[..at - 1].iter().any(|(f, p, r, _)| *f == file && *p == path && *r == rest) {
+                continue;
+            }
             let (own, inner) = match self.glob_target(&file, &path) {
                 GlobTarget::Module(own, inner) => (own, inner),
                 GlobTarget::Alias(file, path) => {
                     todo.push((file, path, rest, globbed));
                     continue;
                 }
-                GlobTarget::Unknown => continue,
+                GlobTarget::Unknown => {
+                    // `crate::prelude::api` với `pub use crate::*;` ở `prelude.rs`.
+                    let Some((parent, last)) = path.rsplit_once("::") else { continue };
+                    match self.glob_target(&file, parent) {
+                        GlobTarget::Alias(file, parent) => todo.push((file, join_path(&parent, last), rest, globbed)),
+                        GlobTarget::Module(own, inner) => {
+                            let names = self.module_names_of(&own);
+                            if let Some(module) = names.modules.get(&inner)
+                                && !module.names.contains_key(last)
+                            {
+                                let globs = module.globs.iter();
+                                todo.extend(globs.map(|g| (own.clone(), join_path(&g.path, last), rest, globbed)));
+                            }
+                        }
+                        GlobTarget::Unknown => {}
+                    }
+                    continue;
+                }
             };
             is_module = true;
             let (first, tail) = rest.split_once("::").unwrap_or((rest, ""));

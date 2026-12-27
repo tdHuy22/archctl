@@ -647,6 +647,8 @@ fn rust_use_qua_ten_da_nhap_van_la_phu_thuoc() {
         ("2021", "use crate::prelude::api;\nuse api::x::Y;"),
         ("2021", "use crate::prelude::api;\nfn z() { api::x::y(); }"),
         ("2021", "mod k { pub(crate) use crate::api; }\nuse k::api;\nuse api::x::Y;"),
+        ("2021", "use crate::all::api;\nuse api::x::Y;"),
+        ("2021", "use crate::all::api;\nfn z() { api::x::y(); }"),
         ("2021", "mod k { pub(crate) use crate::api; }\nuse k::api::x::Y;"),
         ("2021", "pub mod api { pub use crate::api::*; }\nuse api::x::Y;"),
         // `api-rs` gọi là `api_rs`, không che module `api`.
@@ -657,8 +659,11 @@ fn rust_use_qua_ten_da_nhap_van_la_phu_thuoc() {
         let cargo = format!("[package]\nname = \"app\"\nedition = \"{edition}\"\n[dependencies]\napi-rs = \"1\"\n");
         let files = [
             ("Cargo.toml", cargo.as_str()),
-            ("src/lib.rs", "mod a; mod api; mod prelude;\n"),
+            ("src/lib.rs", "mod a; mod api; mod prelude; mod all; mod all2;\n"),
             ("src/prelude.rs", "pub(crate) use crate::api;\n"),
+            // Hai glob vòng qua nhau.
+            ("src/all.rs", "pub(crate) use crate::all2::*;\n"),
+            ("src/all2.rs", "pub(crate) use crate::all::*;\npub(crate) use crate::*;\n"),
             ("src/a.rs", a),
             ("src/api/mod.rs", "pub mod x;\n"),
             ("src/api/x.rs", "pub struct Y;\n"),
