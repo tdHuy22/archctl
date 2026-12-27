@@ -362,6 +362,9 @@ struct Place {
 /// trăm glob.
 const MAX_THROUGH: usize = 256;
 
+/// Số đoạn đầu của một đường dẫn được đọc để tìm tên khai ở nhiều nhánh `cfg`.
+const MAX_PARTS: usize = 16;
+
 type ModulesAt = HashMap<(String, String), ModuleAt>;
 
 /// `rest` rỗng thì là chính `path`.
@@ -459,6 +462,9 @@ impl Resolver {
     }
 
     pub fn resolve(&self, lang: Lang, importer: &str, import: &Import) -> Resolved {
+        if import.other_arm && self.arms_spent() {
+            return Resolved::Internal;
+        }
         self.on_arm(import.other_arm, || self.resolve_import(lang, importer, import))
     }
 
@@ -695,6 +701,9 @@ impl Resolver {
     /// ngoài đích của [`Self::own_targets`]. Có thể gồm cả đích đó. Hỏi sau khi đã
     /// phân giải mọi import của file, vì lúc đó mới biết có tên nào như thế.
     pub fn arm_targets(&self, importer: &str, import: &Import) -> Vec<String> {
+        if self.arms_spent() {
+            return Vec::new();
+        }
         self.on_arm(true, || {
             let mut out = Vec::new();
             self.root_arms(importer, &import.spec, &mut out);
@@ -1771,7 +1780,7 @@ impl Resolver {
     /// nhánh: `out` nhận file mà mỗi nhánh dẫn tới. Không qua tên nào như thế thì
     /// không thêm gì, vì [`Self::through`] đã nói đủ.
     fn every_arm(&self, importer: &str, file: &str, path: &str, rest: &str, out: &mut Vec<String>) {
-        if self.has_arms.get() && !rest.is_empty() {
+        if self.has_arms.get() {
             self.follow(importer, file, path, rest, Some(out));
         }
     }
@@ -1786,19 +1795,42 @@ impl Resolver {
         // `pub use alloc::alloc;`: đường dẫn của nhánh lại mở đầu bằng chính tên đó, nên
         // mỗi tên chỉ rẽ một lần.
         let mut forks = HashSet::new();
+        let mut unwrapped = HashSet::new();
         while let Some((file, path, rest, globbed, forked)) = todo.pop_front() {
-            if arms.is_some()
-                && let Some((name, next)) = self.fork(&file, &path)
-                && forks.insert((name, rest.len()))
-            {
-                for (file, path) in next {
-                    if todo.len() < MAX_THROUGH && self.step() {
-                        todo.push_back((file, path, rest, globbed, true));
+            let fork = if arms.is_some() { self.fork(&file, &path) } else { None };
+            let mut itself = false;
+            if let Some((name, next)) = fork {
+                if forks.insert((name, rest.len())) {
+                    for (file, path) in next {
+                        if todo.len() < MAX_THROUGH && self.step() {
+                            todo.push_back((file, path, rest, globbed, true));
+                        }
+                    }
+                    continue;
+                }
+                // Nhánh `mod k { … }` của chính tên vừa rẽ.
+                itself = true;
+            }
+            let at = if itself && let GlobTarget::Module(own, inner) = self.glob_target(&file, &path) {
+                ModuleAt::Module(Rc::new(Place { file: file.clone(), path: path.clone(), own, inner }))
+            } else {
+                self.module_at(&file, &path)
+            };
+            if arms.is_some() && matches!(at, ModuleAt::Broken) {
+                // Tên nhiều nhánh nằm sau một glob: `use crate::prelude::k;`.
+                // `pub use k::sys::k;` làm đường dẫn dài thêm mãi. [`Self::split_at`]
+                // cũng chỉ đọc ngần ấy đoạn.
+                let short = path.split("::").nth(MAX_PARTS).is_none();
+                if short && unwrapped.len() < MAX_THROUGH && unwrapped.insert((file.clone(), path.clone(), rest.len())) {
+                    for (file, path) in self.unwrap_name(&file, &path) {
+                        if todo.len() < MAX_THROUGH && self.step() {
+                            todo.push_back((file, path, rest, globbed, forked));
+                        }
                     }
                 }
                 continue;
             }
-            let at = match self.module_at(&file, &path) {
+            let at = match at {
                 ModuleAt::Module(at) => at,
                 ModuleAt::NotModule => continue,
                 ModuleAt::Broken => {
@@ -1865,6 +1897,27 @@ impl Resolver {
             (true, _) => Reach::Broken,
             (false, true) => Reach::Nothing,
             (false, false) => Reach::NotModule,
+        }
+    }
+
+    /// Một bước của [`Self::find_module_at`]: nơi `path` trỏ tới, hay các glob có thể
+    /// đã đưa đoạn cuối của nó vào.
+    fn unwrap_name(&self, file: &str, path: &str) -> Vec<(String, String)> {
+        match self.glob_target(file, path) {
+            GlobTarget::Alias(file, path) => return vec![(file, path)],
+            GlobTarget::Module(..) => return Vec::new(),
+            GlobTarget::Unknown => {}
+        }
+        let (parent, last) = path.rsplit_once("::").unwrap_or(("self", path));
+        match self.glob_target(file, parent) {
+            GlobTarget::Alias(file, parent) => vec![(file, join_path(&parent, last))],
+            GlobTarget::Module(own, inner) => {
+                let names = self.module_names_of(&own);
+                let module = names.modules.get(&inner).filter(|m| !m.names.contains_key(last));
+                let globs = module.into_iter().flat_map(|m| m.globs.iter().take(MAX_THROUGH));
+                globs.map(|glob| (own.clone(), join_path(&glob.path, last))).collect()
+            }
+            GlobTarget::Unknown => Vec::new(),
         }
     }
 
@@ -2016,8 +2069,6 @@ impl Resolver {
     /// Chỗ `path` đi qua một tên như thế: file và module khai nó, và nó là đoạn thứ
     /// mấy của `path`.
     fn split_at(&self, file: &str, path: &str) -> Option<(String, String, usize)> {
-        const MAX_PARTS: usize = 16;
-
         let parts: Vec<&str> = path.split("::").take(MAX_PARTS).collect();
         for at in 1..parts.len() {
             let GlobTarget::Module(own, inner) = self.glob_target(file, &parts[..at].join("::")) else { return None };

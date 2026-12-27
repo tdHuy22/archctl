@@ -2273,6 +2273,13 @@ fn inspect(
         seen.push(found);
     }
     let mut unresolved = |reason| {
+        const MAX_ARMS_SEEN: usize = 64;
+
+        // Mỗi nhánh `cfg` là một import riêng: cùng một câu thì nói một lần.
+        let same = |u: &Unresolved| u.file == path && u.line == import.line && u.spec == import.spec && u.reason == reason;
+        if pass == Pass::Arms && report.unresolved.iter().rev().take(MAX_ARMS_SEEN).any(same) {
+            return;
+        }
         report.unresolved.push(Unresolved {
             file: path.to_string(),
             line: import.line,

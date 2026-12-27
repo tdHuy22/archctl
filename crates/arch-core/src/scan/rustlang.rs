@@ -105,16 +105,23 @@ impl Chain {
     fn arms(target: &Target, scopes: &Scopes, scope: usize) -> Vec<(Arm, usize)> {
         const MAX_STEPS: usize = 64;
 
-        // `(nhánh, phạm vi để tra đoạn đầu, đã qua một tên nhiều nhánh)`.
-        let mut todo: Vec<_> = target.arms().map(|arm| (arm, scope, !target.others.is_empty())).collect();
+        // `(nhánh, phạm vi để tra đoạn đầu, đã qua một tên nhiều nhánh, các tên đã qua)`.
+        // `mod alloc; use alloc::alloc;` ở hai nhánh: gặp lại tên đã qua thì dừng.
+        let passed = vec![std::ptr::from_ref(target)];
+        let mut todo: Vec<_> =
+            target.arms().map(|arm| (arm, scope, !target.others.is_empty(), passed.clone())).collect();
         let mut out: Vec<(Arm, usize)> = Vec::new();
         let mut at = 0;
-        while let Some((arm, scope, forked)) = todo.get(at).cloned() {
+        while let Some((arm, scope, forked, mut passed)) = todo.get(at).cloned() {
             at += 1;
             let first = arm.path.split("::").next().unwrap_or(&arm.path);
             let next = match scopes.find(scope, first) {
                 _ if arm.rooted || matches!(first, "crate" | "self" | "super") => None,
-                Found::Name(t, _, home) if t.path.split("::").next() != Some(first) => Some((t, home)),
+                Found::Name(t, _, home)
+                    if t.path.split("::").next() != Some(first) && !passed.contains(&std::ptr::from_ref(t)) =>
+                {
+                    Some((t, home))
+                }
                 _ => None,
             };
             let Some((target, home)) = next else {
@@ -123,10 +130,11 @@ impl Chain {
                 }
                 continue;
             };
+            passed.push(std::ptr::from_ref(target));
             for next in target.arms() {
                 if todo.len() < MAX_STEPS {
                     let path = format!("{}{}", next.path, &arm.path[first.len()..]);
-                    todo.push((Arm { path, ..next }, home, forked || !target.others.is_empty()));
+                    todo.push((Arm { path, ..next }, home, forked || !target.others.is_empty(), passed.clone()));
                 }
             }
         }
@@ -1428,7 +1436,10 @@ impl Direct {
         let chain = Chain::of(target, scopes, home);
         let mut out = vec![import(&chain.last, chain.rooted, chain.scope)];
         let arms = Chain::arms(target, scopes, home);
-        for (arm, scope) in &arms {
+        // `use alloc::x::{alloc, io};`: chính câu này là một nhánh của `alloc`.
+        let parent = |path: &str| path.rsplit_once("::").map(|(parent, _)| parent.to_string());
+        let itself = |arm: &Arm| arm.path.split("::").next() == Some(first) && parent(&arm.path) == parent(&self.path);
+        for (arm, scope) in arms.iter().filter(|(arm, _)| !itself(arm)) {
             out.push(Import { other_arm: true, ..import(&arm.path, arm.rooted, *scope) });
             // Như câu `use` khi tên chỉ có nhánh này, để bước phân giải lần tiếp nếu
             // nhánh lại trỏ tới một tên trung gian: `use crate::prelude::k;`.

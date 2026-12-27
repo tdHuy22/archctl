@@ -846,6 +846,8 @@ fn rust_nhieu_cau_use_noi_nhau() {
 /// tự nào, và mỗi dòng chỉ báo một lần.
 #[test]
 fn rust_mot_ten_hai_nhanh_cfg() {
+    const TWO: &str = "#[cfg(unix)] pub use crate::net::x;\n#[cfg(windows)] pub use crate::mock::x;\n\
+                       #[cfg(unix)] pub mod m { pub use crate::net::*; }\n#[cfg(windows)] pub use crate::mock as m;\n";
     let law = "component A at src/a.rs @human #accepted\n\
                component X at src/net/x.rs @human #accepted\n\
                deny A -> X @human #accepted\n";
@@ -875,6 +877,11 @@ fn rust_mot_ten_hai_nhanh_cfg() {
         // Một nhánh trỏ tới tên trung gian ở file khác.
         ("#[cfg(a)] use crate::pre::one as j;\n#[cfg(not(a))] use crate::mock as j;\nuse j::x::Y;", vec![3]),
         ("#[cfg(not(a))] use crate::mock as j;\n#[cfg(a)] use crate::pre::k as j;\nfn f() { use j::x::*; }", vec![3]),
+        // Tên nhiều nhánh nằm sau một glob, đứng một mình, hay một nhánh là `mod` viết lồng.
+        ("use crate::glob::k;\nuse k::x::Y;", vec![2]),
+        ("use crate::two::x;\nuse x::*;", vec![2]),
+        ("use crate::two::x;\nuse x as j;\nuse j::Y;", vec![2, 3]),
+        ("use crate::two::m;\nuse m::x::Y;", vec![2]),
         // `sys` lại chia nhánh lần nữa.
         ("use crate::sys::unix;\nuse unix::m;\nuse m::x::Y;", vec![3]),
     ];
@@ -882,7 +889,7 @@ fn rust_mot_ten_hai_nhanh_cfg() {
     for arm in arms {
         for (a, lines) in &cases {
             let item = "#[cfg(windows)] pub use ::winapi::Y; #[cfg(unix)] pub use net::x::Y;";
-            let lib = format!("mod a; mod pre; mod sys; mod nix; mod mock; pub mod net;\n{arm}\n{item}\n");
+            let lib = format!("mod a; mod pre; mod glob; mod two; mod sys; mod nix; mod mock; pub mod net;\n{arm}\n{item}\n");
             let (a, pre) = (a.replace("ARMS", arm), format!("{arm}\npub use crate::net as one;\n"));
             let files = [
                 ("Cargo.toml", "[package]\nname = \"app\"\nedition = \"2021\"\n[dependencies]\nwinapi = \"1\"\n"),
@@ -892,6 +899,8 @@ fn rust_mot_ten_hai_nhanh_cfg() {
                 ("src/sys.rs", "#[cfg(windows)] pub use ::winapi as unix;\n#[cfg(unix)] pub use crate::nix as unix;\n"),
                 ("src/nix.rs", "#[cfg(linux)] pub use crate::net as m;\n#[cfg(macos)] pub use crate::mock as m;\n"),
                 ("src/mock.rs", "pub mod x { pub struct Y; }\n"),
+                ("src/glob.rs", "pub use crate::pre::*;\n"),
+                ("src/two.rs", TWO),
                 ("src/net/mod.rs", "pub mod x;\n"),
                 ("src/net/x.rs", "pub struct Y;\n"),
             ];
@@ -948,6 +957,23 @@ fn rust_nhanh_cfg_khac_khong_dung_toi_dich_chinh() {
         ("src/x.rs", "pub struct Y;"),
     ]);
     expect("tự nhắc tên", found, at(&[("src/a.rs", 3)]));
+
+    // Re-export tự nhắc tên của nó thì đường dẫn dài thêm ở mỗi bước.
+    let found = run(&[
+        ("src/lib.rs", "mod a; mod pre; mod x; mod net;"),
+        ("src/pre.rs", "#[cfg(unix)] pub use crate::x as k;\n#[cfg(windows)] pub use crate::net::x as k;\npub use j::sys::j;\n"),
+        ("src/a.rs", "use crate::pre::k;\nuse crate::pre::j;\nuse j::q::Y;\nuse k::Y as Z;\n"),
+        ("src/net/mod.rs", "pub mod x;"),
+        ("src/net/x.rs", "pub struct Y;"),
+        ("src/x.rs", "pub struct Y;"),
+    ]);
+    expect("đường dẫn dài thêm mãi", found, at(&[("src/a.rs", 4)]));
+
+    // Trong cùng file: `alloc` không được thay vào chính nó hết lần này tới lần khác.
+    let src = "#[cfg(a)] pub mod alloc;\n#[cfg(b)] pub use alloc::x::{alloc, io};\nuse alloc::Layout;\n";
+    let scan = arch_core::scan::Lang::Rust.scan_file("src/lib.rs", src, &Default::default(), &[]);
+    let longest = scan.imports.iter().map(|i| i.spec.matches("alloc").count()).max();
+    expect("tự thay vào chính nó", Vec::new(), if longest <= Some(2) { Vec::new() } else { at(&[("src/lib.rs", 3)]) });
 
     // Hai nhánh cùng dẫn tới một component: báo một lần, như khi chỉ có một nhánh.
     let found = run(&[
