@@ -600,6 +600,8 @@ fn rust_dependency_doi_ten() {
         ("[dependencies]\nredis-1 = \"1\"\n", "", "redis-1", 1),
         ("[dependencies]\nredis_1 = { features = [ # {\n  \"a\",\n], package = \"redis\" }\n", "", "redis", 1),
         ("[dependencies]\nredis_1 = { \"package\" = \"redis\" }\n", "", "redis", 1),
+        ("description = \"\"\"\nfoo {bar [it's] \\\"\"\" [\n\"\"\"\n[dependencies]\nredis_1 = { package = \"redis\" }\n", "", "redis", 1),
+        ("description = '''\n[dependencies]\nx {\\'''\n[dependencies]\nredis_1 = { package = \"redis\" }\n", "", "redis", 1),
         ("[target.a.dependencies]\nredis_1 = { package = \"redis\" }\n[target.b.dependencies]\nredis_1 = { package = \"fred\" }\n", "", "redis", 1),
         ("[dependencies]\nredis_1.workspace = true\n", "redis_1 = { package = \"redis\", version = \"1\" }", "redis", 1),
         ("[dependencies]\nredis_1 = { workspace = true }\n", "redis_1 = { package = \"fred\", version = \"1\" }", "redis", 0),
@@ -636,11 +638,27 @@ fn rust_use_qua_ten_da_nhap_van_la_phu_thuoc() {
         ("2021", "use crate::api;\nfn z() { api::x::y(); }"),
         ("2021", "use super::api::{self};\nuse api::x;"),
         ("2015", "use api::x::Y;"),
+        // Qua một tên trung gian.
+        ("2021", "mod k { pub(crate) use crate::api::x; }\nuse k::x;"),
+        ("2021", "use crate::api;\nmod t { use super::api; use api::x::Y; }"),
+        ("2021", "use crate::api;\n#[cfg(test)] mod tests { use super::api; use api::x::Y; }"),
+        ("2021", "use crate::api;\nmod t { use super::api; fn z() { use api::x::Y; } }"),
+        ("2021", "mod t { use crate::api; mod u { use super::api; use api::x::Y; } }"),
+        ("2021", "use crate::prelude::api;\nuse api::x::Y;"),
+        ("2021", "use crate::prelude::api;\nfn z() { api::x::y(); }"),
+        ("2021", "mod k { pub(crate) use crate::api; }\nuse k::api;\nuse api::x::Y;"),
+        ("2021", "mod k { pub(crate) use crate::api; }\nuse k::api::x::Y;"),
+        ("2021", "pub mod api { pub use crate::api::*; }\nuse api::x::Y;"),
+        // `api-rs` gọi là `api_rs`, không che module `api`.
+        ("2021", "use super::*;\nuse api::x::Y;"),
+        ("2021", "fn z() { use super::*; use api::x::Y; }"),
+        ("2021", "use crate::prelude::*;\nuse api::x::Y;"),
     ] {
-        let cargo = format!("[package]\nname = \"app\"\nedition = \"{edition}\"\n");
+        let cargo = format!("[package]\nname = \"app\"\nedition = \"{edition}\"\n[dependencies]\napi-rs = \"1\"\n");
         let files = [
             ("Cargo.toml", cargo.as_str()),
-            ("src/lib.rs", "mod a; mod api;\n"),
+            ("src/lib.rs", "mod a; mod api; mod prelude;\n"),
+            ("src/prelude.rs", "pub(crate) use crate::api;\n"),
             ("src/a.rs", a),
             ("src/api/mod.rs", "pub mod x;\n"),
             ("src/api/x.rs", "pub struct Y;\n"),

@@ -315,6 +315,11 @@ enum GlobTarget {
     Unknown,
 }
 
+/// `rest` rỗng thì là chính `path`.
+fn join_path(path: &str, rest: &str) -> String {
+    if rest.is_empty() { path.to_string() } else { format!("{path}::{rest}") }
+}
+
 /// Tên thật của các mục trong từng thư mục đã đọc. `None`: không đọc được.
 pub(crate) type Listing = HashMap<PathBuf, Option<HashSet<OsString>>>;
 
@@ -412,7 +417,13 @@ impl Resolver {
                         if self.rust(importer, via) == found
                             && !(matches!(found, Resolved::Path(_)) && self.in_scope_only(importer, via)) =>
                     {
-                        Resolved::Internal
+                        // `use crate::prelude::api; api::x::y()`: cả hai ra
+                        // `prelude.rs`, nhưng câu sau còn tới `api/x.rs`.
+                        let rest = spec.strip_prefix(via.as_str()).and_then(|r| r.strip_prefix("::"));
+                        match rest.and_then(|rest| self.through(importer, via, rest)) {
+                            Some(further @ Resolved::Path(_)) if further != found => further,
+                            _ => Resolved::Internal,
+                        }
                     }
                     _ => found,
                 }
@@ -891,7 +902,7 @@ impl Resolver {
             if real != "self" && self.sibling(&root, real).is_none() {
                 return Some(Resolved::Package(real.clone()));
             }
-            Some(self.rust(&root, &format!("{real}::{rest}")))
+            Some(self.rust(&root, &join_path(real, rest)))
         };
         let keyword = matches!(name, "crate" | "self" | "super" | "std" | "core" | "alloc");
         let sibling = || self.sibling(importer, name).is_some();
@@ -916,7 +927,7 @@ impl Resolver {
             && !from_root
             && !keyword
             && matches!(import.shadow, Shadow::None | Shadow::Sometimes)
-            && self.near_crate(importer, name)
+            && if nothing_else { self.near_crate(importer, name) } else { self.names_crate(importer, name) }
             && !sibling()
         {
             return (Resolved::Package(name.to_string()), None);
@@ -955,13 +966,17 @@ impl Resolver {
         if direct.is_none()
             && !from_root
             && shadow == Shadow::Always
-            && import.shadowed_by.as_ref().is_some_and(|path| self.is_module(importer, path))
+            && let Some(written) = &import.shadowed_by
+            && let Some(found) = self.through(importer, written, rest)
         {
             // Ở file gốc thì đường dẫn như được viết đã ra đúng file đó.
-            return match self.rust(importer, &import.spec) {
-                found @ Resolved::Path(_) if self.is_root(importer) => (found, None),
-                _ => (Resolved::Internal, None),
-            };
+            if self.is_root(importer)
+                && let found @ Resolved::Path(_) = self.rust(importer, &import.spec)
+            {
+                return (found, None);
+            }
+            let reported = self.rust(importer, &join_path(written, rest)) == found;
+            return (if reported { Resolved::Internal } else { found }, None);
         }
         // Câu `use`: xem `Leaf::import` của bộ quét.
         if direct.is_none() && !from_root && (declared || shadow != Shadow::None) {
@@ -981,7 +996,7 @@ impl Resolver {
         // kia vẫn là crate.
         let settle = |file: &str, found: &ModuleName, when: When| {
             let target = match &found.path {
-                Some(target) => self.rust(file, &format!("{target}::{rest}")),
+                Some(target) => self.rust(file, &join_path(target, rest)),
                 None => Resolved::Internal,
             };
             let when = when.max(found.when);
@@ -1502,19 +1517,55 @@ impl Resolver {
         self.crate_root(file).and_then(|r| r.file).as_deref() == Some(file)
     }
 
-    /// `path`, viết trong `file`, là một module chứ không phải hàm hay kiểu.
-    fn is_module(&self, file: &str, path: &str) -> bool {
-        const MAX_STEPS: usize = 16;
-
-        let (mut file, mut path) = (file.to_string(), path.to_string());
-        for _ in 0..MAX_STEPS {
-            match self.glob_target(&file, &path) {
-                GlobTarget::Module(..) => return true,
-                GlobTarget::Alias(f, p) => (file, path) = (f, p),
-                GlobTarget::Unknown => return false,
+    /// Đích của `path::rest` viết trong `importer`, lần qua các tên trung gian mà
+    /// `path` đi qua: `use super::api;`, `pub use crate::api;` ở `prelude.rs`.
+    /// `mod` viết lồng không có file riêng nên cả tên bên trong nó cũng được lần
+    /// tiếp. `None`: `path` không phải module.
+    fn through(&self, importer: &str, path: &str, rest: &str) -> Option<Resolved> {
+        let mut is_module = false;
+        // Đích mà một câu `use` khác trong `importer` đã tính.
+        let mut reported = None;
+        // `(file, đường dẫn module, phần còn lại, tới từ glob)`.
+        let mut todo = vec![(importer.to_string(), path.to_string(), rest, false)];
+        let mut at = 0;
+        while let Some((file, path, rest, globbed)) = todo.get(at).cloned() {
+            at += 1;
+            if todo.len() >= MAX_GLOB_STEPS {
+                break;
+            }
+            let (own, inner) = match self.glob_target(&file, &path) {
+                GlobTarget::Module(own, inner) => (own, inner),
+                GlobTarget::Alias(file, path) => {
+                    todo.push((file, path, rest, globbed));
+                    continue;
+                }
+                GlobTarget::Unknown => continue,
+            };
+            is_module = true;
+            let (first, tail) = rest.split_once("::").unwrap_or((rest, ""));
+            let names = self.module_names_of(&own);
+            let Some(module) = names.modules.get(&inner) else { continue };
+            let name = module.names.get(first);
+            if inner == "self" {
+                let found = self.rust(&file, &join_path(&path, rest));
+                // Glob có thể không đưa vào tên này.
+                if globbed && name.is_none() && found == Resolved::Path(own) {
+                    continue;
+                }
+                return Some(if reported.as_ref() == Some(&found) { Resolved::Internal } else { found });
+            }
+            match name {
+                Some(ModuleName { path: Some(next), .. }) => {
+                    if own == importer {
+                        reported = Some(self.rust(&own, next));
+                    }
+                    todo.push((own, next.clone(), tail, false));
+                }
+                Some(_) => break,
+                None => todo.extend(module.globs.iter().map(|g| (own.clone(), g.path.clone(), rest, true))),
             }
         }
-        false
+        is_module.then_some(Resolved::Internal)
     }
 
     /// Đường dẫn mà `name` đại diện trong module `inner` của `file`, khi đó là
@@ -1630,7 +1681,7 @@ impl Resolver {
                 };
                 return self
                     .rust_module(&base, &parts, None, depth)
-                    .filter(|_| self.edition_2015(importer) || !self.near_crate(importer, other) || child())
+                    .filter(|_| self.edition_2015(importer) || !self.names_crate(importer, other) || child())
                     .unwrap_or_else(|| Resolved::Package(other.to_string()));
             }
         };
@@ -2385,10 +2436,32 @@ fn toml_lines(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut entry = String::new();
     let (mut level, mut lines) = (0usize, 0);
+    // Đang trong chuỗi `"""…"""` hay '''…'''. Chữ trong đó bị bỏ.
+    let mut long: Option<&str> = None;
     for line in text.lines() {
         let mut quote = None;
         let mut escaped = false;
-        for c in line.chars() {
+        let mut skip = 0;
+        for (i, c) in line.char_indices() {
+            if i < skip {
+                continue;
+            }
+            if let Some(end) = long {
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' && end == "\"\"\"" {
+                    escaped = true;
+                } else if line[i..].starts_with(end) {
+                    (long, skip) = (None, i + end.len());
+                }
+                continue;
+            }
+            if quote.is_none()
+                && let Some(end) = ["\"\"\"", "'''"].into_iter().find(|q| line[i..].starts_with(q))
+            {
+                (long, skip) = (Some(end), i + end.len());
+                continue;
+            }
             match quote {
                 Some(_) if escaped => escaped = false,
                 Some('"') if c == '\\' => escaped = true,
@@ -2405,12 +2478,12 @@ fn toml_lines(text: &str) -> Vec<String> {
             entry.push(c);
         }
         lines += 1;
-        if level > 0 && lines < MAX_LINES {
+        if (level > 0 || long.is_some()) && lines < MAX_LINES {
             entry.push(' ');
             continue;
         }
         out.push(std::mem::take(&mut entry));
-        (level, lines) = (0, 0);
+        (level, lines, long) = (0, 0, None);
     }
     out.push(entry);
     out
