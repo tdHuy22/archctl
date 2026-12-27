@@ -650,12 +650,11 @@ cảnh báo: mọi import tuyệt đối thành gói bên thứ ba.
   `pub use self::types::*` không cho biết tên nào đi qua, và macro
   `#[macro_export]` luôn nằm ở gốc dù được định nghĩa ở đâu: cả hai trỏ về
   `lib.rs` thay vì nơi định nghĩa. `#[path = "…"]` không được đọc.
-- **Rust: `use con::X` từ một module không phải gốc bị coi là crate ngoài.**
-  Edition 2018 cho phép gọi thẳng module con đang trong phạm vi — `mod pos_io;
-  use pos_io::X;` trong `src/blob/mod.rs` — nhưng bộ phân giải chỉ tìm tên đó
-  từ gốc crate, không thấy, nên xếp là gói ngoài. `self::pos_io::X` thì đúng.
-  Module con gần như luôn nằm cùng thư mục, tức cùng component, nên hiếm khi
-  mất một cạnh có nghĩa.
+- **Rust: tên trung gian.** `use crate::prelude::api; use api::x::Y;` được lần tới
+  `api/x.rs`. Không lần: `k::api::x::y()` viết thẳng khi `k` là `mod` viết lồng chỉ
+  re-export `api`. Module đặt bằng `#[path]` thì tra theo tên từ gốc crate. Một
+  đường dẫn xét tối đa 256 module, cả lần quét 1 triệu bước; quá đó thì dừng mà
+  không báo, chỉ gặp ở file sinh máy.
 
 ## Phạm vi quét
 

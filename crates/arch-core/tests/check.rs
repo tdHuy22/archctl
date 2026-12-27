@@ -592,6 +592,7 @@ fn rust_file_cung_ten_khong_che_crate() {
 #[test]
 fn rust_dependency_doi_ten() {
     let mut wrong = Vec::new();
+    let long = format!("description = \"\"\"\n{}\"\"\"\n[dependencies]\nredis_1 = {{ package = \"redis\" }}\n", "x {\n".repeat(1_500));
     for (deps, shared, law, n) in [
         ("[dependencies]\nredis_1 = { version = \"1\", package = \"redis\" }\n", "", "redis", 1),
         ("[dependencies]\nredis_1 = { version = \"1\", package = \"redis\" }\n", "", "redis_1", 1),
@@ -599,6 +600,7 @@ fn rust_dependency_doi_ten() {
         ("[target.'cfg(unix)'.dependencies]\nredis_1.package = \"redis\"\n", "", "redis", 1),
         ("[dependencies]\nredis-1 = \"1\"\n", "", "redis-1", 1),
         ("[dependencies]\nredis_1 = { features = [ # {\n  \"a\",\n], package = \"redis\" }\n", "", "redis", 1),
+        (long.as_str(), "", "redis", 1),
         ("[dependencies]\nredis_1 = { \"package\" = \"redis\" }\n", "", "redis", 1),
         ("description = \"\"\"\nfoo {bar [it's] \\\"\"\" [\n\"\"\"\n[dependencies]\nredis_1 = { package = \"redis\" }\n", "", "redis", 1),
         ("description = '''\n[dependencies]\nx {\\'''\n[dependencies]\nredis_1 = { package = \"redis\" }\n", "", "redis", 1),
@@ -649,6 +651,8 @@ fn rust_use_qua_ten_da_nhap_van_la_phu_thuoc() {
         ("2021", "mod k { pub(crate) use crate::api; }\nuse k::api;\nuse api::x::Y;"),
         ("2021", "use crate::all::api;\nuse api::x::Y;"),
         ("2021", "use crate::all::api;\nfn z() { api::x::y(); }"),
+        // Module đặt bằng `#[path]`.
+        ("2021", "use crate::imp::api;\nuse api::x::Y;"),
         ("2021", "mod k { pub(crate) use crate::api; }\nuse k::api::x::Y;"),
         ("2021", "pub mod api { pub use crate::api::*; }\nuse api::x::Y;"),
         // `api-rs` gọi là `api_rs`, không che module `api`.
@@ -659,8 +663,9 @@ fn rust_use_qua_ten_da_nhap_van_la_phu_thuoc() {
         let cargo = format!("[package]\nname = \"app\"\nedition = \"{edition}\"\n[dependencies]\napi-rs = \"1\"\n");
         let files = [
             ("Cargo.toml", cargo.as_str()),
-            ("src/lib.rs", "mod a; mod api; mod prelude; mod all; mod all2;\n"),
+            ("src/lib.rs", "mod a; mod api; mod prelude; mod all; mod all2;\n#[path = \"unix.rs\"] mod imp;\n"),
             ("src/prelude.rs", "pub(crate) use crate::api;\n"),
+            ("src/unix.rs", "pub(crate) use crate::api;\n"),
             // Hai glob vòng qua nhau.
             ("src/all.rs", "pub(crate) use crate::all2::*;\n"),
             ("src/all2.rs", "pub(crate) use crate::all::*;\npub(crate) use crate::*;\n"),
@@ -670,6 +675,60 @@ fn rust_use_qua_ten_da_nhap_van_la_phu_thuoc() {
         ];
         assert_eq!(vi_pham("rust-qua-ten", &files, law).len(), 1, "{edition} {a}");
     }
+}
+
+/// `md-5` gọi là `md5`: file `src/md5.rs` không che nó, trừ khi một glob thật sự
+/// đưa module đó vào.
+#[test]
+fn rust_crate_gan_ten_va_glob() {
+    let law = "component A at src/a.rs @human #accepted\n\
+               component F at src/md5.rs @human #accepted\n\
+               external Md at md5 @human #accepted\n\
+               deny A -> Md, F @human #accepted\n";
+    for (a, want) in [
+        ("use md5::Md5;", "Md"),
+        ("use md5::*;", "Md"),
+        ("use foo::*;\nuse md5::Md5;", "Md"),
+        ("use crate::net::*;\nuse md5::Md5;", "Md"),
+        ("use super::*;\nuse md5::Md5;", "F"),
+        ("use crate::X;", "Md"),
+    ] {
+        let lib = if want == "F" { "mod a; mod net; mod md5;\n" } else { "mod a; mod net;\npub use md5::X;\n" };
+        let files = [
+            ("Cargo.toml", "[package]\nname = \"app\"\nedition = \"2021\"\n[dependencies]\nmd-5 = \"1\"\nfoo = \"1\"\n"),
+            ("src/lib.rs", lib),
+            ("src/a.rs", a),
+            ("src/net.rs", "pub struct N;\n"),
+            ("src/md5.rs", "pub struct Md5;\n"),
+        ];
+        let got = vi_pham("rust-gan-ten-glob", &files, law);
+        assert!(!got.is_empty() && got.iter().all(|v| v.1 == want), "{a}: {got:?}");
+    }
+}
+
+/// Module gom rất nhiều glob: glob cuối vẫn được xét, và nhiều đường dẫn đi qua
+/// nó không làm chậm theo bình phương.
+#[test]
+fn rust_module_gom_nhieu_glob() {
+    let law = "component A at src/a.rs @human #accepted\n\
+               component X at src/api/x.rs @human #accepted\n\
+               deny A -> X @human #accepted\n";
+    let globs = |n: usize| (0..n).map(|i| format!("pub use crate::g{i}::*;")).collect::<String>();
+    let run = |a: &str| {
+        let files = [
+            ("Cargo.toml", "[package]\nname = \"app\"\nedition = \"2021\"\n"),
+            ("src/lib.rs", "mod a; mod api;\n"),
+            ("src/a.rs", a),
+            ("src/api/mod.rs", "pub mod x;\n"),
+            ("src/api/x.rs", "pub struct Y;\n"),
+        ];
+        vi_pham("rust-nhieu-glob", &files, law).len()
+    };
+    assert_eq!(run(&format!("mod k {{ {} pub use crate::api::*; }}\nuse k::x::Y;", globs(100))), 1);
+    let calls: String = (0..8_000).map(|i| format!("q::x{i}::f();")).collect();
+    let started = std::time::Instant::now();
+    assert_eq!(run(&format!("mod k {{ {} }}\nuse k as q;\nfn z() {{ {calls} }}", globs(8_000))), 0);
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 }
 
 /// `kit = { package = "other-kit", path = "../kit" }` là crate trong repo; không có
