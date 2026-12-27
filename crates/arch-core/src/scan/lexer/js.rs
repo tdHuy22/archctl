@@ -281,7 +281,7 @@ impl Lexer<'_> {
     pub(super) fn opens_jsx(&self) -> bool {
         self.cfg.jsx
             && self.jsx_budget > 0
-            && matches!(self.cs.get(self.i + 1), Some(&c) if c == '>' || is_ident_start(c))
+            && matches!(self.cs.get(self.skip_spaces(self.i + 1)), Some(&c) if c == '>' || is_ident_start(c))
             && !self.not_jsx.contains(&self.i)
             && match &self.prev {
                 Prev::Nothing => true,

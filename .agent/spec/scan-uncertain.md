@@ -24,7 +24,7 @@ dòng cảnh báo mới. Cách tắt đúng: viết rõ `use ::tên;` hay `use g
 
 - Không đọc `~/.cargo/registry`: kết quả không được khác nhau giữa các máy.
 - Không thêm dependency; mã đối kháng chạy theo độ dài file. Khai triển macro có
-  một trần bước chung cho mỗi file (`FILE_FUEL`), hết thì coi là không đọc được.
+  trần bước cho mỗi file (`FILE_FUEL`) và cả lần quét (`REPO_FUEL`), hết thì coi là không đọc được.
 - Ngoài phạm vi: crate mà macro ghép từ tham số (`gen! { redis }` sinh
   `redis::open()`), và `mod` do macro sinh ra mà file khác gọi bằng `crate::…`.
 - JS/TS: không mất import nào so với bản trước trên bộ repo ở máy.

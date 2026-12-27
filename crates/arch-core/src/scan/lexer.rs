@@ -479,14 +479,18 @@ impl Lexer<'_> {
         self.out.len().checked_sub(2).map(|k| &self.out[k].tok)
     }
 
+    /// Từ vừa đọc là tên thuộc tính: `a.in`, `this.#with`.
+    fn is_property(&self) -> bool {
+        matches!(self.token_before_last(), Some(Tok::Punct('.' | '#')))
+    }
+
     /// `(` ở đây mở điều kiện của `if`, `while`, `for`, `with`: sau `)` của nó là
     /// một câu lệnh. `x.with(…)` là lời gọi.
     fn control_head(&self) -> bool {
         let Prev::Word(w) = &self.prev else { return false };
-        let before = self.token_before_last();
         match w.as_str() {
-            "if" | "while" | "for" | "with" => before != Some(&Tok::Punct('.')),
-            "await" => matches!(before, Some(Tok::Word(w)) if w == "for"),
+            "if" | "while" | "for" | "with" => !self.is_property(),
+            "await" => matches!(self.token_before_last(), Some(Tok::Word(w)) if w == "for"),
             _ => false,
         }
     }
@@ -495,7 +499,7 @@ impl Lexer<'_> {
         match &self.prev {
             Prev::Nothing => true,
             // `sizes.in / 2`: tên thuộc tính.
-            Prev::Word(w) => REGEX_AFTER_WORD.contains(&w.as_str()) && self.token_before_last() != Some(&Tok::Punct('.')),
+            Prev::Word(w) => REGEX_AFTER_WORD.contains(&w.as_str()) && !self.is_property(),
             Prev::Punct(')') => self.control,
             // `i++ / 2`.
             Prev::Punct(c @ ('+' | '-')) => self.last < 2 || self.cs[self.last - 2] != *c,
@@ -503,7 +507,9 @@ impl Lexer<'_> {
             Prev::Punct('!') => !match self.token_before_last() {
                 _ if self.last < 2 || self.cs[self.last - 2].is_whitespace() => false,
                 Some(Tok::Word(w)) => !REGEX_AFTER_WORD.contains(&w.as_str()),
-                Some(Tok::Punct(c)) => matches!(c, ')' | ']'),
+                // `if (e)!/re/.test(x)`.
+                Some(Tok::Punct(')')) => !self.control,
+                Some(Tok::Punct(c)) => *c == ']',
                 _ => false,
             },
             Prev::Punct(c) => "(,=:[!&|?{};+-*%~^<>".contains(*c),

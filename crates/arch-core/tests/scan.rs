@@ -980,7 +980,13 @@ fn ts_jsx_la_chu_giua_hai_the() {
         "(() => { if (x) /don'`t/.test(y) })()",
         "(() => { while (f(x)) /[`]/.test(y) })()",
         "(async () => { for await (const a of b) /[`]/.test(a) })()",
+        "(() => { if(e)!/[`]/.test(x)&&f() })()",
+        "(() => { while(e)!/[`]/.test(x) })()",
+        "(function(){ var t;if(e)!/'/.test(x)&&f();return 1 })()",
         // Không phải regex.
+        "f(e)! / b + `/`",
+        "this.#with(b) / 2 + `/`",
+        "this.#if(1) / 2 + `/`",
         "x.with(0, 1) / b + `a/b`",
         "x.if(0) / b + `a/b`",
         "i++ / 2 + `/`",
@@ -989,6 +995,7 @@ fn ts_jsx_la_chu_giua_hai_the() {
         // Kiểu có `{ }` trong thẻ; khoảng trắng sau `<`; `<` sau một toán tử.
         "<Table<{ id: string, k: `a${b}` }> data={x}>it's ` t</Table>",
         "<a>< b>`</ b>< /a>",
+        "< p>`</p>",
         "!<p>`</p>",
         "[...<p>`</p>]",
         "c > <p>`</p>",
@@ -1037,6 +1044,9 @@ fn ts_khong_co_jsx_trong_file_ts() {
         ("a.vue", format!("<script lang=\"ts\">\n{src}</script>\n"), 1),
         ("a.vue", format!("<script setup lang=\"tsx\">\n{jsx}</script>\n"), 1),
         ("a.vue", format!("<script lang='jsx'>{jsx}</script>\n"), 1),
+        ("a.vue", format!("<script lang=tsx>{jsx}</script>\n"), 1),
+        ("a.vue", format!("<script\n  setup\n  lang=\"tsx\"\n>\n{jsx}</script>\n"), 1),
+        ("a.vue", format!("<script\n  data-lang=\"tsx\"\n  lang=\"ts\"\n>\n{src}</script>\n"), 1),
     ] {
         assert_eq!(count(path, &src), Some(n), "{path} {src}");
     }

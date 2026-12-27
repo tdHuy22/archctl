@@ -83,6 +83,8 @@ pub struct Import {
     pub macros_in: Vec<String>,
     /// Rust: đoạn đầu trùng một tên khác trong phạm vi.
     pub shadow: Shadow,
+    /// Rust: `extern crate a;`, nên `a` là crate dù có module nào trùng tên.
+    pub external: bool,
 }
 
 /// Rust: đoạn đầu của đường dẫn có trùng một tên không phải crate không. Trùng thì
@@ -95,6 +97,9 @@ pub enum Shadow {
     Always,
     /// Tên kia chỉ có ở một cấu hình: không khai thì không biết.
     Sometimes,
+    /// Tên kia nằm sau `#[cfg(not(feature = "x"))]`: crate khai rồi thì không biết
+    /// ở cấu hình kia nó có phải crate không.
+    Perhaps,
     /// Tên kia khai trong một lời gọi macro ở module `macros_in`: chỉ định nghĩa
     /// của macro nói được nó luôn có, hay chỉ có khi thử nghiệm.
     Wrapped,
@@ -107,8 +112,65 @@ pub struct Glob {
     pub path: String,
     /// Có `pub`, kể cả `pub(crate)`.
     pub public: bool,
-    /// Chỉ có ở một cấu hình, như `#[cfg(test)]`.
-    pub conditional: bool,
+    pub cfg: Cfg,
+}
+
+/// Rust: điều kiện `cfg` của một tên, chỉ giữ phần nói được ở cấu hình kia tên đó
+/// có là crate không.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Cfg {
+    /// `#[cfg(test)]`, `#[cfg(feature = "mock")]`.
+    pub test: bool,
+    /// `#[cfg(not(feature = "x"))]`: `["x"]`.
+    pub without: Vec<String>,
+    /// Trong một nhánh của `cfg_if!`.
+    pub branch: bool,
+}
+
+/// Một tên trùng tên crate có ở những cấu hình nào.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum When {
+    /// Luôn có, hay chỗ dùng cũng nằm sau cùng điều kiện.
+    #[default]
+    Always,
+    /// Không biết ở cấu hình kia tên đó có phải crate không.
+    Perhaps,
+    /// Ở cấu hình kia, tên đó là crate: `redis` chỉ có khi `cfg(test)`.
+    Elsewhere,
+}
+
+impl Cfg {
+    /// Số feature giữ lại.
+    const MAX_FEATURES: usize = 4;
+
+    pub fn when(&self, name: &str) -> When {
+        let flat = |s: &str| s.replace(['-', '_'], "").to_lowercase();
+        // `not(feature = "use-redis")` là chỗ thay cho `redis`; `not(feature =
+        // "std")` thì không nói gì về nó.
+        let stands_in = || {
+            let name = flat(name);
+            name.len() > 2 && self.without.iter().any(|f| flat(f).contains(&name))
+        };
+        if self.test || stands_in() {
+            When::Elsewhere
+        } else if self.branch || !self.without.is_empty() {
+            When::Perhaps
+        } else {
+            When::Always
+        }
+    }
+
+    pub fn and(&self, other: &Cfg) -> Cfg {
+        let mut out = self.clone();
+        out.test |= other.test;
+        out.branch |= other.branch;
+        for f in &other.without {
+            if out.without.len() < Self::MAX_FEATURES && !out.without.contains(f) {
+                out.without.push(f.clone());
+            }
+        }
+        out
+    }
 }
 
 /// Một thư mục trong `sys.path` do chính file thêm vào.
@@ -518,12 +580,12 @@ pub fn rust_bindings(src: &str) -> Vec<(String, String)> {
 }
 
 pub use rustlang::{MacroCall, MacroRules, Module, ModuleName, ModuleNames};
-pub use rustmacro::{FILE_FUEL as MACRO_FUEL, MacroDef};
+pub use rustmacro::{FILE_FUEL as MACRO_FUEL, MacroDef, REPO_FUEL as REPO_MACRO_FUEL};
 
 /// Tên mà một lời gọi macro đưa vào module chứa nó, khi khai triển theo `def`.
 /// `None`: không khai triển được, hay hết `fuel` ([`MACRO_FUEL`] cho mỗi file).
-pub fn rust_expand(def: &MacroDef, args: &[Token], fuel: &mut usize) -> Option<ModuleNames> {
-    Some(rustlang::module_names(&def.expand(args, fuel)?))
+pub fn rust_expand(def: &MacroDef, args: &[Token], own: &str, fuel: &mut usize) -> Option<ModuleNames> {
+    Some(rustlang::module_names(&def.expand(args, own, fuel)?))
 }
 
 /// Mọi tên ở tầng ngoài cùng của một file Rust mà `use …::*` từ nơi khác có
@@ -613,16 +675,13 @@ pub fn source_view<'a>(path: &str, src: &'a str) -> std::borrow::Cow<'a, str> {
         let Some(tag_end) = rest[open..].find('>').map(|k| open + k + 1) else {
             break;
         };
-        let tag = blank(&rest[..tag_end]);
-        let jsx = ["\"tsx\"", "'tsx'", "\"jsx\"", "'jsx'"].iter().any(|l| rest[open..tag_end].contains(l));
-        // Thẻ dài hơn dấu này, và phần cuối của nó không có xuống dòng nào.
-        match tag.strip_suffix(&" ".repeat(VUE_JSX.len())) {
-            Some(head) if jsx => {
-                out.push_str(head);
-                out.push_str(VUE_JSX);
-            }
-            _ => out.push_str(&tag),
+        out.push_str(&blank(&rest[..open]));
+        if script_lang(&rest[open..tag_end]).is_some_and(|l| matches!(l, "tsx" | "jsx")) {
+            out.push_str(VUE_JSX);
+        } else {
+            out.push_str(&blank("<script"));
         }
+        out.push_str(&blank(&rest[open + "<script".len()..tag_end]));
         let body_end = rest[tag_end..]
             .find("</script")
             .map_or(rest.len(), |k| tag_end + k);
@@ -633,8 +692,21 @@ pub fn source_view<'a>(path: &str, src: &'a str) -> std::borrow::Cow<'a, str> {
     std::borrow::Cow::Owned(out)
 }
 
-/// Dấu mà [`source_view`] để lại ở chỗ của `<script lang="tsx">` trong `.vue`.
+/// Dấu mà [`source_view`] để lại ở chỗ của `<script lang="tsx">` trong `.vue`, dài
+/// đúng bằng `<script`.
 const VUE_JSX: &str = "/*jsx*/";
+
+/// Giá trị của `lang` trong thẻ `<script …>`; có thể không có nháy.
+fn script_lang(tag: &str) -> Option<&str> {
+    tag.match_indices("lang").find_map(|(at, _)| {
+        if !tag[..at].ends_with(char::is_whitespace) {
+            return None;
+        }
+        let value = tag[at + "lang".len()..].trim_start().strip_prefix('=')?.trim_start();
+        let value = value.strip_prefix(['"', '\'']).unwrap_or(value);
+        value.split(|c: char| !c.is_ascii_alphanumeric()).next()
+    })
+}
 
 pub fn is_supported(path: &str) -> bool {
     Lang::for_path(path).is_some()

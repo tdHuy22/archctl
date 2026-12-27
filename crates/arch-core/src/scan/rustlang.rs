@@ -11,7 +11,7 @@
 //! bản đọc theo danh sách từng coi tên sau `as` là một thành viên, và quên tiền
 //! tố của ngoặc lồng.
 
-use super::{Glob, Import, Shadow, rustmacro};
+use super::{Cfg, Glob, Import, Shadow, When, rustmacro};
 use super::lexer::{Tok, Token};
 use std::borrow::Cow;
 use std::cell::OnceCell;
@@ -33,6 +33,8 @@ struct Leaf {
     /// `use ::a::b`, `extern crate a`: đoạn đầu chắc chắn là crate.
     rooted: bool,
     scope: usize,
+    /// `extern crate`.
+    external: bool,
 }
 
 pub fn extract(toks: &[Token]) -> Vec<Import> {
@@ -61,14 +63,16 @@ impl Leaf {
     /// với crate đã khai thì rustc không cho, nên bước phân giải ưu tiên crate.
     fn import(self, scopes: &Scopes) -> Import {
         let first = self.path.split("::").next().unwrap_or_default();
-        let import = Import::local(self.path.as_str(), self.line);
+        let import = Import { external: self.external, ..Import::local(self.path.as_str(), self.line) };
         if self.rooted || matches!(first, "crate" | "self" | "super") {
             return import;
         }
         match scopes.find(self.scope, first) {
             // `use log::log;` tự đặt tên `log`: đoạn đầu vẫn là crate.
             Found::Name(t, _) if t.path.split("::").next() == Some(first) => import,
-            Found::Name(t, conditional) if conditional || t.gated => Import { shadow: Shadow::Sometimes, ..import },
+            Found::Name(t, when) if when != When::Always || t.gated.is_some() => {
+                Import { shadow: Shadow::Sometimes, ..import }
+            }
             Found::Name(Target { wrapped: Some(module), .. }, _) => {
                 Import { shadow: Shadow::Wrapped, macros_in: vec![module.clone()], ..import }
             }
@@ -112,8 +116,7 @@ pub struct ModuleName {
     pub path: Option<String>,
     /// Có `pub`, kể cả `pub(crate)`. Không thì chỉ module con thấy.
     pub public: bool,
-    /// Xem [`Target::conditional`].
-    pub conditional: bool,
+    pub when: When,
 }
 
 /// Tên của một module có thân nằm trong file.
@@ -130,10 +133,10 @@ pub struct Module {
 pub struct MacroCall {
     /// Như được viết: `gen`, `crate::gen`.
     pub path: String,
-    /// Chỉ có khi thử nghiệm: `#[cfg(test)] gen! { redis }`.
-    pub test_only: bool,
-    /// Rỗng khi lời gọi dài hơn [`MAX_MACRO_ARGS`].
+    pub cfg: Cfg,
     pub args: Vec<Token>,
+    /// Dài hơn [`MAX_MACRO_ARGS`]: `args` chỉ còn mỗi chữ một lần.
+    pub long: bool,
     /// Từ đứng ở chỗ của một tên module: `redis`, `kafka`.
     pub names: HashSet<String>,
 }
@@ -147,6 +150,9 @@ pub struct ModuleNames {
     /// file gốc thì tên mới dùng được ở cả crate.
     pub renamed_crates: Vec<(String, String)>,
     pub macros: HashMap<String, Vec<MacroRules>>,
+    /// Module con có `#[macro_use]`: `self::net`. Macro khai trong đó dùng được ở
+    /// module này.
+    pub macro_use: HashSet<String>,
 }
 
 /// Một `macro_rules!`.
@@ -175,24 +181,33 @@ const PLAIN_MACROS: &[&str] = &["thread_local", "lazy_static", "compile_error", 
 
 pub fn module_names(toks: &[Token]) -> ModuleNames {
     let toks = &join_paths(toks);
-    let Walked { mut scopes, renamed_crates, rules, .. } = walk_joined(toks);
+    let Walked { mut scopes, renamed_crates, rules, macro_use, .. } = walk_joined(toks);
     let modules = std::mem::take(&mut scopes.modules)
         .into_iter()
         .map(|(path, at)| {
             let names = std::mem::take(&mut scopes.names[at])
                 .into_iter()
                 .map(|(name, e)| {
-                    let conditional = e.target.as_ref().is_some_and(|t| t.conditional);
-                    (name, ModuleName { path: e.target.map(|t| t.path), public: e.public, conditional })
+                    let when = e.target.as_ref().map_or(When::Always, |t| t.when(&name));
+                    (name, ModuleName { path: e.target.map(|t| t.path), public: e.public, when })
                 })
                 .collect();
             let calls = std::mem::take(&mut scopes.calls[at])
                 .into_iter()
-                .map(|c| MacroCall {
-                    args: if c.end - c.open <= MAX_MACRO_ARGS { toks[c.open + 1..c.end].to_vec() } else { Vec::new() },
-                    path: c.path,
-                    test_only: c.test_only,
-                    names: c.names,
+                .map(|c| {
+                    let args = toks.get(c.open + 1..c.end).unwrap_or_default();
+                    let long = args.len() > MAX_MACRO_ARGS;
+                    let mut names = c.names;
+                    let args = if long {
+                        let mut seen = HashSet::new();
+                        args.iter().filter(|t| matches!(&t.tok, Tok::Word(w) if seen.insert(w))).cloned().collect()
+                    } else {
+                        args.to_vec()
+                    };
+                    if long {
+                        names.extend(args.iter().filter_map(|t| if let Tok::Word(w) = &t.tok { Some(w.clone()) } else { None }));
+                    }
+                    MacroCall { path: c.path, cfg: c.cfg, args, long, names }
                 })
                 .collect();
             (path, Module { names, globs: std::mem::take(&mut scopes.globs[at]), calls })
@@ -203,7 +218,7 @@ pub fn module_names(toks: &[Token]) -> ModuleNames {
         let def = rustmacro::read(toks.get(r.open + 1..r.end.saturating_sub(1)).unwrap_or_default());
         macros.entry(r.name).or_default().push(MacroRules { module: r.module, exported: r.exported, def: Rc::new(def) });
     }
-    ModuleNames { modules, renamed_crates, macros }
+    ModuleNames { modules, renamed_crates, macros, macro_use }
 }
 
 struct Walked {
@@ -212,6 +227,7 @@ struct Walked {
     scopes: Scopes,
     renamed_crates: Vec<(String, String)>,
     rules: Vec<Rules>,
+    macro_use: HashSet<String>,
 }
 
 /// Chỗ khai một `macro_rules!`; thân chỉ đọc khi cần.
@@ -238,8 +254,8 @@ struct Scopes {
     globs: Vec<Vec<Glob>>,
     /// Lời gọi macro ở mỗi module; phạm vi khác thì rỗng.
     calls: Vec<Vec<Call>>,
-    /// Phạm vi này chỉ có khi thử nghiệm: `if #[cfg(test)] { … }`.
-    test_only: Vec<bool>,
+    /// Điều kiện của phạm vi này, gồm cả các phạm vi ngoài cùng module.
+    cfgs: Vec<Cfg>,
     /// Đường dẫn của mỗi module có thân nằm trong file này → phạm vi của nó.
     modules: HashMap<String, usize>,
     /// Chiều ngược của `modules`; rỗng ở phạm vi không phải module.
@@ -278,7 +294,7 @@ enum Home {
 
 struct Call {
     path: String,
-    test_only: bool,
+    cfg: Cfg,
     open: usize,
     end: usize,
     names: HashSet<String>,
@@ -286,9 +302,8 @@ struct Call {
 
 #[derive(Default)]
 struct Reach {
-    /// Phạm vi đó, rồi các module trong file, kèm việc có tới qua một glob chỉ
-    /// có ở một cấu hình không.
-    inside: Vec<(usize, bool)>,
+    /// Phạm vi đó, rồi các module trong file, kèm điều kiện của các glob dẫn tới.
+    inside: Vec<(usize, Cfg)>,
     /// Glob ra ngoài file.
     outside: Vec<Glob>,
 }
@@ -303,8 +318,7 @@ struct Entry {
 
 /// Kết quả tra một tên.
 enum Found<'a> {
-    /// Kèm việc tên này chỉ có ở một cấu hình.
-    Name(&'a Target, bool),
+    Name(&'a Target, When),
     /// Kiểu khai tại chỗ.
     Local,
     /// Không có trong file; có thể tới từ các glob này, hay do macro gọi trong
@@ -317,14 +331,34 @@ struct Target {
     path: String,
     /// Do `use` đưa vào, và câu `use` đó đã là một phụ thuộc.
     used: bool,
-    /// Có thể chỉ đúng ở một cấu hình: `use` nằm trong macro bọc ngoài, hay sau
-    /// `#[cfg(test)]`.
-    conditional: bool,
-    /// Nằm sau một `#[cfg(…)]` bất kỳ.
-    gated: bool,
+    cfg: Cfg,
+    /// Chữ của `#[cfg(…)]` đứng trước, hay của nhánh chứa nó.
+    gated: Option<String>,
     /// Khai trong một macro bọc ngoài của module này. Macro đó có thể tự thêm
     /// `#[cfg(test)]`; xem [`Shadow::Wrapped`].
     wrapped: Option<String>,
+}
+
+impl Target {
+    fn when(&self, name: &str) -> When {
+        // `if #[cfg(unix)] { use redis; } else { use crate::m::redis; }`: nhánh
+        // kia là crate thật.
+        match self.cfg.when(name) {
+            When::Perhaps if self.used && self.cfg.branch => When::Elsewhere,
+            when => when,
+        }
+    }
+
+    /// Cùng một tên khai ở hai cấu hình (`#[cfg(unix)] mod x; #[cfg(windows)] mod
+    /// x;`) thì coi như luôn có. Mock thì chỉ khi bên kia là `not(test)`.
+    fn covers(&self, other: &Target) -> bool {
+        let (Some(a), Some(b)) = (&self.gated, &other.gated) else { return false };
+        a != b && (!self.cfg.test && !other.cfg.test || *a == format!("not({b})") || *b == format!("not({a})"))
+    }
+
+    fn always(self) -> Target {
+        Target { cfg: Cfg::default(), gated: None, ..self }
+    }
 }
 
 impl Scopes {
@@ -335,7 +369,7 @@ impl Scopes {
             names: vec![HashMap::new()],
             globs: vec![Vec::new()],
             calls: vec![Vec::new()],
-            test_only: vec![false],
+            cfgs: vec![Cfg::default()],
             modules: HashMap::from([("self".to_string(), 0)]),
             paths: vec!["self".to_string()],
             kinds: vec![Block::Module],
@@ -349,7 +383,7 @@ impl Scopes {
 
     /// Quá [`MAX_SCOPES`] tầng thì dùng chung phạm vi đang mở, để việc tra tên
     /// không dài theo độ lồng của mã đối kháng.
-    fn enter(&mut self, kind: Block, test_only: bool) {
+    fn enter(&mut self, kind: Block, cfg: &Cfg) {
         let mut at = self.current();
         if self.open.len() < MAX_SCOPES {
             self.outer.push((kind != Block::Module).then_some(at));
@@ -358,7 +392,7 @@ impl Scopes {
             self.globs.push(Vec::new());
             self.calls.push(Vec::new());
             self.paths.push(String::new());
-            self.test_only.push(test_only || kind != Block::Module && self.test_only[at]);
+            self.cfgs.push(if kind == Block::Module { cfg.clone() } else { cfg.and(&self.cfgs[at]) });
             self.reach.push(OnceCell::new());
             at = self.outer.len() - 1;
         }
@@ -382,14 +416,19 @@ impl Scopes {
             // Hàm và module trùng tên được (`mod b; use b::b;`), và chỉ module
             // đứng trước `::`. `mod` khai tại chỗ thì chắc; giữa hai câu `use`
             // thì `b` chứa `b::b`.
+            let covered = slot.target.as_ref().is_some_and(|old| old.covers(&new));
             let keep = slot.target.as_ref().is_some_and(|old| {
-                if old.conditional != new.conditional {
-                    return new.conditional;
+                let (was, is) = (old.when(name), new.when(name));
+                if was != is && !covered {
+                    return is > was;
                 }
                 new.used && (!old.used || new.path.strip_prefix(&old.path).is_some_and(|r| r.starts_with("::")))
             });
             if !keep {
                 slot.target = Some(new);
+            }
+            if covered {
+                slot.target = slot.target.take().map(Target::always);
             }
         }
     }
@@ -400,10 +439,15 @@ impl Scopes {
         let at = self.module();
         let slot = self.names[at].entry(name.to_string()).or_insert_with(|| Entry { target: target.clone(), public });
         slot.public |= public;
-        // Bản không điều kiện thắng bản chỉ có ở một cấu hình.
-        if target.as_ref().is_some_and(|t| !t.conditional) && slot.target.as_ref().is_some_and(|t| t.conditional) {
-            slot.target = target;
-        }
+        let (Some(new), Some(old)) = (target, slot.target.take()) else { return };
+        // Bản luôn có thắng bản chỉ có ở một cấu hình.
+        slot.target = Some(if old.covers(&new) {
+            old.always()
+        } else if new.when(name) < old.when(name) {
+            new
+        } else {
+            old
+        });
     }
 
     /// Phạm vi của module chứa phạm vi đang mở.
@@ -421,16 +465,16 @@ impl Scopes {
         self.in_block() && self.home() == Home::Module
     }
 
-    /// Đang ở trong một nhánh `cfg` của macro bọc ngoài.
-    fn in_branch(&self) -> bool {
+    /// Nhánh `cfg` của macro bọc ngoài đang mở, nếu có.
+    fn branch(&self) -> Option<String> {
         let mut at = self.current();
         while let Some(outer) = self.outer[at] {
             if self.kinds[at] == Block::Arm {
-                return true;
+                return Some(format!("#{at}"));
             }
             at = outer;
         }
-        false
+        None
     }
 
     fn in_block(&self) -> bool {
@@ -472,10 +516,8 @@ impl Scopes {
                 continue;
             }
             let reach = self.reach[scope].get_or_init(|| self.reach_of(scope));
-            if let Some((e, conditional)) =
-                reach.inside.iter().find_map(|(m, c)| self.names[*m].get(name).map(|e| (e, *c)))
-            {
-                return e.target.as_ref().map_or(Found::Local, |t| Found::Name(t, conditional || t.conditional));
+            if let Some((e, cfg)) = reach.inside.iter().find_map(|(m, c)| self.names[*m].get(name).map(|e| (e, c))) {
+                return e.target.as_ref().map_or(Found::Local, |t| Found::Name(t, cfg.when(name).max(t.when(name))));
             }
             for (m, _) in &reach.inside {
                 if !self.calls[*m].is_empty() && !macros_in.contains(&self.paths[*m]) {
@@ -495,19 +537,19 @@ impl Scopes {
     }
 
     fn reach_of(&self, scope: usize) -> Reach {
-        let mut reach = Reach { inside: vec![(scope, false)], outside: Vec::new() };
+        let mut reach = Reach { inside: vec![(scope, Cfg::default())], outside: Vec::new() };
         let mut steps = 0;
         let mut at = 0;
-        while let Some(&(scope, conditional)) = reach.inside.get(at) {
+        while let Some((scope, cfg)) = reach.inside.get(at).cloned() {
             at += 1;
             for glob in &self.globs[scope] {
                 steps += 1;
-                let conditional = conditional || glob.conditional;
-                let glob = Glob { conditional, ..glob.clone() };
+                let cfg = cfg.and(&glob.cfg);
+                let glob = Glob { cfg: cfg.clone(), ..glob.clone() };
                 let full = match self.modules.get(&glob.path) {
                     Some(m) if reach.inside.iter().any(|(old, _)| old == m) => false,
                     Some(m) => {
-                        reach.inside.push((*m, conditional));
+                        reach.inside.push((*m, cfg));
                         reach.inside.len() > MAX_GLOBS
                     }
                     None if reach.outside.contains(&glob) => false,
@@ -613,17 +655,35 @@ fn closes_attribute(toks: &[Token], i: usize) -> bool {
     false
 }
 
-/// Thứ ở `i` (`use`, `mod`, hay `{` của `if #[cfg(…)] {`) chỉ có khi thử nghiệm:
-/// đứng sau một `#[cfg(…)]` nhắc tới `test`, hay một feature kiểu `"mock"`.
+/// Điều kiện của thứ ở `i` (`use`, `mod`, hay `{` của `if #[cfg(…)] {`), và chữ
+/// của điều kiện đó.
 ///
-/// Chỉ những điều kiện này: `#[cfg(feature = "redis")] use crate::store::redis;`
-/// thì mọi chỗ dùng `redis` cũng nằm sau feature đó.
-fn test_only(toks: &[Token], i: usize) -> bool {
-    attributes(toks, i).iter().any(|a| next_word(a, 0) == Some("cfg") && mentions_test(&a[1..]))
+/// `#[cfg(feature = "redis")] use crate::store::redis;` không để lại gì trong
+/// [`Cfg`]: mọi chỗ dùng `redis` cũng nằm sau feature đó.
+fn condition(toks: &[Token], i: usize) -> (Cfg, Option<String>) {
+    let mut cfg = Cfg::default();
+    let mut text = String::new();
+    for a in attributes(toks, i) {
+        if next_word(a, 0) != Some("cfg") || a.len() < 3 {
+            continue;
+        }
+        read_cfg(&a[1..], &mut cfg);
+        if !text.is_empty() {
+            text.push('&');
+        }
+        for t in &a[2..a.len() - 1] {
+            match &t.tok {
+                Tok::Word(w) | Tok::Str(w) => text.push_str(w),
+                Tok::Punct(c) => text.push(*c),
+                _ => {}
+            }
+        }
+    }
+    (cfg, (!text.is_empty()).then_some(text))
 }
 
-fn gated(toks: &[Token], i: usize) -> bool {
-    attributes(toks, i).iter().any(|a| next_word(a, 0) == Some("cfg"))
+fn has_attribute(toks: &[Token], i: usize, name: &str) -> bool {
+    attributes(toks, i).iter().any(|a| next_word(a, 0) == Some(name))
 }
 
 /// Phần trong ngoặc vuông của các `#[…]` đứng ngay trước item ở `i`.
@@ -661,9 +721,7 @@ fn attributes(toks: &[Token], i: usize) -> Vec<&[Token]> {
     out
 }
 
-/// Điều kiện `cfg` nhắc tới thử nghiệm; hoặc `not(feature = "redis")`, chỗ thay
-/// cho crate khi không bật nó.
-fn mentions_test(toks: &[Token]) -> bool {
+fn read_cfg(toks: &[Token], cfg: &mut Cfg) {
     let mut level = 0usize;
     let mut negated: Option<usize> = None;
     for (i, t) in toks.iter().enumerate() {
@@ -680,18 +738,27 @@ fn mentions_test(toks: &[Token]) -> bool {
                     negated = None;
                 }
             }
-            Tok::Word(w) if negated.is_none() && w == "test" => return true,
-            Tok::Str(s) if negated.is_none() && names_test(s) => return true,
-            Tok::Str(s) if negated.is_some() && !names_test(s) => {
-                let feature = i >= 2 && next_word(toks, i - 2) == Some("feature");
-                if feature {
-                    return true;
-                }
+            Tok::Word(w) if negated.is_none() && w == "test" => cfg.test = true,
+            Tok::Str(s) if negated.is_none() && names_test(s) => cfg.test = true,
+            Tok::Str(s)
+                if negated.is_some()
+                    && !names_test(s)
+                    && cfg.without.len() < Cfg::MAX_FEATURES
+                    && i >= 2
+                    && next_word(toks, i - 2) == Some("feature") =>
+            {
+                cfg.without.push(s.clone());
             }
             _ => {}
         }
     }
-    false
+}
+
+/// `cfg_test! { … }` tự thêm `#[cfg(test)]`; `cfg_not_test!`, `testing::w!` thì
+/// không.
+fn wraps_test(path: &str) -> bool {
+    let name = path.rsplit("::").next().unwrap_or(path);
+    names_test(name) && !name.split('_').any(|w| w == "not")
 }
 
 /// `mock`, `test-util`, `cfg_test`; không phải `latest`, `attestation`.
@@ -807,6 +874,7 @@ fn walk_joined(toks: &[Token]) -> Walked {
     let mut macro_end = 0;
     let mut rules = Vec::new();
     let mut rules_end = 0;
+    let mut macro_use = HashSet::new();
     let mut i = 0;
     while i < toks.len() {
         let word = match &toks[i].tok {
@@ -817,13 +885,14 @@ fn walk_joined(toks: &[Token]) -> Walked {
                     signature = None;
                 }
                 let kind = if function { Block::Function } else { block_kind(toks, i, closed, scopes.kinds[scopes.current()]) };
-                let test_only = match kind {
-                    Block::Arm => test_only(toks, i),
-                    // `cfg_test! { … }`.
-                    Block::Macro | Block::CfgMacro => next_word(toks, i - 2).is_some_and(names_test),
-                    _ => false,
+                let cfg = match kind {
+                    Block::Arm => Cfg { branch: true, ..condition(toks, i).0 },
+                    Block::Macro | Block::CfgMacro => {
+                        Cfg { test: next_word(toks, i - 2).is_some_and(wraps_test), ..Cfg::default() }
+                    }
+                    _ => Cfg::default(),
                 };
-                scopes.enter(kind, test_only);
+                scopes.enter(kind, &cfg);
                 i += 1;
                 continue;
             }
@@ -865,13 +934,20 @@ fn walk_joined(toks: &[Token]) -> Walked {
             && i >= rules_end
             && is_punct(toks, i + 1, '!')
             && let Some(name) = next_word(toks, i + 2)
-            && scopes.home() != Home::Unknown
+            && scopes.home() == Home::Module
         {
             rules_end = rustmacro::group_end(toks, i + 3).unwrap_or(toks.len());
+            // `#[macro_use] mod t { … }` đưa macro ra module ngoài.
+            let mut module = scopes.paths[scopes.module()].clone();
+            while macro_use.contains(&module)
+                && let Some((outer, _)) = module.rsplit_once("::")
+            {
+                module.truncate(outer.len());
+            }
             rules.push(Rules {
                 name: name.to_string(),
-                module: scopes.paths[scopes.module()].clone(),
-                exported: attributes(toks, i).iter().any(|a| next_word(a, 0) == Some("macro_export")),
+                module,
+                exported: has_attribute(toks, i, "macro_export"),
                 open: i + 3,
                 end: rules_end,
             });
@@ -887,16 +963,16 @@ fn walk_joined(toks: &[Token]) -> Walked {
             let name = word.rsplit("::").next().unwrap_or(word);
             if !PLAIN_MACROS.contains(&name) {
                 let at = scopes.module();
-                let test_only = scopes.test_only[scopes.current()] || test_only(toks, i);
-                scopes.calls[at].push(Call { path: word.to_string(), test_only, open: i + 2, end: end.min(toks.len()), names });
+                let cfg = condition(toks, i).0.and(&scopes.cfgs[scopes.current()]);
+                scopes.calls[at].push(Call { path: word.to_string(), cfg, open: i + 2, end: end.min(toks.len()), names });
             }
         }
         let names: Vec<&str> = inline.iter().map(|(n, _)| n.as_str()).collect();
         let start = out.len();
         let mut public = false;
-        let mut conditional = false;
+        let mut cfg = Cfg::default();
         let mut rooted = false;
-        let mut behind_cfg = false;
+        let mut gated = None;
         match word {
             "struct" | "enum" | "union" | "type" | "trait" => {
                 if let Some(name) = next_word(toks, i + 1) {
@@ -926,28 +1002,27 @@ fn walk_joined(toks: &[Token]) -> Walked {
                 };
                 let name = name.as_str();
                 let path = from_file_module(&format!("self::{name}"), &names);
-                let conditional = scopes.test_only[scopes.current()] || test_only(toks, i);
-                let gated = conditional || scopes.in_branch() || gated(toks, i);
+                let (cfg, gated) = condition(toks, i);
+                // Ở ngoài khối này thì còn phải kể điều kiện của khối.
+                let outer = cfg.and(&scopes.cfgs[scopes.current()]);
+                let gated = gated.or_else(|| scopes.branch());
+                if has_attribute(toks, i, "macro_use") {
+                    macro_use.insert(path.clone());
+                }
                 let wrapped = scopes.wrapped().then(|| scopes.paths[scopes.module()].clone());
-                let target = Target { path: path.clone(), used: false, conditional, gated, wrapped };
+                let target = Target { path: path.clone(), used: false, cfg, gated, wrapped };
                 let public = is_public(toks, i);
                 scopes.declare(name, public, Some(target.clone()));
                 i = after;
-                if scopes.in_block() {
-                    if is_punct(toks, i, ';') {
-                        scopes.declare_in_module(name, public, Some(target));
-                    } else {
-                        // Trong `macro_rules!` thì chỉ có khi macro được gọi.
-                        if scopes.home() == Home::Module {
-                            scopes.declare_in_module(name, public, Some(target));
-                        }
-                    }
+                // Trong `macro_rules!` thì `mod x { }` chỉ có khi macro được gọi.
+                if scopes.in_block() && (is_punct(toks, i, ';') || scopes.home() == Home::Module) {
+                    scopes.declare_in_module(name, public, Some(Target { cfg: outer, ..target }));
                 }
                 if is_punct(toks, i, '{') {
                     if inline.len() < MAX_MODS {
                         inline.push((name.to_string(), depth));
                     }
-                    scopes.enter(Block::Module, false);
+                    scopes.enter(Block::Module, &Cfg::default());
                     let at = scopes.current();
                     if scopes.kinds[at] == Block::Module && scopes.paths[at].is_empty() {
                         scopes.paths[at].clone_from(&path);
@@ -960,9 +1035,9 @@ fn walk_joined(toks: &[Token]) -> Walked {
             }
             "use" => {
                 public = is_public(toks, i);
-                behind_cfg = gated(toks, i);
                 rooted = is_punct(toks, i + 1, ':') && is_punct(toks, i + 2, ':');
-                conditional = scopes.test_only[scopes.current()] || test_only(toks, i);
+                (cfg, gated) = condition(toks, i);
+                gated = gated.or_else(|| scopes.branch());
                 i = tree(toks, i + 1, "", &mut out);
             }
             // `extern crate serde;`, `extern crate foo as bar;` — cách viết cũ,
@@ -981,6 +1056,7 @@ fn walk_joined(toks: &[Token]) -> Walked {
                         name: bound.filter(|b| *b != "_").map(str::to_string),
                         line: toks[i].line,
                         rooted: true,
+                        external: true,
                         ..Leaf::default()
                     });
                 }
@@ -999,26 +1075,26 @@ fn walk_joined(toks: &[Token]) -> Walked {
         let wrapped = scopes.wrapped().then(|| scopes.paths[scopes.module()].clone());
         // Trong `cfg_if!` thì nhánh kia có thể là crate thật. `w! { use a::b; }`
         // hay `cfg_net! { … }` thì chỗ dùng cũng nằm sau điều kiện đó.
-        let branch = conditional || scopes.in_branch();
+        let outer = cfg.and(&scopes.cfgs[scopes.current()]);
         for leaf in &mut out[start..] {
             leaf.path = from_file_module(&leaf.path, &names);
             leaf.top = depth == 0;
             leaf.rooted |= rooted;
             leaf.scope = scopes.current();
             if let Some(name) = &leaf.name {
-                let target = Target { path: leaf.path.clone(), used: true, conditional, gated: branch || behind_cfg, wrapped: None };
+                let target = Target { path: leaf.path.clone(), used: true, cfg: cfg.clone(), gated: gated.clone(), wrapped: None };
                 if wrapped.is_some() {
-                    let hoisted = Target { conditional: branch, wrapped: wrapped.clone(), ..target.clone() };
+                    let hoisted = Target { cfg: outer.clone(), wrapped: wrapped.clone(), ..target.clone() };
                     scopes.declare_in_module(name, public, Some(hoisted));
                 }
                 scopes.declare(name, public, Some(target));
             }
             if leaf.glob && brings_modules(&leaf.path) {
                 let at = scopes.current();
-                let glob = Glob { path: leaf.path.clone(), public, conditional };
+                let glob = Glob { path: leaf.path.clone(), public, cfg: cfg.clone() };
                 if wrapped.is_some() {
                     let at = scopes.module();
-                    scopes.globs[at].push(Glob { conditional: branch, ..glob.clone() });
+                    scopes.globs[at].push(Glob { cfg: hoisted_glob(&outer), ..glob.clone() });
                 }
                 scopes.globs[at].push(glob);
             }
@@ -1034,7 +1110,12 @@ fn walk_joined(toks: &[Token]) -> Walked {
         .filter_map(|u| u.through_name(&scopes))
         .chain(direct.into_iter().flat_map(|d| d.imports(&scopes)))
         .collect();
-    Walked { leaves: out, direct, scopes, renamed_crates, rules }
+    Walked { leaves: out, direct, scopes, renamed_crates, rules, macro_use }
+}
+
+/// `use a::*` trong một nhánh: nhánh kia có thể là crate thật.
+fn hoisted_glob(cfg: &Cfg) -> Cfg {
+    Cfg { test: cfg.test || cfg.branch, ..cfg.clone() }
 }
 
 /// Một đường dẫn viết thẳng ngoài `use`.
@@ -1059,17 +1140,20 @@ impl Direct {
                 vec![Import { globs, macros_in, ..Import::local(format!("::{}", self.path), self.line) }]
             }
             Found::Local => Vec::new(),
-            Found::Name(target, conditional) => {
+            Found::Name(target, when) => {
                 let via = target.used.then(|| target.path.clone());
                 let mut out = vec![Import { via, ..Import::local(format!("{}::{rest}", target.path), self.line) }];
                 // `#[cfg(test)] use crate::mock::redis;`: ở cấu hình kia `redis`
                 // vẫn là crate, nếu `Cargo.toml` khai nó.
                 if target.path.split("::").next() != Some(first) {
                     let other = Import::local(format!("::{}", self.path), self.line);
-                    if conditional {
-                        out.push(Import { shadow: Shadow::Sometimes, ..other });
-                    } else if let Some(module) = &target.wrapped {
-                        out.push(Import { shadow: Shadow::Wrapped, macros_in: vec![module.clone()], ..other });
+                    match (when, &target.wrapped) {
+                        (When::Elsewhere, _) => out.push(Import { shadow: Shadow::Sometimes, ..other }),
+                        (When::Perhaps, _) => out.push(Import { shadow: Shadow::Perhaps, ..other }),
+                        (When::Always, Some(module)) => {
+                            out.push(Import { shadow: Shadow::Wrapped, macros_in: vec![module.clone()], ..other });
+                        }
+                        (When::Always, None) => {}
                     }
                 }
                 out

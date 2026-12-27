@@ -9,12 +9,17 @@
 //! biết.
 
 use super::lexer::{Tok, Token};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 /// Số bước cho mọi lời gọi macro trong một file. Mỗi token đọc hay sinh ra là một
 /// bước. Macro thật dùng vài trăm bước mỗi lời gọi; trần này giữ cho mã đối kháng
 /// (đệ quy, lặp lồng, nghìn nhánh) không kéo dài việc quét.
-pub const FILE_FUEL: usize = 2_000_000;
+pub const FILE_FUEL: usize = 1_000_000;
+/// Số bước cho cả một lần quét.
+pub const REPO_FUEL: usize = 10_000_000;
+/// Số bước tối thiểu của một lời gọi, kể cả phần đọc lại kết quả.
+const CALL_COST: usize = 16;
 /// Ngoặc lồng sâu hơn thế này thì không đọc.
 const MAX_DEPTH: usize = 48;
 /// `..=`.
@@ -32,14 +37,25 @@ enum Node {
     /// `$n:ident` trong mẫu; trong thân thì loại để trống.
     Var(String, String),
     Group(char, Vec<Node>),
-    /// `$( … ),*`. Dấu ngăn có thể là vài token: `$( … )::*`.
-    Repeat(Vec<Node>, Vec<Tok>, char),
+    Repeat(Repeat),
 }
 
+/// `$( … ),*`.
+#[derive(Debug, Clone)]
+struct Repeat {
+    inner: Vec<Node>,
+    /// Có thể là vài token: `$( … )::*`.
+    separator: Vec<Tok>,
+    op: char,
+    /// Mọi biến trong `inner`, mỗi biến một lần.
+    variables: Vec<String>,
+}
+
+/// Dùng chung chứ không chép: một biến có thể xuất hiện hàng nghìn lần.
 #[derive(Debug, Clone)]
 enum Bound {
-    One(Vec<Token>),
-    Many(Vec<Bound>),
+    One(Rc<[Token]>),
+    Many(Rc<Vec<Bound>>),
 }
 
 type Bindings = HashMap<String, Bound>;
@@ -137,7 +153,10 @@ fn parse(toks: &[Token], matcher: bool, depth: usize) -> Option<Vec<Node>> {
                 };
                 let at = (end..=end + MAX_SEPARATOR).find(|at| op(*at).is_some())?;
                 let separator = toks[end..at].iter().map(|t| t.tok.clone()).collect();
-                out.push(Node::Repeat(inner, separator, op(at)?));
+                let mut seen = HashSet::new();
+                let variables =
+                    variables(&inner).into_iter().filter(|v| seen.insert(*v)).map(str::to_string).collect();
+                out.push(Node::Repeat(Repeat { inner, separator, op: op(at)?, variables }));
                 i = at + 1;
             }
             Tok::Word(w) if matcher && w.starts_with('$') && w != "$crate" => {
@@ -167,8 +186,10 @@ fn parse(toks: &[Token], matcher: bool, depth: usize) -> Option<Vec<Node>> {
 
 impl MacroDef {
     /// Token mà `tên! { args }` sinh ra.
-    pub fn expand(&self, args: &[Token], fuel: &mut usize) -> Option<Vec<Token>> {
-        spend(fuel, args.len())?;
+    ///
+    /// `own`: tên của crate khai macro, thay cho `$crate`.
+    pub fn expand(&self, args: &[Token], own: &str, fuel: &mut usize) -> Option<Vec<Token>> {
+        spend(fuel, CALL_COST + args.len())?;
         let args = &split_paths(args)[..];
         spend(fuel, args.len())?;
         for (matcher, body) in &self.rules {
@@ -176,7 +197,7 @@ impl MacroDef {
             let mut bound = Bindings::new();
             if matches(matcher, args, &mut bound, fuel) == Some(args.len()) {
                 let mut out = Vec::new();
-                transcribe(body, &bound, &mut out, fuel)?;
+                transcribe(body, &bound, own, &mut out, fuel)?;
                 return Some(out);
             }
         }
@@ -223,10 +244,10 @@ fn matches(nodes: &[Node], args: &[Token], bound: &mut Bindings, fuel: &mut usiz
                 };
                 let len = fragment(kind, &args[at..], until, fuel).filter(|n| *n <= args.len() - at)?;
                 spend(fuel, len)?;
-                bound.insert(name.clone(), Bound::One(args[at..at + len].to_vec()));
+                bound.insert(name.clone(), Bound::One(args[at..at + len].into()));
                 at += len;
             }
-            Node::Repeat(inner, separator, op) => {
+            Node::Repeat(Repeat { inner, separator, op, variables }) => {
                 let mut rounds: Vec<Bindings> = Vec::new();
                 loop {
                     let mut start = at;
@@ -250,9 +271,10 @@ fn matches(nodes: &[Node], args: &[Token], bound: &mut Bindings, fuel: &mut usiz
                 if *op == '+' && rounds.is_empty() {
                     return None;
                 }
-                for name in variables(inner) {
+                spend(fuel, variables.len() * (1 + rounds.len()))?;
+                for name in variables {
                     let all = rounds.iter_mut().filter_map(|r| r.remove(name)).collect();
-                    bound.insert(name.to_string(), Bound::Many(all));
+                    bound.insert(name.clone(), Bound::Many(Rc::new(all)));
                 }
             }
         }
@@ -265,7 +287,8 @@ fn variables(nodes: &[Node]) -> Vec<&str> {
     for node in nodes {
         match node {
             Node::Var(name, _) => out.push(name.as_str()),
-            Node::Group(_, inner) | Node::Repeat(inner, ..) => out.extend(variables(inner)),
+            Node::Group(_, inner) => out.extend(variables(inner)),
+            Node::Repeat(r) => out.extend(r.variables.iter().map(String::as_str)),
             Node::Token(_) => {}
         }
     }
@@ -389,15 +412,18 @@ fn literal(args: &[Token]) -> Option<usize> {
     Some(i)
 }
 
-fn transcribe(nodes: &[Node], bound: &Bindings, out: &mut Vec<Token>, fuel: &mut usize) -> Option<()> {
+fn transcribe(nodes: &[Node], bound: &Bindings, own: &str, out: &mut Vec<Token>, fuel: &mut usize) -> Option<()> {
     for node in nodes {
         spend(fuel, 1)?;
         match node {
+            Node::Token(t) if matches!(&t.tok, Tok::Word(w) if w == "$crate") => {
+                out.push(Token { tok: Tok::Word(own.to_string()), line: t.line });
+            }
             Node::Token(t) => out.push(t.clone()),
             Node::Group(open, inner) => {
                 let line = out.last().map_or(1, |t| t.line);
                 out.push(Token { tok: Tok::Punct(*open), line });
-                transcribe(inner, bound, out, fuel)?;
+                transcribe(inner, bound, own, out, fuel)?;
                 out.push(Token { tok: Tok::Punct(closing(*open)?), line });
             }
             Node::Var(name, _) => match bound.get(name) {
@@ -408,32 +434,28 @@ fn transcribe(nodes: &[Node], bound: &Bindings, out: &mut Vec<Token>, fuel: &mut
                 // `$x` của một `macro_rules!` viết trong thân.
                 _ => out.push(Token { tok: Tok::Word(name.clone()), line: 1 }),
             },
-            Node::Repeat(inner, separator, _) => {
-                let used = variables(inner);
+            Node::Repeat(Repeat { inner, separator, variables: used, .. }) => {
                 spend(fuel, used.len())?;
                 let rounds = used
                     .iter()
-                    .filter_map(|v| if let Some(Bound::Many(all)) = bound.get(*v) { Some(all.len()) } else { None })
+                    .filter_map(|v| if let Some(Bound::Many(all)) = bound.get(v) { Some(all.len()) } else { None })
                     .max()?;
                 for round in 0..rounds {
                     spend(fuel, used.len())?;
                     let mut here = Bindings::new();
-                    for v in &used {
-                        let value = match bound.get(*v) {
+                    for v in used {
+                        let value = match bound.get(v) {
                             Some(Bound::Many(all)) => all.get(round),
                             other => other,
                         };
                         if let Some(value) = value {
-                            if let Bound::One(toks) = value {
-                                spend(fuel, toks.len())?;
-                            }
-                            here.insert((*v).to_string(), value.clone());
+                            here.insert(v.clone(), value.clone());
                         }
                     }
                     if round > 0 {
                         out.extend(separator.iter().map(|tok| Token { tok: tok.clone(), line: 1 }));
                     }
-                    transcribe(inner, &here, out, fuel)?;
+                    transcribe(inner, &here, own, out, fuel)?;
                 }
             }
         }

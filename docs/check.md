@@ -383,7 +383,7 @@ chỗ như vậy. Luật đọc:
 | `redis::f()` khi file, hay module mà glob trỏ tới, có `gen! { redis }` | tuỳ `gen!` sinh ra gì; xem dưới bảng |
 | `use redis::X;` khi `redis` là module ở ngay đó | module, không phải crate `redis`; module đó chỉ có sau một `#[cfg(…)]` mà `Cargo.toml` không khai `redis` thì `⚠` |
 | `use r::X;` khi file gốc có `extern crate redis as r;` | crate `redis` |
-| `use net::X;` ở edition 2015 | tính từ gốc crate, dù file có glob nào |
+| `use net::X;` ở edition 2015 | tên `net` ở gốc crate (`mod`, `use`, glob, macro ở đó); không có thì crate `net` |
 | `pub(in crate::a)`, `u32::MAX`, `#[rustfmt::skip]` | không phải phụ thuộc |
 
 Tên tra theo phạm vi: tên nhập trong `mod tests` hay trong một hàm khác không
@@ -395,21 +395,28 @@ Glob trỏ vào `mod` viết lồng (`pub mod prelude { … }`) thì chỉ lấy
 nó (`cfg_if!`), vẫn thuộc về module; nằm trong thân hàm hay khối biểu thức thì
 chỉ khối đó thấy.
 
-Một mock không che crate thật: `redis` tới từ `use`, `mod` hay glob trong nhánh
-`cfg` của macro, hay sau `#[cfg(…)]` nhắc tới `test`, `mock`, `fake`, `stub`, thì
-crate `redis` khai trong `Cargo.toml` cũng được tính; không khai thì `⚠`. So theo
-từ: `test-util` tính, `latest` không. `#[cfg(not(feature = "redis"))]` cũng vậy, vì
-khi bật thì tên đó là crate. Điều kiện khác, như `#[cfg(feature = "redis")]`, thì
-che: chỗ dùng cũng nằm sau điều kiện đó. Macro tự thêm `#[cfg(test)]` vào thứ nó
-bọc, hay có tên như `cfg_test!`, cũng tính là mock.
+Khi `redis` trùng tên một module hay `use` chỉ có ở một cấu hình:
+
+| Tên đó nằm | Ở cấu hình kia, `redis` là |
+| --- | --- |
+| sau `#[cfg(…)]` nhắc tới `test`, `mock`, `fake`, `stub` (so theo từ: `test-util` tính, `latest` không); trong `cfg_test! { … }`; hay trong macro tự thêm `#[cfg(test)]` | crate: tính cả hai |
+| sau `#[cfg(not(feature = "use-redis"))]`, tên feature có chữ `redis` | crate: tính cả hai |
+| `use` trong một nhánh của `cfg_if!` | crate: tính cả hai |
+| sau `#[cfg(not(feature = "std"))]`, hay là `mod` trong một nhánh của `cfg_if!` | không biết: `⚠` khi `Cargo.toml` khai `redis` |
+| sau điều kiện khác, như `#[cfg(feature = "redis")]`, `#[cfg(unix)]` | không xét: chỗ dùng cũng nằm sau điều kiện đó |
+| ở từ hai cấu hình trở lên (`unix` và `not(unix)`) | luôn là module |
+
+"Tính cả hai" mà `Cargo.toml` không khai `redis` thì `⚠`. Mọi `⚠` ở đây chỉ in khi có
+luật cấm `external` trùng tên.
 
 **Macro.** Lời gọi ở tầng module được khai triển theo `macro_rules!` tìm thấy
 trong file, trong crate, hay ở crate anh em mà `Cargo.toml` khai, kể cả macro gọi
-macro và tên ghép bằng `paste!`. Tên macro cũng theo phạm vi: `use foo::gen;` là
-macro của `foo`, và nhiều file cùng khai `gen` thì không biết là bản nào, trừ bản ở
-ngay file đó. Khai triển ra `mod redis` thì `redis::f()` là
+macro và tên ghép bằng `paste!`. Tên macro tìm như rustc: khai ở module này hay
+module chứa nó, qua `#[macro_use] mod`, qua `use`, hay `#[macro_export]` gọi bằng
+`crate::`. Một `gen!` riêng tư ở file khác không phải macro được gọi. Khai triển ra `mod redis` thì `redis::f()` là
 module; không ra thì `redis` là crate. Macro không có định nghĩa trong repo
-(macro của gói ngoài, proc macro), hay khai triển quá 2 triệu bước mỗi file, thì:
+(macro của gói ngoài, proc macro), lời gọi dài hơn 4.096 token, hay khai triển
+quá trần bước (1 triệu mỗi file, 10 triệu mỗi lần quét), thì:
 
 - `Cargo.toml` khai `redis`: tính là crate. Macro đó có thể đã sinh ra module
   trùng tên, nhưng báo nhầm thấy được, bỏ sót thì không.
