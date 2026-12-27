@@ -904,6 +904,71 @@ fn rust_mot_ten_hai_nhanh_cfg() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Đích ở nhánh `cfg` khác chỉ được thêm vào: không làm treo, không lấy mất vi phạm
+/// ở file khác, không lặp hay nuốt vi phạm trên cùng dòng.
+#[test]
+fn rust_nhanh_cfg_khac_khong_dung_toi_dich_chinh() {
+    const CARGO: &str = "[package]\nname = \"app\"\nedition = \"2021\"\n[dependencies]\napi = \"1\"\n";
+    let run = |files: &[(&str, &str)]| -> Vec<(String, usize)> {
+        let law = "component A at src/a.rs, src/b.rs @human #accepted\n\
+                   component X at src/x.rs, src/net/x.rs, src/core2/net/x.rs @human #accepted\n\
+                   deny A -> X @human #accepted\n";
+        let files: Vec<_> = [("Cargo.toml", CARGO)].iter().chain(files).copied().collect();
+        vi_pham("rust-nhanh-khac", &files, law).into_iter().map(|(file, _, line)| (file, line)).collect()
+    };
+    let at = |lines: &[(&str, usize)]| -> Vec<(String, usize)> { lines.iter().map(|(f, l)| (f.to_string(), *l)).collect() };
+
+    let mut wrong = Vec::new();
+    let mut expect = |case: &str, found: Vec<(String, usize)>, want: Vec<(String, usize)>| {
+        if found != want {
+            wrong.push(format!("{case}: {found:?}, cần {want:?}"));
+        }
+    };
+
+    // `mod sync` cạnh `pub use … as sync`: rẽ mãi một chỗ thì hết ngân sách cho `b.rs`.
+    let found = run(&[
+        ("src/lib.rs", "mod a; mod b; mod shim; mod prelude; mod core2; mod alt;"),
+        ("src/shim/mod.rs", "#[cfg(not(loom))] pub mod sync;\n#[cfg(loom)] pub use crate::alt::sync;\n"),
+        ("src/shim/sync.rs", "pub mod x { pub struct Y; }"),
+        ("src/alt.rs", "pub mod sync { pub mod x { pub struct Y; } }"),
+        ("src/a.rs", "use crate::shim::sync;\nuse sync::x::Y;\n"),
+        ("src/prelude.rs", "pub use crate::core2::*;"),
+        ("src/core2/mod.rs", "pub mod net;"),
+        ("src/core2/net/mod.rs", "pub mod x;"),
+        ("src/core2/net/x.rs", "pub struct Y;"),
+        ("src/b.rs", "use crate::prelude::net;\nuse net::x::Y;\n"),
+    ]);
+    expect("`mod` cạnh `use`", found, at(&[("src/b.rs", 2)]));
+
+    // Đường dẫn của một nhánh mở đầu bằng chính tên đó.
+    let found = run(&[
+        ("src/lib.rs", "extern crate alloc; mod a; mod compat; mod x;"),
+        ("src/compat.rs", "#[cfg(not(std))] pub use alloc::alloc;\n#[cfg(std)] pub use std::alloc;\n"),
+        ("src/a.rs", "use crate::compat::alloc;\nuse alloc::Layout;\nuse crate::x::Y;\n"),
+        ("src/x.rs", "pub struct Y;"),
+    ]);
+    expect("tự nhắc tên", found, at(&[("src/a.rs", 3)]));
+
+    // Hai nhánh cùng dẫn tới một component: báo một lần, như khi chỉ có một nhánh.
+    let found = run(&[
+        ("src/lib.rs", "mod a; mod x; mod net;\n#[cfg(unix)] use x as sys;\n#[cfg(windows)] use net::x as sys;\n"),
+        ("src/a.rs", "use crate::sys;\nuse sys::Y;\n"),
+        ("src/net/mod.rs", "pub mod x;"),
+        ("src/net/x.rs", "pub struct Y;"),
+        ("src/x.rs", "pub struct Y;"),
+    ]);
+    expect("cùng component", found, at(&[("src/a.rs", 1), ("src/a.rs", 2)]));
+
+    // Không có tên nhiều nhánh nào: hai lời gọi trên một dòng vẫn là hai vi phạm.
+    let found = run(&[
+        ("src/lib.rs", "mod a; mod x;"),
+        ("src/a.rs", "#[cfg(test)] use crate::x::*;\npub fn g() -> u8 { api::f(api::h()) }\n"),
+        ("src/x.rs", "pub mod api { pub fn f(_: u8) -> u8 { 0 } pub fn h() -> u8 { 0 } }"),
+    ]);
+    expect("không có nhánh", found, at(&[("src/a.rs", 1), ("src/a.rs", 2), ("src/a.rs", 2)]));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Module `src/redis` cùng tên với crate `redis`: tên trong phạm vi là module thì
 /// mọi đường dẫn đi qua nó là module, kể cả khi không lần được tới nơi.
 #[test]
