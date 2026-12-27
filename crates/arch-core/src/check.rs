@@ -2258,11 +2258,12 @@ fn inspect(
         Resolved::Package(pkg) => {
             targets.extend(if lang == Lang::Rust { external_crate(doc, pkg) } else { external_named(doc, pkg) });
             // `crossterm_0_29 = { package = "crossterm" }`: luật viết tên nào cũng được.
-            if lang == Lang::Rust
-                && let Some(to) = resolver.rust_package(path, pkg).and_then(|real| external_crate(doc, &real))
-                && !targets.contains(&to)
-            {
-                targets.push(to);
+            if lang == Lang::Rust {
+                for to in resolver.rust_packages(path, pkg).iter().filter_map(|real| external_crate(doc, real)) {
+                    if !targets.contains(&to) {
+                        targets.push(to);
+                    }
+                }
             }
         }
         Resolved::Alias => {
@@ -2276,7 +2277,8 @@ fn inspect(
         // Chỉ nói khi nó đáng kể: có luật nhắc tới tên đó, và luật đó cấm.
         Resolved::Uncertain(name) => {
             let named = external_crate(doc, name);
-            let real = resolver.rust_package(path, name).and_then(|real| external_crate(doc, &real));
+            let real = resolver.rust_packages(path, name);
+            let real = real.iter().filter_map(|real| external_crate(doc, real));
             if named.into_iter().chain(real).any(|to| to != from && judge(doc, from, &to).is_some()) {
                 unresolved(UnresolvedReason::Uncertain);
             }
@@ -2584,7 +2586,8 @@ fn external_named(doc: &Document, package: &str) -> Option<String> {
 /// Mã Rust viết `async_std`, `Cargo.toml` viết `async-std`; luật viết cách nào
 /// cũng được.
 fn external_crate(doc: &Document, name: &str) -> Option<String> {
-    let same = |p: &String| p.contains('-') && p.replace('-', "_").eq_ignore_ascii_case(name);
+    let code = |b: u8| if b == b'-' { b'_' } else { b.to_ascii_lowercase() };
+    let same = |p: &String| p.len() == name.len() && p.bytes().map(code).eq(name.bytes().map(code));
     external_named(doc, name)
         .or_else(|| doc.components.iter().find(|c| c.external && c.paths.iter().any(same)).map(|c| c.name.clone()))
 }

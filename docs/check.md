@@ -383,7 +383,7 @@ chỗ như vậy. Luật đọc:
 | `redis::f()` khi file, hay module mà glob trỏ tới, có `gen! { redis }` | tuỳ `gen!` sinh ra gì; xem dưới bảng |
 | `use redis::X;` khi `redis` là module ở ngay đó | module, không phải crate `redis`; module đó chỉ có sau một `#[cfg(…)]` mà `Cargo.toml` không khai `redis` thì `⚠` |
 | `use redis::X;`, `use ::redis::X;` khi repo có `src/redis.rs` mà file này không khai `mod redis;` | crate `redis` khi `Cargo.toml` khai nó. Trước đây tính là file đó, kể cả `use serde::Deserialize;` viết ngay trong `src/serde.rs` |
-| `redis_1::f()` với `redis_1 = { package = "redis" }` | `external` viết `redis` hay `redis_1` đều khớp; tên có `-` viết `-` hay `_` đều được |
+| `redis_1::f()` với `redis_1 = { package = "redis" }` | `external` viết `redis` hay `redis_1` đều khớp, có `path` tới crate trong repo thì là crate đó; tên có `-` viết `-` hay `_` đều được |
 | `use r::X;` khi file gốc có `extern crate redis as r;` | crate `redis` |
 | `use net::X;` ở edition 2015 | tên `net` ở gốc crate (`mod`, `use`, glob, macro ở đó); không có thì crate `net` |
 | `pub(in crate::a)`, `u32::MAX`, `#[rustfmt::skip]` | không phải phụ thuộc |
@@ -418,8 +418,9 @@ macro và tên ghép bằng `paste!`. Tên macro tìm ở module này hay module
 qua `#[macro_use] mod`, rồi theo đúng đường dẫn đã viết: `foo::gen!`, `use
 crate::t::gen;` và mọi `pub use` trên đường đi. `pub use foo::gen;` là macro của
 `foo`, dù crate này có một `gen` khác; một `gen` riêng tư ở file khác cũng không
-phải nó. Hai chỗ khác rustc: không xét thứ tự viết, và không đọc `#[macro_use]`
-nằm trong `cfg_attr` hay đi với `#[path]`. Khai triển ra `mod redis` thì `redis::f()` là
+phải nó. Khác rustc: không xét thứ tự viết, không đọc `#[macro_use]` nằm trong
+`cfg_attr`, và không thấy macro của module đặt bằng `#[path]`; ở hai chỗ sau, macro
+tính như của gói ngoài. Khai triển ra `mod redis` thì `redis::f()` là
 module; không ra thì `redis` là crate. Macro không có định nghĩa trong repo
 (macro của gói ngoài, proc macro), lời gọi dài hơn 4.096 token, hay khai triển
 quá trần bước (1 triệu mỗi file, 10 triệu mỗi lần quét), thì:

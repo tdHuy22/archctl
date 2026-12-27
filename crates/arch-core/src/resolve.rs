@@ -190,7 +190,7 @@ pub struct Resolver {
     /// Tên crate mà mỗi gói dùng được, theo thư mục `src` của gói. Đọc một lần.
     rust_deps: RefCell<HashMap<String, HashSet<String>>>,
     /// Theo thư mục `src`: tên dùng trong mã → tên gói, khi `Cargo.toml` đổi tên.
-    rust_packages: RefCell<HashMap<String, Rc<HashMap<String, String>>>>,
+    rust_packages: RefCell<HashMap<String, Rc<Packages>>>,
     /// Gốc crate của từng file đã hỏi. Một file có nhiều câu `use`.
     crate_of: RefCell<HashMap<String, Option<CrateRoot>>>,
     /// Tên mà một file gốc crate đưa vào phạm vi bằng `use`. Đọc một lần.
@@ -882,10 +882,20 @@ impl Resolver {
             let CrateRoot { file: Some(root), .. } = self.crate_root(importer)? else { return None };
             let names = self.module_names_of(&root);
             let (_, real) = names.renamed_crates.iter().find(|(new, _)| new == name)?;
+            // Đã viết `extern crate` thì không phải module trùng tên.
+            if real != "self" && self.sibling(&root, real).is_none() {
+                return Some(Resolved::Package(real.clone()));
+            }
             Some(self.rust(&root, &format!("{real}::{rest}")))
         };
         let keyword = matches!(name, "crate" | "self" | "super" | "std" | "core" | "alloc");
-        let sibling = || self.rust_crates.iter().any(|c| c.name == name);
+        let sibling = || self.sibling(importer, name).is_some();
+        // `extern crate redis as r;` ở gốc thì `::r` cũng là nó.
+        if import.rooted && !import.external && !keyword && !self.edition_2015(importer)
+            && let Some(found) = renamed()
+        {
+            return (found, None);
+        }
         let certain = import.external || import.rooted && !self.edition_2015(importer);
         if certain && !keyword && !sibling() {
             return (Resolved::Package(name.to_string()), None);
@@ -895,12 +905,13 @@ impl Resolver {
         // Tra ở đó như tra một glob của nó.
         let from_root = direct.is_none() && !keyword && self.edition_2015(importer);
         // Từ edition 2018, `redis` trong `use redis::X` là tên ở ngay phạm vi đó
-        // hay crate, không phải `src/redis.rs`. Trùng cả hai thì rustc không cho.
+        // hay crate, không phải `src/redis.rs`. Tên tới từ glob hay macro mà
+        // trùng crate thì rustc không cho.
         if direct.is_none()
             && !from_root
             && !keyword
             && matches!(import.shadow, Shadow::None | Shadow::Sometimes)
-            && self.names_crate(importer, name)
+            && self.near_crate(importer, name)
             && !sibling()
         {
             return (Resolved::Package(name.to_string()), None);
@@ -934,6 +945,19 @@ impl Resolver {
             Shadow::Sometimes => Resolved::Uncertain(name.to_string()),
             _ => Resolved::Internal,
         };
+        // `mod redis; use redis::X;`: là module đó, và bộ quét đã đưa đường dẫn
+        // qua module thành một phụ thuộc riêng.
+        if direct.is_none()
+            && !from_root
+            && shadow == Shadow::Always
+            && import.shadowed_by.as_ref().is_some_and(|path| self.is_module(importer, path))
+        {
+            // Ở file gốc thì đường dẫn như được viết đã ra đúng file đó.
+            return match self.rust(importer, &import.spec) {
+                found @ Resolved::Path(_) if self.is_root(importer) => (found, None),
+                _ => (Resolved::Internal, None),
+            };
+        }
         // Câu `use`: xem `Leaf::import` của bộ quét.
         if direct.is_none() && !from_root && (declared || shadow != Shadow::None) {
             let found = self.rust(importer, &import.spec);
@@ -1260,7 +1284,7 @@ impl Resolver {
             return self.macro_at(&file, &inner, written, steps);
         }
         // `#[macro_export]` đưa macro ra gốc crate.
-        if inner == "self" && self.crate_root(&file).and_then(|r| r.file).as_deref() == Some(&file) {
+        if inner == "self" && self.is_root(&file) {
             let exported = self.macros_in(&self.crate_src(&file), name, |_, m| m.exported);
             if !exported.is_empty() {
                 return Some(exported);
@@ -1401,7 +1425,7 @@ impl Resolver {
         // Tên ở gốc crate: `rust` nhìn xuyên re-export, nên hỏi trước.
         let start = match parts[0] {
             "crate" => self.crate_root(from).and_then(|r| r.file),
-            other => self.rust_crates.iter().find(|c| c.name == other).map(|c| format!("{}/lib.rs", c.src)),
+            other => self.sibling(from, other).map(|c| format!("{}/lib.rs", c.src)),
         };
         let from_root = start.is_some();
         // `mod q; pub use q::*;`, `mod q { … } use q::*;`: tính từ module này.
@@ -1454,6 +1478,25 @@ impl Resolver {
         GlobTarget::Module(file, inner)
     }
 
+    fn is_root(&self, file: &str) -> bool {
+        self.crate_root(file).and_then(|r| r.file).as_deref() == Some(file)
+    }
+
+    /// `path`, viết trong `file`, là một module chứ không phải hàm hay kiểu.
+    fn is_module(&self, file: &str, path: &str) -> bool {
+        const MAX_STEPS: usize = 16;
+
+        let (mut file, mut path) = (file.to_string(), path.to_string());
+        for _ in 0..MAX_STEPS {
+            match self.glob_target(&file, &path) {
+                GlobTarget::Module(..) => return true,
+                GlobTarget::Alias(f, p) => (file, path) = (f, p),
+                GlobTarget::Unknown => return false,
+            }
+        }
+        false
+    }
+
     /// Đường dẫn mà `name` đại diện trong module `inner` của `file`, khi đó là
     /// tên nhập bằng `use`, không phải module con.
     fn alias_in(&self, file: &str, inner: &str, name: &str) -> Option<String> {
@@ -1500,7 +1543,7 @@ impl Resolver {
                         _ => Resolved::Internal,
                     };
                 }
-                if !self.rust_crates.iter().any(|c| c.name == name) {
+                if self.sibling(importer, name).is_none() {
                     return Resolved::Package(name.to_string());
                 }
                 rest
@@ -1542,7 +1585,7 @@ impl Resolver {
             // `use some_module::x` trỏ vào chính crate. Hết hai cách đó mới
             // coi là crate bên ngoài.
             other => {
-                if let Some(c) = self.rust_crates.iter().find(|c| c.name == other) {
+                if let Some(c) = self.sibling(importer, other) {
                     let src = c.src.clone();
                     parts.remove(0);
                     return match self.rust_module(&src, &parts, None, depth) {
@@ -1558,13 +1601,16 @@ impl Resolver {
                 // Có `src/redis.rs` mà file này không khai `mod redis;` thì
                 // `redis` đã khai trong `Cargo.toml` vẫn là crate.
                 let child = || {
+                    if !self.is_root(importer) {
+                        return false;
+                    }
                     let names = self.module_names_of(importer);
                     let path = names.modules.get("self").and_then(|m| m.names.get(other)).and_then(|n| n.path.as_ref());
                     path.is_some_and(|p| p.strip_prefix("self::") == Some(other))
                 };
                 return self
                     .rust_module(&base, &parts, None, depth)
-                    .filter(|_| self.edition_2015(importer) || !self.names_crate(importer, other) || child())
+                    .filter(|_| self.edition_2015(importer) || !self.near_crate(importer, other) || child())
                     .unwrap_or_else(|| Resolved::Package(other.to_string()));
             }
         };
@@ -1726,12 +1772,26 @@ impl Resolver {
         yes
     }
 
+    /// Crate trong repo mà mã ở `importer` gọi là `name`, kể cả khi `Cargo.toml`
+    /// đặt tên khác: `kit = { package = "other-kit", path = "../kit" }`.
+    fn sibling(&self, importer: &str, name: &str) -> Option<&RustCrate> {
+        self.rust_crates.iter().find(|c| c.name == name).or_else(|| {
+            // Không có `path` thì là bản trên crates.io, dù trùng tên gói.
+            let local = self.renamed_packages(importer, name).into_iter().find(|r| r.local)?;
+            self.rust_crates.iter().find(|c| c.package == local.package)
+        })
+    }
+
     /// Tên gói của dependency mà mã gọi là `name`, khi `Cargo.toml` đặt tên khác:
     /// `crossterm_0_29 = { package = "crossterm" }`.
-    pub fn rust_package(&self, importer: &str, name: &str) -> Option<String> {
+    pub fn rust_packages(&self, importer: &str, name: &str) -> Vec<String> {
+        self.renamed_packages(importer, name).into_iter().map(|r| r.package).collect()
+    }
+
+    fn renamed_packages(&self, importer: &str, name: &str) -> Vec<Renamed> {
         let src = self.crate_src(importer);
         if let Some(found) = self.rust_packages.borrow().get(&src) {
-            return found.get(name).cloned();
+            return found.get(name).cloned().unwrap_or_default();
         }
         let mut dir = dir_of(&src).to_string();
         let Renames { mut packages, inherited, .. } = cargo_renames(&self.root.join(&dir).join("Cargo.toml"));
@@ -1747,7 +1807,7 @@ impl Resolver {
             }
             dir = dir_of(&dir).to_string();
         }
-        let found = packages.get(name).cloned();
+        let found = packages.get(name).cloned().unwrap_or_default();
         self.rust_packages.borrow_mut().insert(src, Rc::new(packages));
         found
     }
@@ -2216,14 +2276,25 @@ fn cargo_crates(manifest: &Path) -> HashSet<String> {
     out.into_iter().map(|n| n.replace('-', "_")).collect()
 }
 
+/// Một dependency đổi tên.
+#[derive(Debug, Clone, PartialEq)]
+struct Renamed {
+    /// Tên gói, viết như trong mã.
+    package: String,
+    /// Có `path`.
+    local: bool,
+}
+
+type Packages = HashMap<String, Vec<Renamed>>;
+
 #[derive(Default)]
 struct Renames {
-    /// Tên trong mã → tên gói, cả hai viết như trong mã.
-    packages: HashMap<String, String>,
+    /// Tên trong mã → các gói: mỗi `[target.'…'.dependencies]` khai được một gói.
+    packages: Packages,
     /// Tên khai bằng `workspace = true`.
     inherited: HashSet<String>,
     /// Như `packages`, của `[workspace.dependencies]`; `None` khi không có bảng đó.
-    workspace: Option<HashMap<String, String>>,
+    workspace: Option<Packages>,
 }
 
 /// Các dependency mà `Cargo.toml` gọi bằng tên khác tên gói.
@@ -2233,9 +2304,19 @@ fn cargo_renames(manifest: &Path) -> Renames {
     let code = |s: &str| s.trim().trim_matches(['"', '\'']).replace('-', "_");
     // `(bảng của workspace, tên)`; tên là `None` khi mỗi dòng là một dependency.
     let mut table: Option<(bool, Option<String>)> = None;
-    for line in crate::strip_bom(&text).lines() {
+    // `(của workspace, tên)` → các trường đã đọc trong bảng đang mở.
+    let mut open: Vec<(bool, String, Option<String>, bool)> = Vec::new();
+    let flush = |open: &mut Vec<(bool, String, Option<String>, bool)>, out: &mut Renames| {
+        for (shared, name, package, local) in open.drain(..) {
+            let Some(package) = package else { continue };
+            let to = if shared { out.workspace.get_or_insert_default() } else { &mut out.packages };
+            to.entry(name).or_default().push(Renamed { package, local });
+        }
+    };
+    for line in toml_lines(crate::strip_bom(&text)) {
         let line = line.trim();
         if let Some(head) = line.strip_prefix('[') {
+            flush(&mut open, &mut out);
             let head: String = head.split(']').next().unwrap_or_default().split_whitespace().collect();
             let shared = head.starts_with("workspace.");
             table = if head.ends_with("dependencies") {
@@ -2257,18 +2338,61 @@ fn cargo_renames(manifest: &Path) -> Renames {
                 None => (code(key), value.to_string()),
             },
         };
-        for field in fields.split(['{', ',', '}', '#']) {
+        // Các khoá của một dependency (`a.version`, `a.package`) viết liền nhau.
+        if open.last().is_none_or(|(_, last, ..)| *last != name) {
+            open.push((*shared, name.clone(), None, false));
+        }
+        let Some((_, _, package, local)) = open.last_mut() else { continue };
+        for field in fields.split(['{', ',', '}']) {
             let Some((key, value)) = field.split_once('=') else { continue };
-            match key.trim() {
-                "package" => {
-                    let to = if *shared { out.workspace.get_or_insert_default() } else { &mut out.packages };
-                    to.insert(name.clone(), code(value));
-                }
+            match key.trim().trim_matches(['"', '\'']) {
+                "package" => *package = Some(code(value)),
+                "path" => *local = true,
                 "workspace" if value.trim() == "true" => drop(out.inherited.insert(name.clone())),
                 _ => {}
             }
         }
     }
+    flush(&mut open, &mut out);
+    out
+}
+
+/// Từng mục của một file TOML: bỏ chú thích, gộp mảng và bảng viết nhiều dòng.
+fn toml_lines(text: &str) -> Vec<String> {
+    /// Một mục dài hơn thế này là ngoặc không đóng.
+    const MAX_LINES: usize = 1_000;
+
+    let mut out = Vec::new();
+    let mut entry = String::new();
+    let (mut level, mut lines) = (0usize, 0);
+    for line in text.lines() {
+        let mut quote = None;
+        let mut escaped = false;
+        for c in line.chars() {
+            match quote {
+                Some(_) if escaped => escaped = false,
+                Some('"') if c == '\\' => escaped = true,
+                Some(q) if c == q => quote = None,
+                Some(_) => {}
+                None => match c {
+                    '#' => break,
+                    '"' | '\'' => quote = Some(c),
+                    '[' | '{' => level += 1,
+                    ']' | '}' => level = level.saturating_sub(1),
+                    _ => {}
+                },
+            }
+            entry.push(c);
+        }
+        lines += 1;
+        if level > 0 && lines < MAX_LINES {
+            entry.push(' ');
+            continue;
+        }
+        out.push(std::mem::take(&mut entry));
+        (level, lines) = (0, 0);
+    }
+    out.push(entry);
     out
 }
 

@@ -77,7 +77,8 @@ impl Leaf {
             Found::Name(Target { wrapped: Some(module), .. }, _) => {
                 Import { shadow: Shadow::Wrapped, macros_in: vec![module.clone()], ..import }
             }
-            Found::Name(..) | Found::Local => Import { shadow: Shadow::Always, ..import },
+            Found::Name(t, _) => Import { shadow: Shadow::Always, shadowed_by: Some(t.path.clone()), ..import },
+            Found::Local => Import { shadow: Shadow::Always, ..import },
             Found::Outside(globs, macros_in) => Import { globs, macros_in, ..import },
         }
     }
@@ -1120,6 +1121,8 @@ fn walk_joined(toks: &[Token]) -> Walked {
                         Some("as") => next_word(toks, i + 4),
                         _ => Some(name),
                     };
+                    (cfg, gated) = condition(toks, i);
+                    gated = gated.or_else(|| scopes.branch());
                     if let Some(new) = bound.filter(|b| depth == 0 && *b != name) {
                         renamed_crates.push((new.to_string(), name.to_string()));
                     }

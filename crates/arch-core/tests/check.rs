@@ -435,6 +435,8 @@ fn rust_use_qua_module_tai_cho_khong_phai_crate() {
         ("mod t { mod redis {} }\nuse redis::X;", false, 1),
         ("use redis::redis;\nuse redis::X;", false, 2),
         ("use crate::s::redis;\nuse redis::X;", true, 1),
+        ("use crate::r::redis;\nuse redis::X;", true, 0),
+        ("use crate::r::redis::X as redis;\nuse redis::X;", true, 1),
         ("use serde::*;\nuse redis::X;", false, 1),
         ("use redis::X;", false, 1),
     ] {
@@ -562,6 +564,14 @@ fn rust_file_cung_ten_khong_che_crate() {
         ("2021", "mod redis;\npub use ::redis::Client;", "use crate::Client;", 2),
         ("2021", "#[cfg(test)] mod redis;\nuse redis::X;", "", 1),
         ("2021", "mod redis;\nmod t { use redis::X; }", "", 1),
+        // Nhập đích danh thì là module; rustc chỉ từ chối tên tới từ glob.
+        ("2021", "mod redis;", "use super::redis;\nuse redis::X;", 0),
+        ("2021", "mod redis;", "use crate::redis::{self, X};\nfn z() { use redis::X; }", 0),
+        ("2021", "mod redis;", "mod redis {}\nuse redis::X;", 0),
+        ("2021", "mod redis;", "use super::*;\nuse redis::X;", 1),
+        ("2021", "mod redis;\nextern crate redis as r;", "use ::r::X;", 2),
+        ("2021", "mod redis;\nextern crate redis as r;", "use r::X;", 2),
+        ("2021", "cfg_if! { if #[cfg(a)] { mod redis {} } else if #[cfg(b)] { mod redis {} } else { extern crate redis; } }\nfn z() { redis::x(); }", "", 2),
         ("2015", "mod redis;", "use redis::X;", 0),
         ("2015", "#[cfg(unix)] extern crate redis;\n#[cfg(not(unix))] mod redis;", "use redis::X;", 2),
         ("2015", "mod redis;", "use ::redis::X;", 0),
@@ -588,6 +598,9 @@ fn rust_dependency_doi_ten() {
         ("[dependencies.redis-1]\nversion = \"1\"\npackage = \"redis\"\n", "", "redis", 1),
         ("[target.'cfg(unix)'.dependencies]\nredis_1.package = \"redis\"\n", "", "redis", 1),
         ("[dependencies]\nredis-1 = \"1\"\n", "", "redis-1", 1),
+        ("[dependencies]\nredis_1 = { features = [ # {\n  \"a\",\n], package = \"redis\" }\n", "", "redis", 1),
+        ("[dependencies]\nredis_1 = { \"package\" = \"redis\" }\n", "", "redis", 1),
+        ("[target.a.dependencies]\nredis_1 = { package = \"redis\" }\n[target.b.dependencies]\nredis_1 = { package = \"fred\" }\n", "", "redis", 1),
         ("[dependencies]\nredis_1.workspace = true\n", "redis_1 = { package = \"redis\", version = \"1\" }", "redis", 1),
         ("[dependencies]\nredis_1 = { workspace = true }\n", "redis_1 = { package = \"fred\", version = \"1\" }", "redis", 0),
         ("[dependencies]\nredis_1 = \"1\"\n", "redis_1 = { package = \"redis\", version = \"1\" }", "redis", 0),
@@ -608,6 +621,30 @@ fn rust_dependency_doi_ten() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// `kit = { package = "other-kit", path = "../kit" }` là crate trong repo; không có
+/// `path` thì là bản trên crates.io.
+#[test]
+fn rust_crate_anh_em_doi_ten() {
+    let law = "component App at app/src/** @human #accepted\n\
+               component Kit at kit/src/** @human #accepted\n\
+               deny App -> Kit @human #accepted\n";
+    for (dep, code, n) in [
+        ("k = { package = \"other-kit\", path = \"../kit\" }", "use k::net::X;", 1),
+        ("k = { path = \"../kit\", package = \"other-kit\" }", "fn z() { k::net::x(); }", 1),
+        ("k = { package = \"other-kit\", version = \"1\" }", "use k::net::X;", 0),
+    ] {
+        let cargo = format!("[package]\nname = \"app\"\nedition = \"2021\"\n[dependencies]\n{dep}\n");
+        let files = [
+            ("app/Cargo.toml", cargo.as_str()),
+            ("app/src/lib.rs", code),
+            ("kit/Cargo.toml", "[package]\nname = \"other-kit\"\nedition = \"2021\"\n"),
+            ("kit/src/lib.rs", "pub mod net;\n"),
+            ("kit/src/net.rs", "pub struct X;\n"),
+        ];
+        assert_eq!(vi_pham("rust-anh-em-doi-ten", &files, law).len(), n, "{dep} {code}");
+    }
 }
 
 /// Edition 2015: `use redis::X` khi gốc crate có tên `redis`.

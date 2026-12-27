@@ -83,6 +83,9 @@ pub struct Import {
     pub macros_in: Vec<String>,
     /// Rust: đoạn đầu trùng một tên khác trong phạm vi.
     pub shadow: Shadow,
+    /// Rust, với [`Shadow::Always`]: đường dẫn mà tên kia đại diện. Nó có thể là
+    /// một hàm: `use crate::s::redis;` không che crate `redis` trong `use redis::X`.
+    pub shadowed_by: Option<String>,
     /// Rust: `extern crate a;`, nên `a` là crate dù có module nào trùng tên.
     pub external: bool,
     /// Rust: `use ::a::b`. Từ edition 2018, `a` cũng chắc chắn là crate.
