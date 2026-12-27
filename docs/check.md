@@ -657,7 +657,9 @@ cảnh báo: mọi import tuyệt đối thành gói bên thứ ba.
   `src/api/x.rs`. Vì vậy có thể báo nhầm khi `api` ở đó thật ra là module khác,
   như một mock. Không lần: `k::api::x::y()` viết thẳng khi `k` là `mod` viết lồng chỉ
   re-export `api`. Tên khai trong một nhánh của `cfg_if!` cũng được dùng cho nhánh
-  khác của cùng macro.
+  khác của cùng macro. Một tên trỏ hai nơi theo `cfg`, như `#[cfg(unix)] use
+  crate::sys as k; #[cfg(windows)] use ::winapi as k;`, thì đường dẫn sau đó qua `k`
+  chỉ tính theo câu viết sau: ở đây phụ thuộc tới `sys/x.rs` của `k::x::f()` không được báo.
 
 ## Phạm vi quét
 

@@ -1019,6 +1019,19 @@ impl Resolver {
             },
             None => Reach::NotModule,
         };
+        // Đứt giữa đường: tra theo tên, chọn đường dẫn tra được tới cuối nhất. Qua
+        // `use m::api; use api::x::Y;` mà `m` không cho biết `api` là gì thì
+        // `m::api::x` chỉ ra `m.rs`, còn `api::x` ra `api/x.rs`.
+        let guess = || {
+            let keyword = |path: &str| matches!(path.split("::").next(), Some("" | "crate" | "self" | "super"));
+            let names = import.shadowed_by.iter().chain(import.passes.iter().rev()).filter(|path| !keyword(path));
+            names
+                .map(|path| join_path(path, rest))
+                .chain([import.spec.clone()])
+                .filter_map(|path| self.by_name_left(importer, &path))
+                .min_by_key(|(_, left)| *left)
+                .map(|(found, _)| found)
+        };
         if shadow == Shadow::Always {
             match &reach {
                 Reach::Found(_) | Reach::Nothing => {
@@ -1031,7 +1044,7 @@ impl Resolver {
                     return (if let Reach::Found(found) = reach { found } else { Resolved::Internal }, None);
                 }
                 Reach::Broken => {
-                    if let Some(found) = self.by_name(importer, &import.spec) {
+                    if let Some(found) = guess() {
                         let again = !self.is_root(importer) && reported(&found);
                         return (if again { Resolved::Internal } else { found }, None);
                     }
@@ -1044,6 +1057,16 @@ impl Resolver {
         let near = declared && direct.is_none() && !from_root && shadow == Shadow::None && !self.names_crate(importer, name);
         // Câu `use`: xem `Leaf::import` của bộ quét.
         if direct.is_none() && !from_root && !near && (declared || shadow != Shadow::None) {
+            if !declared && !import.passes.is_empty() {
+                let found = match &reach {
+                    Reach::Found(found) => Some(found.clone()),
+                    Reach::Broken => guess(),
+                    _ => None,
+                };
+                if let Some(found) = found {
+                    return (found, None);
+                }
+            }
             let found = self.rust(importer, &import.spec);
             if shadow != Shadow::None && matches!(found, Resolved::Path(_)) && self.in_scope_only(importer, name) {
                 let found = match reach {
@@ -1629,6 +1652,16 @@ impl Resolver {
     fn by_name(&self, importer: &str, spec: &str) -> Option<Resolved> {
         let root = self.crate_root(importer)?;
         self.rust_module(&root.dir, &spec.split("::").collect::<Vec<_>>(), None, 0)
+    }
+
+    /// Như [`Self::by_name`], kèm số đoạn cuối không đưa tới file nào khác.
+    fn by_name_left(&self, importer: &str, spec: &str) -> Option<(Resolved, usize)> {
+        let root = self.crate_root(importer)?;
+        let parts: Vec<_> = spec.split("::").collect();
+        let found = self.rust_module(&root.dir, &parts, None, 0)?;
+        let same = |n: &usize| self.rust_module(&root.dir, &parts[..parts.len() - n], None, 0).as_ref() == Some(&found);
+        let left = (1..parts.len()).take_while(same).count();
+        Some((found, left))
     }
 
     /// `name` ở đầu một đường dẫn viết trong `file` là crate ngoài repo.

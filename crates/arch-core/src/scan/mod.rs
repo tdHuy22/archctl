@@ -85,7 +85,12 @@ pub struct Import {
     pub shadow: Shadow,
     /// Rust, khi `shadow` là một tên có đường dẫn: đường dẫn đó. Nó có thể là một
     /// hàm: `use crate::s::redis;` không che crate `redis` trong `use redis::X`.
+    ///
+    /// Là tên cuối khi nhiều câu `use` nối nhau: `use crate::net; use net::http; use
+    /// http::x;` cho `crate::net::http`.
     pub shadowed_by: Option<String>,
+    /// Rust: các tên ở giữa của `shadowed_by`, theo thứ tự: `net::http`.
+    pub passes: Vec<String>,
     /// Rust: tên đó có hai đường dẫn ở hai nhánh `cfg`; `shadowed_by` là một.
     pub split: bool,
     /// Rust: `extern crate a;`, nên `a` là crate dù có module nào trùng tên.

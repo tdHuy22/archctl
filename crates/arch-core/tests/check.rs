@@ -784,6 +784,57 @@ fn rust_ten_dut_giua_duong_tra_theo_ten() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Tên đi qua nhiều câu `use` trong cùng file: đích ở câu cuối vẫn được báo, và
+/// chỉ một lần.
+#[test]
+fn rust_nhieu_cau_use_noi_nhau() {
+    let law = "component A at src/a.rs, src/os/** @human #accepted\n\
+               component X at src/net/http/x.rs @human #accepted\n\
+               deny A -> X @human #accepted\n";
+    let mut wrong = Vec::new();
+    for (a, unix) in [
+        ("use crate::net;\nLAST", ""),
+        ("use crate::net;\nmod t { use super::net;\nLAST }", ""),
+        ("use crate::net;\n#[cfg(test)]\nmod tests { use super::net;\nLAST }", ""),
+        ("use crate::net;\nmod t { use super::*;\nLAST }", ""),
+        ("use crate::pre::net;\nLAST", ""),
+        ("use crate::pre::net;\nfn z() { LAST }", ""),
+        ("use crate::pre;\nuse pre::net;\nLAST", ""),
+        ("use crate::pre::*;\nLAST", ""),
+        ("use crate::pre::net::{self as n, http};\nuse http::x::Y;", ""),
+        ("mod net { pub use crate::net::*; }\nLAST", ""),
+        ("#[cfg(unix)] use crate::net;\n#[cfg(unix)] use net::http;\n#[cfg(unix)] use http::x::Y;", ""),
+        ("#[cfg(not(test))] use crate::net;\n#[cfg(test)] use crate::mock::net;\nLAST", ""),
+        ("", "use super::net;\nLAST"),
+        ("use crate::imp::net;\nLAST", "pub use crate::net;"),
+        // `made` không cho biết `net` là gì: tra `net::http`, không dừng ở `made.rs`.
+        ("use crate::made;\nuse made::net;\nLAST", ""),
+        ("use crate::made;\nuse made::net;\nmod t { use super::*;\nLAST }", ""),
+    ] {
+        for dep in ["", "[dependencies]\nhttp = \"1\"\n"] {
+            let (a, unix) = (a.replace("LAST", "use net::http; use http::x::Y;"), unix.replace("LAST", "use net::http; use http::x::Y;"));
+            let cargo = format!("[package]\nname = \"app\"\nedition = \"2021\"\n{dep}");
+            let files = [
+                ("Cargo.toml", cargo.as_str()),
+                ("src/lib.rs", "pub mod net; mod a; mod pre; mod made;\n#[cfg(test)] mod mock;\n#[cfg(unix)] #[path = \"os/unix.rs\"] mod imp;\n"),
+                ("src/a.rs", a.as_str()),
+                ("src/pre.rs", "pub use crate::net;\n"),
+                ("src/made.rs", "outside::reexport!{net}\n"),
+                ("src/os/unix.rs", unix.as_str()),
+                ("src/mock.rs", "pub mod net { pub mod http { pub mod x { pub struct Y; } } }\n"),
+                ("src/net/mod.rs", "pub mod http;\n"),
+                ("src/net/http/mod.rs", "pub mod x;\n"),
+                ("src/net/http/x.rs", "pub struct Y;\n"),
+            ];
+            let got = vi_pham("rust-use-noi-nhau", &files, law);
+            if got.len() != 1 {
+                wrong.push(format!("{dep}{a} | {unix}: {got:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Module `src/redis` cùng tên với crate `redis`: tên trong phạm vi là module thì
 /// mọi đường dẫn đi qua nó là module, kể cả khi không lần được tới nơi.
 #[test]

@@ -58,6 +58,45 @@ pub fn extract(toks: &[Token]) -> Vec<Import> {
     out
 }
 
+/// Các câu `use` nối nhau trong một file: `use crate::redis; use redis::x; use
+/// x::Y;`. Dừng ở tên khai ở hai nhánh `cfg`.
+struct Chain {
+    /// Các tên ở giữa.
+    passes: Vec<String>,
+    last: String,
+    rooted: bool,
+    split: bool,
+}
+
+impl Chain {
+    fn of(target: &Target, scopes: &Scopes, scope: usize) -> Chain {
+        /// Số tên nối tiếp nhau được lần trong một file.
+        const MAX_NAMES: usize = 8;
+
+        let mut chain =
+            Chain { passes: Vec::new(), last: target.path.clone(), rooted: target.rooted, split: target.split };
+        for _ in 0..MAX_NAMES {
+            let first = chain.last.split("::").next().unwrap_or(&chain.last);
+            if chain.rooted || chain.split || matches!(first, "crate" | "self" | "super") {
+                break;
+            }
+            let Found::Name(target, _) = scopes.find(scope, first) else { break };
+            // `use log::log;` tự đặt tên `log`: đoạn đầu vẫn là crate.
+            if target.path.split("::").next() == Some(first) {
+                break;
+            }
+            let next = format!("{}{}", target.path, &chain.last[first.len()..]);
+            (chain.rooted, chain.split) = (target.rooted, target.split);
+            chain.passes.push(std::mem::replace(&mut chain.last, next));
+        }
+        chain
+    }
+
+    fn written(&self) -> String {
+        if self.rooted { format!("::{}", self.last) } else { self.last.clone() }
+    }
+}
+
 impl Leaf {
     /// `use redis::X` không có `::` dẫn đầu thì `redis` có thể là module khai ở
     /// ngay đây (`mod redis;`, `gen! { redis }`), hay tới từ một glob. Trùng tên
@@ -72,7 +111,9 @@ impl Leaf {
             // `use log::log;` tự đặt tên `log`: đoạn đầu vẫn là crate.
             Found::Name(t, _) if t.path.split("::").next() == Some(first) => import,
             Found::Name(t, when) => {
-                let import = Import { shadowed_by: Some(t.written()), split: t.split, ..import };
+                let chain = Chain::of(t, scopes, self.scope);
+                let import =
+                    Import { shadowed_by: Some(chain.written()), passes: chain.passes, split: chain.split, ..import };
                 match &t.wrapped {
                     _ if when != When::Always || t.gated.is_some() => Import { shadow: Shadow::Sometimes, ..import },
                     Some(module) => Import { shadow: Shadow::Wrapped, macros_in: vec![module.clone()], ..import },
@@ -1275,35 +1316,18 @@ impl Direct {
     /// Đường dẫn của một câu `use` mở đầu bằng tên đã có trong phạm vi. `via`
     /// là chính câu đó như nó được viết, để không báo hai lần cùng một đích.
     fn through_name(self, scopes: &Scopes) -> Option<Import> {
-        /// Số tên nối tiếp nhau được lần trong một file.
-        const MAX_NAMES: usize = 8;
-
         let (first, rest) = self.path.split_once("::")?;
         if matches!(first, "crate" | "self" | "super") {
             return None;
         }
-        let known = |first: &str| match scopes.find(self.scope, first) {
-            Found::Name(target, _) => Some(target),
-            _ => None,
-        };
-        let target = known(first)?;
+        let Found::Name(target, _) = scopes.find(self.scope, first) else { return None };
         // `use log::log;` tự đặt tên `log`: đoạn đầu vẫn là crate.
         if target.path == self.path || target.path == first {
             return None;
         }
-        let mut path = format!("{}::{rest}", target.path);
-        let mut rooted = target.rooted;
-        // `use crate::redis; use redis::x; use x::Y;`: `redis` cũng là một tên.
-        for _ in 0..MAX_NAMES {
-            let first = path.split("::").next().unwrap_or(&path);
-            if rooted || matches!(first, "crate" | "self" | "super") {
-                break;
-            }
-            let Some(target) = known(first).filter(|t| t.path.split("::").next() != Some(first)) else { break };
-            rooted = target.rooted;
-            path = format!("{}{}", target.path, &path[first.len()..]);
-        }
-        let leaf = Leaf { path, line: self.line, rooted, scope: self.scope, ..Leaf::default() };
+        let chain = Chain::of(target, scopes, self.scope);
+        let path = format!("{}::{rest}", chain.last);
+        let leaf = Leaf { path, line: self.line, rooted: chain.rooted, scope: self.scope, ..Leaf::default() };
         Some(Import { via: Some(self.path), ..leaf.import(scopes) })
     }
 }
