@@ -7,6 +7,11 @@
 
 use arch_core::scan::Lang;
 
+// Đồng hồ thời gian CPU của luồng: máy bận không làm test tốc độ trượt.
+#[path = "../src/testclock.rs"]
+#[allow(dead_code)]
+mod testclock;
+
 fn specs(lang: Lang, src: &str) -> Vec<String> {
     lang.imports(src).into_iter().map(|i| i.spec).collect()
 }
@@ -550,7 +555,7 @@ fn rust_duong_dan_doi_khang_khong_treo() {
     let nested = format!("{}{paths}{}", "mod a{".repeat(n), "}".repeat(n));
     let blocks = format!("fn f() {}{}{}", "{".repeat(n), "zz::y;".repeat(n), "}".repeat(n));
     let long = format!("fn f() {{ crate{}; super{}; }}", "::a".repeat(n), "::super".repeat(n));
-    let start = std::time::Instant::now();
+    let start = testclock::Clock::start();
     for src in [nested, blocks, long] {
         let longest = Lang::Rust.imports(&src).iter().map(|i| i.spec.split("::").count()).max();
         assert!(longest.is_some_and(|m| m <= 200), "{longest:?}");
@@ -799,7 +804,7 @@ fn java_chuoi_text_block_va_chu_thich() {
 /// Text block, chú thích không đóng: dừng ở cuối file, tuyến tính (TM-69).
 #[test]
 fn java_khoi_khong_dong_khong_treo() {
-    let t = std::time::Instant::now();
+    let t = testclock::Clock::start();
     let big = format!("class A {{ String s = \"\"\"\n{}", "x \" y\n".repeat(200_000));
     assert_eq!(words(&big).len(), 4, "class A String s, rồi hết file");
     let big = format!("class A {{ /* {}", "x \"\"\" y\n".repeat(200_000));
@@ -948,11 +953,79 @@ fn ts_dau_nhay_trong_chu_jsx_khong_mo_chuoi() {
     }
 }
 
+/// Chữ giữa hai thẻ JSX là chữ: nháy, backtick, `/*`, `//` trong đó không mở gì.
+/// Và thứ trông như JSX mà không phải (tham số kiểu, ép kiểu, so sánh) vẫn là mã.
+#[test]
+fn ts_jsx_la_chu_giua_hai_the() {
+    let mut wrong = Vec::new();
+    for q in [
+        "<p>it's {`a\n${b}`}</p>",
+        "<p>I'm {a ? 'x' : `y\nz`}</p>",
+        "<p>Don't use {x} or src/* here</p>",
+        "<li>edit src/* by hand</li>",
+        "<li>type ` here</li>",
+        "<li>5\" and 'tis // http://x.y</li>",
+        "<><b>it's</b> `</>",
+        "<A.B c='it\\' d={{ e: `}` }} {...f}>`</A.B>",
+        "<List<Item> a=\"x\ny\" render={() => <i>it's</i>}>`</List>",
+        "<a b=<i/>>`</a>",
+        "<p>{/* it's } ` */}`</p>",
+        "<p>{a < b ? <i>`</i> : c > d}</p>",
+        "<svg:a data-b2=\"'\">it's</svg:a >",
+        "a && <p>it's `</p>",
+        "`${<p>it's } ` {`x`}</p>}`",
+        "`${<p>'tis</p>} ${'}'}`",
+        "(() => { return <p>it's `</p> })()",
+        "<p>`</p> / 2 + '/' + a",
+        "(() => { if (x) /don'`t/.test(y) })()",
+        "(() => { while (f(x)) /[`]/.test(y) })()",
+        "f(x) / 2 + '`' + 1 / 3",
+        // Không phải JSX.
+        "<T>(x: T) => { return '`' }",
+        "<T,>(x: T) => { return '`' }",
+        "<T extends U>(x: { a: T }) => '`'",
+        "<any>window['`']",
+        "f(a <b, c> '`')",
+        "a <b || c> d ? '`' : \"'\"",
+        "<div>{'`'}",
+        "(<p>a > '`'</p>)",
+    ] {
+        let src = format!("const q = {q}\nimport a from './z'\nconst r = 1\n");
+        let scan = Lang::TypeScript.scan(&src, &[]);
+        let got: Vec<_> = scan.imports.iter().map(|i| (i.spec.as_str(), i.line)).collect();
+        if got != [("./z", 2 + q.matches('\n').count())] || scan.unread_from.is_some() {
+            wrong.push(format!("{q}: {got:?} {:?}", scan.unread_from));
+        }
+        for (end, _) in src.char_indices() {
+            Lang::TypeScript.imports(&src[..end]);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // Mã trong JSX vẫn được đọc; chữ thì không.
+    let src = "const a = <p onClick={() => import('./b')}>Don't require('fs') {require('./c')} from './d'</p>";
+    let got = Lang::TypeScript.imports(src);
+    assert_eq!(got.iter().map(|i| i.spec.as_str()).collect::<Vec<_>>(), ["./b", "./c"]);
+}
+
+/// Không tìm thấy chỗ đóng thì nói ra, không im lặng bỏ phần sau của file.
+#[test]
+fn ts_khong_co_cho_dong_thi_noi_ra() {
+    for (src, line) in [
+        ("import a from './a'\nconst b = `x\nimport c from './c'\n", Some(2)),
+        ("import a from './a'\n/* x\nimport c from './c'\n", Some(2)),
+        ("import a from './a'\n\nconst b = `${`x\n", Some(3)),
+        ("const a = `x`\n/* y */\n", None),
+        ("const a = <T>(b: T) => `x`", None),
+    ] {
+        assert_eq!(Lang::TypeScript.scan(src, &[]).unread_from, line, "{src}");
+    }
+}
+
 /// Mỗi tên tra qua mọi glob, mỗi `/` dò tới hết dòng: hai chỗ dễ thành bậc hai.
 #[test]
 fn doi_khang_nhieu_glob_va_gach_cheo() {
     let n = 20_000;
-    let t = std::time::Instant::now();
+    let t = testclock::Clock::start();
     let many: String = (0..n).map(|i| format!("use g{i}::*;\nfn f{i}() {{ d{i}::x(); }}\n")).collect();
     Lang::Rust.imports(&many);
     let mods: String = (0..n).map(|i| format!("mod m{i} {{}} use self::m{i}::*;\n")).collect();
@@ -966,11 +1039,14 @@ fn doi_khang_nhieu_glob_va_gach_cheo() {
 #[test]
 fn doi_khang_nhay_lac_va_macro_long() {
     let n = 40_000;
-    let t = std::time::Instant::now();
+    let t = testclock::Clock::start();
     Lang::TypeScript.imports(&format!("`${{{}", "\\'".repeat(n)));
     Lang::TypeScript.imports(&format!("`${{{}", "\\'\\\"".repeat(n)));
     Lang::TypeScript.imports(&"\\'".repeat(n));
     Lang::TypeScript.imports(&"a'\\\"".repeat(n));
+    for hostile in ["=<a>", "=<a>{", "<a>", "`${<a>", "=<a b='", "=<a>{`${", "=<a></b>", "if(/", "=<a>{<b>x}"] {
+        Lang::TypeScript.imports(&hostile.repeat(n));
+    }
     Lang::Rust.imports(&"a!{b ".repeat(n));
     Lang::Rust.imports(&"a!(b ".repeat(n));
     assert!(t.elapsed().as_secs() < 8, "{:?}", t.elapsed());

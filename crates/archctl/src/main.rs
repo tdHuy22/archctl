@@ -1398,6 +1398,7 @@ fn cmd_scan(args: &[String]) -> ExitCode {
                 Resolved::Alias => ("alias", None),
                 Resolved::Internal => ("internal", None),
                 Resolved::Missing => ("missing", None),
+                Resolved::Uncertain(name) => ("uncertain", Some(name.as_str())),
             };
             if as_json {
                 items.push(format!(
@@ -1417,6 +1418,7 @@ fn cmd_scan(args: &[String]) -> ExitCode {
                     Resolved::Alias => "alias chưa đọc được cấu hình".to_string(),
                     Resolved::Internal => "bên trong chính crate".to_string(),
                     Resolved::Missing => "không tìm thấy".to_string(),
+                    Resolved::Uncertain(name) => format!("không rõ là gói ngoài {name} hay tên từ `use …::*`, macro"),
                 };
                 say!("  {:>5}  {}  → {shown}", import.line, import.spec);
                 for sub in &subs {

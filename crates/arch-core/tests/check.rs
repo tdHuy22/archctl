@@ -260,6 +260,11 @@ fn rust_goi_thang_phan_giai_dung_dich() {
 }
 
 fn vi_pham(tag: &str, files: &[(&str, &str)], law: &str) -> Vec<(String, String, usize)> {
+    kiem(tag, files, law).0
+}
+
+/// Vi phạm, và những chỗ `check` nói là chưa phân giải được.
+fn kiem(tag: &str, files: &[(&str, &str)], law: &str) -> (Vec<(String, String, usize)>, Vec<String>) {
     let root = std::env::temp_dir().join(format!("archctl-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     for (file, body) in files {
@@ -273,7 +278,179 @@ fn vi_pham(tag: &str, files: &[(&str, &str)], law: &str) -> Vec<(String, String,
     let _ = std::fs::remove_dir_all(&root);
     let mut found: Vec<_> = r.violations.iter().map(|v| (v.file.clone(), v.to.clone(), v.line)).collect();
     found.sort();
-    found
+    (found, r.unresolved.iter().map(|u| u.spec.clone()).collect())
+}
+
+/// `gen! { redis }` có sinh `mod redis` hay không thì đọc định nghĩa mới biết.
+/// Không đọc được thì nói ra, không im lặng bỏ qua.
+#[test]
+fn rust_khai_trien_macro_de_biet_module() {
+    const LAW: &str = "component A at src/a.rs @human #accepted\n\
+                       external Redis at redis @human #accepted\n\
+                       deny A -> Redis @human #accepted\n";
+    const EACH: &str = "macro_rules! gen { ($($n:ident),* $(,)?) => { $(pub mod $n { pub fn x() {} })* } }\n";
+    const DEP: &str = "[dependencies]\nredis = \"1\"\n";
+    let mut wrong = Vec::new();
+    for (lib, a, dep, violations, unsure) in [
+        ("", format!("{EACH}gen! {{ kafka, redis }}"), DEP, 0, 0),
+        (EACH, "gen! { redis, }".into(), DEP, 0, 0),
+        (EACH, "crate::gen!(redis);".into(), DEP, 0, 0),
+        (EACH, "gen! { kafka }".into(), DEP, 1, 0),
+        (EACH, "mod t { gen! { redis } }".into(), DEP, 1, 0),
+        ("macro_rules! gen { () => { pub mod redis {} } }", "gen!();".into(), DEP, 0, 0),
+        ("", "macro_rules! gen { ($n:ident) => { fn $n() {} } }\ngen! { redis }".into(), DEP, 1, 0),
+        ("", "macro_rules! gen { ($a:ident => $b:ident) => { mod $a {} } }\ngen! { kafka => redis }".into(), DEP, 1, 0),
+        ("", "macro_rules! gen { ($a:ident => $b:ident) => { mod $a {} } }\ngen! { redis => kafka }".into(), DEP, 0, 0),
+        (
+            "",
+            "macro_rules! gen { ($(#[$m:meta])* $v:vis $n:ident { $($t:tt)* }) => { $(#[$m])* $v mod $n { $($t)* } } }\n\
+             gen! { #[doc = \"x\"] pub(crate) redis { fn x() {} } }"
+                .into(),
+            DEP,
+            0,
+            0,
+        ),
+        (
+            "",
+            "macro_rules! inner { ($n:ident) => { mod $n {} } }\nmacro_rules! gen { ($($t:tt)*) => { inner! { $($t)* } } }\ngen! { redis }".into(),
+            DEP,
+            0,
+            0,
+        ),
+        ("", format!("{EACH}macro_rules! cfg_net {{ ($($i:item)*) => {{ $($i)* }} }}\ncfg_net! {{ gen! {{ redis }} }}"), DEP, 0, 0),
+        // `paste!` ghép tên.
+        ("", "paste! { pub mod [<red is>] {} }".into(), DEP, 0, 0),
+        ("", "macro_rules! gen { ($n:ident) => { paste::paste! { mod [<$n:lower is>] {} } } }\ngen! { Red }".into(), DEP, 0, 0),
+        ("", "macro_rules! gen { ($n:ident) => { paste::paste! { mod [<$n:lower is>] {} } } }\ngen! { Bad }".into(), DEP, 1, 0),
+        // Macro của crate ngoài.
+        ("", "gen! { redis }".into(), DEP, 1, 0),
+        ("", "gen! { redis }".into(), "", 0, 1),
+        ("", "gen! { Red }".into(), "", 0, 1),
+        ("", "gen! { kafka }".into(), "", 1, 0),
+        // Không dừng, hay không khớp nhánh nào.
+        ("", "macro_rules! g { ($($t:tt)*) => { g! { a $($t)* } } }\ng! { redis }".into(), DEP, 1, 0),
+        ("", "macro_rules! g { (x) => { mod redis {} } }\ng! { redis }".into(), "", 0, 1),
+    ] {
+        let cargo = format!("[package]\nname = \"app\"\nedition = \"2021\"\n{dep}");
+        let (lib, src) = (format!("{lib}\nmod a;\n"), format!("{a}\nfn z() {{ redis::x(); }}\n"));
+        let files = [("Cargo.toml", cargo.as_str()), ("src/lib.rs", lib.as_str()), ("src/a.rs", src.as_str())];
+        let (v, u) = kiem("rust-khai-trien", &files, LAW);
+        if (v.len(), u.len()) != (violations, unsure) {
+            wrong.push(format!("{a} [{dep}]: {v:?} {u:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// `use redis::X` mà `redis` là module ngay đó thì không phải crate `redis`.
+#[test]
+fn rust_use_qua_module_tai_cho_khong_phai_crate() {
+    let law = "component A at src/a/** @human #accepted\n\
+               external Redis at redis @human #accepted\n\
+               deny A -> Redis @human #accepted\n";
+    let mut wrong = Vec::new();
+    for (a, dep, n) in [
+        ("mod redis { pub struct X; }\nuse redis::X;", false, 0),
+        ("mod redis;\nuse redis::X;", false, 0),
+        ("macro_rules! gen { ($n:ident) => { mod $n {} } }\ngen! { redis }\nuse redis::X;", false, 0),
+        ("mod t { pub mod redis {} }\nuse t::*;\nuse redis::X;", false, 0),
+        ("use crate::r::*;\nuse redis::X;", false, 0),
+        ("mod redis {}\nuse ::redis::X;", false, 1),
+        ("mod t { mod redis {} }\nuse redis::X;", false, 1),
+        ("use redis::redis;\nuse redis::X;", false, 2),
+        ("use crate::s::redis;\nuse redis::X;", true, 1),
+        ("use serde::*;\nuse redis::X;", false, 1),
+        ("use redis::X;", false, 1),
+    ] {
+        let dep = if dep { "[dependencies]\nredis = \"1\"\n" } else { "" };
+        let cargo = format!("[package]\nname = \"app\"\nedition = \"2021\"\n{dep}");
+        let files = [
+            ("Cargo.toml", cargo.as_str()),
+            ("src/lib.rs", "mod a; mod r; mod s;\n"),
+            ("src/a/mod.rs", a),
+            ("src/r.rs", "pub mod redis { pub struct X; }\n"),
+            ("src/s.rs", "pub fn redis() {}\n"),
+        ];
+        let got = vi_pham("rust-use-tai-cho", &files, law);
+        if got.iter().map(|v| v.2).collect::<std::collections::HashSet<_>>().len() != n {
+            wrong.push(format!("{a}: {got:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Mock chỉ có khi thử nghiệm thì không che crate thật: cả hai là phụ thuộc.
+/// Điều kiện khác (`feature = "redis"`) thì chỗ dùng cũng nằm sau điều kiện đó.
+#[test]
+fn rust_ten_chi_co_khi_thu_nghiem_khong_che_crate() {
+    let law = "component A at src/a.rs @human #accepted\n\
+               component M at src/mock/redis.rs @human #accepted\n\
+               external Redis at redis @human #accepted\n\
+               deny A -> M, Redis @human #accepted\n";
+    let mut wrong = Vec::new();
+    for (m, crate_too, mock_too) in [
+        ("#[cfg(test)] use crate::mock::redis;", true, true),
+        ("#[cfg(test)]\nuse crate::mock::*;", true, true),
+        ("#[cfg(any(test, feature = \"x\"))] #[allow(a)] pub(crate) use crate::mock::*;", true, true),
+        ("#[cfg(feature = \"mocks\")] pub use crate::mock::redis;", true, true),
+        ("#[cfg(test)] mod redis {}", true, false),
+        // Tên gần giống gói đã khai (`md-5` cho `md5`) cũng là crate.
+        ("#[cfg(test)] use crate::mock::redis;\n// re-dis", true, true),
+        ("#[cfg(test)] use crate::mock::*;\n// re-dis", true, true),
+        ("cfg_if! { if #[cfg(test)] { mod redis {} } }", true, false),
+        ("#[cfg(test)] use crate::mock::redis;\nuse crate::mock::redis;", false, true),
+        ("use crate::mock::redis;\n#[cfg(test)] use crate::mock::redis;", false, true),
+        ("#[cfg(not(test))] use crate::mock::redis;", false, true),
+        ("#[cfg(feature = \"redis\")] use crate::mock::*;", false, true),
+        ("#[test] use crate::mock::redis;", false, true),
+        ("use crate::mock::*;", false, true),
+    ] {
+        let a = format!("{m}\nfn z() {{ redis::x(); }}\n");
+        let dep = if m.ends_with("re-dis") { "re-dis" } else { "redis" };
+        let cargo = format!("[package]\nname = \"app\"\nedition = \"2021\"\n[dependencies]\n{dep} = \"1\"\n");
+        let files = [
+            ("Cargo.toml", cargo.as_str()),
+            ("src/lib.rs", "mod a; mod mock;\n"),
+            ("src/a.rs", a.as_str()),
+            ("src/mock.rs", "pub mod redis;\n"),
+            ("src/mock/redis.rs", ""),
+        ];
+        let got: Vec<_> = vi_pham("rust-thu-nghiem", &files, law).into_iter().map(|v| v.1).collect();
+        if (got.iter().any(|t| t == "Redis"), got.iter().any(|t| t == "M")) != (crate_too, mock_too) {
+            wrong.push(format!("{m}: {got:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Cùng `net::g` viết ở hai module của một file là hai thứ khác nhau; viết hai
+/// lần cho cùng một thứ thì báo một lần.
+#[test]
+fn rust_cung_duong_dan_o_hai_module() {
+    let law = "component A at src/a.rs @human #accepted\n\
+               component B at src/net.rs @human #accepted\n\
+               external Log at log @human #accepted\n\
+               deny A -> B, Log @human #accepted\n";
+    let files = [
+        ("Cargo.toml", "[package]\nname = \"app\"\nedition = \"2021\"\n[dependencies]\nnet = \"1\"\nlog = \"1\"\n"),
+        ("src/lib.rs", "mod a; mod x; mod net;\n"),
+        ("src/a.rs", "fn z() { net::g(); log::info!(); }\nmod t {\n    use crate::x::*;\n    fn y() { net::g(); log::info!(); }\n}\n"),
+        ("src/x.rs", "pub use crate::net;\n"),
+        ("src/net.rs", ""),
+    ];
+    assert_eq!(
+        vi_pham("rust-hai-module", &files, law),
+        [("src/a.rs".into(), "B".into(), 4), ("src/a.rs".into(), "Log".into(), 1)]
+    );
+}
+
+/// Phần sau của file JS chưa đọc được thì `check` nói ra.
+#[test]
+fn ts_template_khong_dong_thi_canh_bao() {
+    let law = "component A at src/a.ts @human #accepted\n";
+    for (src, n) in [("const a = `x\nimport './b'\n", 1), ("const a = `x`\n", 0)] {
+        assert_eq!(kiem("ts-chua-doc", &[("src/a.ts", src)], law).1.len(), n, "{src}");
+    }
 }
 
 /// Tên tới từ glob: tra trong module mà glob trỏ tới, theo cả glob của nó.
@@ -329,9 +506,14 @@ fn rust_glob_ngoai_doi_chieu_voi_cargo() {
             ("src/lib.rs", "mod a;\n"),
             ("src/a.rs", "use serde::*;\nfn f() { md5::compute(); crypto::x(); }\n"),
         ];
-        let got = vi_pham("rust-glob-ngoai", &files, law).len();
-        if got != n {
-            wrong.push(format!("{dep}: {got}, cần {n}"));
+        // Không chắc thì cảnh báo, và chỉ khi có luật nhắc tới tên đó.
+        let (got, unsure) = kiem("rust-glob-ngoai", &files, law);
+        if (got.len(), unsure.len()) != (n, 2 - n) {
+            wrong.push(format!("{dep}: {got:?} {unsure:?}, cần {n}"));
+        }
+        let (_, unsure) = kiem("rust-glob-ngoai", &files, "component A at src/a.rs @human #accepted\n");
+        if !unsure.is_empty() {
+            wrong.push(format!("{dep}: {unsure:?} dù không có luật"));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -350,7 +532,8 @@ fn rust_ten_module_do_macro_sinh_ra() {
         ("gen! { redis }", "", 0),
         ("gen!(kafka, pub redis);", "", 0),
         ("gen! { redis => \"x\" }", "", 0),
-        ("macro_rules! g { () => { pub mod redis { pub fn x() {} } } }", "", 0),
+        ("macro_rules! g { () => { pub mod redis { pub fn x() {} } } }\ng!();", "", 0),
+        ("macro_rules! g { () => { pub mod redis { pub fn x() {} } } }", "", 2),
         ("cfg_if! { if #[cfg(x)] { pub mod redis { pub fn x() {} } } }", "", 0),
         ("gen! { redis }", dep, 2),
         // Không phải chỗ đặt tên module.
@@ -398,10 +581,10 @@ fn rust_khoi_trong_macro_khong_che_crate() {
         ("fn y(a: [u8; {3}]) { cfg! { mod redis {} } }", true, false),
         ("gen! { type redis => 1 }", true, false),
         ("cfg_if! { if #[cfg(test)] { use crate::mock as redis; } }", true, false),
-        ("cfg_if! { if #[cfg(any(a, b))] { mod q {} } else { use crate::mock::*; } }", false, true),
-        ("cfg_select! { unix => { use crate::mock::*; } }", false, true),
+        ("cfg_if! { if #[cfg(any(a, b))] { mod q {} } else { use crate::mock::*; } }", true, true),
+        ("cfg_select! { unix => { use crate::mock::*; } }", true, true),
         ("cases! { one => { use crate::mock::*; } }", true, false),
-        ("macro_rules! t { ($n:ident, $b:block) => { fn $n() $b } }\ncfg_if! { if #[cfg(a)] { use crate::mock::*; } }", false, true),
+        ("macro_rules! t { ($n:ident, $b:block) => { fn $n() $b } }\ncfg_if! { if #[cfg(a)] { use crate::mock::*; } }", true, true),
     ] {
         let a = format!("{m}\nfn z() {{ redis::x(); }}\n");
         let files = [

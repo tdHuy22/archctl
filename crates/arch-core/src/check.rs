@@ -91,6 +91,12 @@ pub enum UnresolvedReason {
     Alias,
     /// Đường dẫn trông đúng dạng nhưng không có gì ở đó.
     Missing,
+    /// Rust: tên này có thể là một crate mà luật cấm, nhưng cũng có thể tới từ
+    /// `use …::*` hay macro của một crate ngoài repo.
+    Uncertain,
+    /// Template hay chú thích mở ở dòng này không có chỗ đóng: `import` phía
+    /// sau nó, nếu có, chưa được đọc.
+    Unread,
     /// Lời gọi hay chỗ đăng ký gRPC không ghép được: tên service có ở nhiều
     /// package `.proto`, hay bước tìm phía bên kia chạm trần.
     Rpc,
@@ -116,6 +122,12 @@ impl UnresolvedReason {
                 "không xác định được: lớp có ở nhiều module, không đọc được câu `package` của file đích, hay quá nhiều file, quá nhiều tên để xét hết"
             }
             (UnresolvedReason::Missing, _) => "không tìm thấy file nào ở đường dẫn này",
+            (UnresolvedReason::Uncertain, _) => {
+                "không rõ là crate mà luật cấm, hay tên tới từ `use …::*` hoặc macro của crate ngoài; viết rõ `use ::tên;` hay `use gói::tên;` thì hết"
+            }
+            (UnresolvedReason::Unread, _) => {
+                "template hay chú thích mở ở đây không có chỗ đóng: phần sau của file chưa được kiểm"
+            }
             (UnresolvedReason::Rpc, _) => "không ghép được lời gọi gRPC với server",
             (UnresolvedReason::Queue, _) => "không ghép được chỗ gửi, nhận qua hàng đợi",
             (UnresolvedReason::Pipeline, _) => "không đọc được cạnh của đồ thị pipeline",
@@ -376,10 +388,12 @@ fn check_with(
         symbol_scanned += 1;
         let src = scan::source_view(path, &src);
         let scan = lang.scan_all(&src, &needle_set, &as_refs(&table_needles));
+        let mut told = Told::new();
+        let place = Place { lang, path, from };
         for import in &scan.imports {
             // Module không có mã Python nào trong repo có thể là module mở
             // rộng viết bằng Rust hay C++: một đầu của cạnh liên ngôn ngữ.
-            for native in inspect(&resolver, doc, lang, path, from, import, &mut report) {
+            for native in inspect(&resolver, doc, &place, import, &mut told, &mut report) {
                 natives.push((from.clone(), path.clone(), import.line, native));
             }
         }
@@ -389,11 +403,20 @@ fn check_with(
         for r in &scan.refs {
             let Some(spec) = resolver.java_ref(path, r) else { continue };
             let before = report.violations.len();
-            inspect(&resolver, doc, lang, path, from, &r.import(&spec), &mut report);
+            inspect(&resolver, doc, &place, &r.import(&spec), &mut Told::new(), &mut report);
             // Dòng này không có câu import nào: nói rõ để người sửa không đi tìm.
             for v in &mut report.violations[before..] {
                 v.spec.push_str(" (không qua import)");
             }
+        }
+        if let Some(line) = scan.unread_from {
+            report.unresolved.push(Unresolved {
+                file: path.clone(),
+                line,
+                spec: format!("{path} từ dòng {line}"),
+                lang,
+                reason: UnresolvedReason::Unread,
+            });
         }
         if scan.refs_cut {
             report.unresolved.push(Unresolved {
@@ -2171,6 +2194,17 @@ fn judge_expectations(
     report.vacuous.dedup();
 }
 
+/// File đang đọc, và component chứa nó.
+struct Place<'a> {
+    lang: Lang,
+    path: &'a str,
+    from: &'a str,
+}
+
+/// Rust: đường dẫn viết thẳng → các đích đã báo trong file đang đọc. Cùng một
+/// đường dẫn ở hai module có thể ra hai đích, nên bộ quét đưa cả hai.
+type Told = HashMap<String, Vec<(Resolved, Vec<String>)>>;
+
 ///
 /// Trả về những module mà import này nạp nhưng repo không có mã Python nào
 /// cho chúng — ứng viên module mở rộng, xem
@@ -2178,10 +2212,9 @@ fn judge_expectations(
 fn inspect(
     resolver: &Resolver,
     doc: &Document,
-    lang: Lang,
-    path: &str,
-    from: &str,
+    &Place { lang, path, from }: &Place,
     import: &scan::Import,
+    told: &mut Told,
     report: &mut Report,
 ) -> Vec<NativeImport> {
     let mut base = resolver.resolve(lang, path, import);
@@ -2195,6 +2228,14 @@ fn inspect(
         }
     }
     let (submodules, natives) = resolver.import_targets(lang, path, import, &base);
+    if lang == Lang::Rust && import.spec.starts_with("::") {
+        let seen = told.entry(import.spec.clone()).or_default();
+        let found = (base.clone(), submodules.clone());
+        if seen.contains(&found) {
+            return natives;
+        }
+        seen.push(found);
+    }
     let mut unresolved = |reason| {
         report.unresolved.push(Unresolved {
             file: path.to_string(),
@@ -2221,6 +2262,13 @@ fn inspect(
         }
         Resolved::Missing => {
             unresolved(UnresolvedReason::Missing);
+            return natives;
+        }
+        // Chỉ nói khi nó đáng kể: có luật nhắc tới tên đó, và luật đó cấm.
+        Resolved::Uncertain(name) => {
+            if external_named(doc, name).is_some_and(|to| to != from && judge(doc, from, &to).is_some()) {
+                unresolved(UnresolvedReason::Uncertain);
+            }
             return natives;
         }
         // Trỏ vào `mod` viết lồng trong file: không có file đích, không có

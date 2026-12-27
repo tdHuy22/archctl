@@ -29,6 +29,7 @@ pub mod receipt;
 pub mod terraform;
 pub mod tfplan;
 mod rustlang;
+mod rustmacro;
 mod ts;
 pub mod walk;
 pub mod yaml;
@@ -76,7 +77,24 @@ pub struct Import {
     /// Rust: các module mà `use …::*` đưa mọi tên vào phạm vi của đường dẫn
     /// này. Chỉ điền khi đoạn đầu không tra được trong file: nó tới từ một
     /// trong các module đó, hoặc là một crate.
-    pub globs: Vec<String>,
+    pub globs: Vec<Glob>,
+    /// Rust: các module trong file (`self`, `self::a`) mà tên này thuộc về và có
+    /// gọi macro: macro đó có thể đã sinh ra tên này.
+    pub macros_in: Vec<String>,
+    /// Rust: tên này đã có nghĩa khác, nhưng chỉ ở một cấu hình. Nó chỉ là crate
+    /// nếu `Cargo.toml` khai đúng tên đó.
+    pub only_if_declared: bool,
+}
+
+/// Rust: một câu `use …::*`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Glob {
+    /// Module đứng trước `::*`.
+    pub path: String,
+    /// Có `pub`, kể cả `pub(crate)`.
+    pub public: bool,
+    /// Chỉ có ở một cấu hình, như `#[cfg(test)]`.
+    pub conditional: bool,
 }
 
 /// Một thư mục trong `sys.path` do chính file thêm vào.
@@ -218,7 +236,7 @@ impl Lang {
     /// `knex('payments')`, `db.collection('payments')`. Lý do ở
     /// [`find_tables`].
     pub fn scan_all(self, src: &str, needles: &Needles, tables: &[&str]) -> FileScan {
-        let toks = lexer::lex(src, &self.config());
+        let (toks, unread_from) = lexer::lex_checked(src, &self.config());
         let mut refs_cut = false;
         let (imports, refs) = match self {
             Lang::TypeScript => (ts::extract(&toks), Vec::new()),
@@ -240,6 +258,7 @@ impl Lang {
             imports,
             refs,
             refs_cut,
+            unread_from,
             symbols: find_symbols(&toks, needles, self),
             tables: find_tables(&toks, tables),
             foreign: foreign::scan(&toks, self),
@@ -277,6 +296,8 @@ pub struct FileScan {
     pub refs: Vec<Ref>,
     /// Java: chạm trần số import hay tham chiếu của một file (TM-72).
     pub refs_cut: bool,
+    /// Từ dòng này trở đi file chưa đọc được. Xem [`lexer::lex_checked`].
+    pub unread_from: Option<usize>,
     pub symbols: Vec<SymbolHit>,
     pub tables: Vec<SymbolHit>,
     /// Hàm đi qua ranh giới ngôn ngữ — thứ mà câu lệnh import không nói gì.
@@ -459,7 +480,19 @@ pub fn rust_bindings(src: &str) -> Vec<(String, String)> {
     rustlang::bindings(&lexer::lex(src, &Lang::Rust.config()))
 }
 
-pub use rustlang::{ModuleName, ModuleNames};
+pub use rustlang::{MacroCall, Module, ModuleName, ModuleNames};
+pub use rustmacro::MacroDef;
+
+/// Mọi `macro_rules!` khai trong một file Rust.
+pub fn rust_macros(src: &str) -> std::collections::HashMap<String, Vec<MacroDef>> {
+    rustmacro::definitions(&lexer::lex(src, &Lang::Rust.config()))
+}
+
+/// Tên mà một lời gọi macro đưa vào module chứa nó, khi khai triển theo `def`.
+/// `None`: không khai triển được.
+pub fn rust_expand(def: &MacroDef, call: &MacroCall) -> Option<ModuleNames> {
+    Some(rustlang::module_names(&def.expand(&call.args)?))
+}
 
 /// Mọi tên ở tầng ngoài cùng của một file Rust mà `use …::*` từ nơi khác có
 /// thể lấy: module con, tên nhập bằng `use`, và glob của chính nó.
