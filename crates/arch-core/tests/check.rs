@@ -623,6 +623,32 @@ fn rust_dependency_doi_ten() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// `use crate::api; use api::x::Y;`: phụ thuộc vào `api/x.rs` báo đúng một lần.
+#[test]
+fn rust_use_qua_ten_da_nhap_van_la_phu_thuoc() {
+    let law = "component A at src/a.rs @human #accepted\n\
+               component X at src/api/x.rs @human #accepted\n\
+               deny A -> X @human #accepted\n";
+    for (edition, a) in [
+        ("2021", "use crate::api;\nfn z() { use api::x::Y; }"),
+        ("2021", "use crate::api;\nuse api::x::Y;"),
+        ("2021", "#[cfg(unix)] use crate::api;\n#[cfg(unix)] use api::x::Y;"),
+        ("2021", "use crate::api;\nfn z() { api::x::y(); }"),
+        ("2021", "use super::api::{self};\nuse api::x;"),
+        ("2015", "use api::x::Y;"),
+    ] {
+        let cargo = format!("[package]\nname = \"app\"\nedition = \"{edition}\"\n");
+        let files = [
+            ("Cargo.toml", cargo.as_str()),
+            ("src/lib.rs", "mod a; mod api;\n"),
+            ("src/a.rs", a),
+            ("src/api/mod.rs", "pub mod x;\n"),
+            ("src/api/x.rs", "pub struct Y;\n"),
+        ];
+        assert_eq!(vi_pham("rust-qua-ten", &files, law).len(), 1, "{edition} {a}");
+    }
+}
+
 /// `kit = { package = "other-kit", path = "../kit" }` là crate trong repo; không có
 /// `path` thì là bản trên crates.io.
 #[test]

@@ -408,7 +408,12 @@ impl Resolver {
                 let found = self.rust_import(importer, import);
                 // `use` đã tính đích này rồi: không báo lần hai.
                 match &import.via {
-                    Some(via) if self.rust(importer, via) == found => Resolved::Internal,
+                    Some(via)
+                        if self.rust(importer, via) == found
+                            && !(matches!(found, Resolved::Path(_)) && self.in_scope_only(importer, via)) =>
+                    {
+                        Resolved::Internal
+                    }
                     _ => found,
                 }
             }
@@ -961,6 +966,9 @@ impl Resolver {
         // Câu `use`: xem `Leaf::import` của bộ quét.
         if direct.is_none() && !from_root && (declared || shadow != Shadow::None) {
             let found = self.rust(importer, &import.spec);
+            if shadow != Shadow::None && matches!(found, Resolved::Path(_)) && self.in_scope_only(importer, name) {
+                return (Resolved::Internal, None);
+            }
             return (if !declared && matches!(found, Resolved::Package(_)) { shadowed } else { found }, None);
         }
         if shadow != Shadow::None && !declared {
@@ -1476,6 +1484,18 @@ impl Resolver {
             };
         }
         GlobTarget::Module(file, inner)
+    }
+
+    /// Từ edition 2018, `api::x` viết ở file không phải gốc crate, `api` không phải
+    /// crate trong repo, thì `api` là tên trong phạm vi: tra từ gốc crate ra
+    /// `src/api.rs` chỉ là trùng tên.
+    fn in_scope_only(&self, file: &str, path: &str) -> bool {
+        let first = path.split("::").next().unwrap_or(path);
+        // `::redis` có đoạn đầu rỗng: chắc chắn là crate.
+        !matches!(first, "" | "crate" | "self" | "super" | "std" | "core" | "alloc")
+            && !self.is_root(file)
+            && !self.edition_2015(file)
+            && self.sibling(file, first).is_none()
     }
 
     fn is_root(&self, file: &str) -> bool {
