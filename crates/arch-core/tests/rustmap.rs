@@ -626,3 +626,624 @@ fn cfg_if_nhieu_nhanh() {
     }
     kiem("dai", &repo);
 }
+
+/// `use net::{self}` đặt lại đúng cái tên mà glob đã đưa vào: đoạn đầu vẫn là tên từ glob.
+#[test]
+fn use_dat_lai_ten_tu_glob() {
+    kiem(
+        "dat-lai",
+        r#"=== Cargo.toml
+[package]
+name = "app"
+edition = "2021"
+=== src/lib.rs
+pub mod net; pub mod a; pub mod b;
+=== src/net.rs
+pub struct Conn; pub fn net() {} pub fn go() {}
+=== src/a.rs
+use super::*;
+use net::{self, Conn}; // § net
+pub fn f(_: Conn) { net::go(); }
+=== src/b.rs
+#[cfg(test)]
+mod tests {
+    use crate::*;
+    use net::net; // § net
+    fn f() { net::go(); }
+}
+"#,
+    );
+}
+
+/// Không thấy tên ở cuối đường thì đích là module gần nhất, không kèm file gốc của crate.
+#[test]
+fn ten_khong_ro_khong_keo_theo_file_goc() {
+    kiem(
+        "khong-ro",
+        r#"=== Cargo.toml
+[package]
+name = "app"
+edition = "2021"
+=== src/lib.rs
+mod macros; mod error; mod inc; pub mod a; pub mod user;
+pub(crate) use macros::warn;
+pub use error::Error;
+pub use inc::Made;
+=== src/macros.rs
+macro_rules! bail { ($($t:tt)*) => { return Err(format!($($t)*)) } }
+macro_rules! warn_ { () => {} }
+pub(crate) use bail;
+pub(crate) use warn_ as warn;
+=== src/error.rs
+ext::make_error!();
+=== src/inc.rs
+include!("gen.inc");
+=== src/a/mod.rs
+pub mod macros;
+=== src/a/macros.rs
+macro_rules! deep { () => {} }
+pub(crate) use deep;
+=== src/user.rs
+use crate::Error; // § error
+use crate::Made; // § inc
+pub fn f() -> Result<(), String> { crate::macros::bail!("x") } // § macros
+fn g() { crate::a::macros::deep!() } // § a/macros
+fn h() { crate::warn!() } // § macros
+fn i(_: Error) { Error::new(); Made::new(); }
+"#,
+    );
+}
+
+/// `#[path]` trên `mod x { … }` đổi thư mục tìm file của các `mod` trong đó.
+#[test]
+fn path_tren_mod_viet_long() {
+    kiem(
+        "path-long",
+        r#"=== Cargo.toml
+[package]
+name = "app"
+edition = "2021"
+=== src/lib.rs
+#[path = "sys_impl"] pub mod sys { pub mod unix; }
+#[path = ""] pub mod flat { #[path = "other.rs"] pub mod imp; }
+pub mod user; pub mod deep;
+=== src/sys_impl/unix.rs
+pub fn f() {}
+=== src/other.rs
+pub fn f() {}
+=== src/deep.rs
+#[path = "beside"] pub mod x { pub mod y; }
+fn f() { x::y::f(); } // § beside/y
+=== src/beside/y.rs
+pub fn f() {}
+=== src/user.rs
+fn h() { crate::sys::unix::f(); } // § sys_impl/unix
+fn i() { crate::flat::imp::f(); } // § other
+"#,
+    );
+}
+
+/// `#[macro_use] extern crate b;` đưa mọi macro xuất của `b` vào cả crate.
+#[test]
+fn macro_use_extern_crate() {
+    kiem(
+        "macro-use",
+        r#"=== Cargo.toml
+[workspace]
+members = ["a", "b"]
+=== b/Cargo.toml
+[package]
+name = "b"
+edition = "2021"
+=== b/src/lib.rs
+#[macro_export] macro_rules! gen_call { ($m:ident) => { pub fn gc() { $m::go(); } } }
+=== a/Cargo.toml
+[package]
+name = "a"
+edition = "2021"
+[dependencies]
+b = { path = "../b" }
+=== a/src/lib.rs
+#[macro_use] extern crate b; // § b/src/lib
+pub mod net; pub mod user;
+=== a/src/net.rs
+pub fn go() {}
+=== a/src/user.rs
+use super::*; // § a/src/lib
+gen_call!(net); // § a/src/net
+"#,
+    );
+}
+
+/// Macro bọc ngoài quá dài thì không khai triển, nhưng thứ viết trong nó vẫn được đọc.
+#[test]
+fn macro_boc_ngoai_qua_dai() {
+    let filler: String = (0..200).map(|n| format!("    pub fn f{n}(a: u32, b: u32) -> u32 {{ let c = a + b; c * {n} }}\n")).collect();
+    let repo = r#"=== Cargo.toml
+[package]
+name = "app"
+edition = "2021"
+=== src/lib.rs
+macro_rules! cfg_rt { ($($item:item)*) => { $( #[cfg(feature = "rt")] $item )* } }
+cfg_rt! {
+    mod db;
+    pub use db::Pool;
+FILLER}
+pub mod user;
+=== src/db.rs
+pub struct Pool;
+=== src/user.rs
+pub fn f(_: crate::Pool) { crate::db::go(); } // § db
+"#;
+    kiem("qua-dai", &repo.replace("FILLER", &filler));
+}
+
+/// File không `mod` nào khai vẫn thuộc gói của nó: tên crate đã đổi vẫn hiểu.
+#[test]
+fn file_khong_ai_khai() {
+    kiem(
+        "khong-ai-khai",
+        r#"=== Cargo.toml
+[workspace]
+members = ["a", "b"]
+=== a/Cargo.toml
+[package]
+name = "a"
+edition = "2021"
+[dependencies]
+bb = { package = "b-core", path = "../b" }
+=== a/src/lib.rs
+=== a/tests/one.rs
+fn main() {}
+=== a/tests/two.rs
+fn main() {}
+=== a/tests/ui/pass.rs
+use bb::net::Conn; // § b/src/net
+fn main() { let _ = Conn; }
+=== b/Cargo.toml
+[package]
+name = "b-core"
+edition = "2021"
+=== b/src/lib.rs
+pub mod net;
+=== b/src/net.rs
+pub struct Conn;
+"#,
+    );
+}
+
+/// Repo không có `Cargo.toml`: `lib.rs` gần nhất là gốc crate.
+#[test]
+fn khong_co_cargo_toml() {
+    kiem(
+        "khong-cargo",
+        r#"=== rust/kernel/lib.rs
+pub mod net; pub mod fs;
+=== rust/kernel/fs.rs
+pub mod inode;
+=== rust/kernel/net.rs
+pub fn go() {}
+=== rust/kernel/fs/inode.rs
+pub fn z() { super::super::net::go(); } // § rust/kernel/net
+pub fn y() { crate::fs::f(); } // § rust/kernel/fs
+"#,
+    );
+}
+
+/// Macro khai lại trong cùng module: mỗi lời gọi dùng bản khai ngay trước nó.
+#[test]
+fn macro_khai_lai() {
+    kiem(
+        "khai-lai",
+        r#"=== Cargo.toml
+[package]
+name = "app"
+edition = "2021"
+[dependencies]
+redis = "1"
+=== src/lib.rs
+pub mod user;
+macro_rules! items { ($($i:item)*) => { $($i)* } }
+items! { mod net; pub use net::Item; }
+macro_rules! items { (@ $($i:item)*) => { $($i)* }; ($($i:item)*) => { mod redis {} } }
+items! { @ pub fn z() {} }
+=== src/net.rs
+pub struct Item;
+=== src/user.rs
+pub fn f(_: crate::Item) {} // § net
+fn g() { redis::f(); } // § @redis
+"#,
+    );
+}
+
+/// Edition 2015: `::a::b` và `use a::b` tính từ gốc crate, kể cả viết trong thân hàm.
+#[test]
+fn edition_2015_trong_than_ham() {
+    kiem(
+        "2015-ham",
+        r#"=== Cargo.toml
+[package]
+name = "app"
+=== src/lib.rs
+pub mod other; mod net;
+pub fn f() {
+    use other as net; // § other
+    net::go();
+    ::net::go(); // § net
+}
+=== src/net.rs
+pub fn go() {}
+=== src/other.rs
+pub fn go() {}
+"#,
+    );
+}
+
+/// Trong chính thư viện `parser`, `parser::X` là module cùng tên, không phải crate.
+#[test]
+fn ten_goi_trung_ten_module() {
+    kiem(
+        "trung-ten",
+        r#"=== Cargo.toml
+[package]
+name = "parser"
+edition = "2021"
+=== src/lib.rs
+pub mod parser; pub mod prelude; pub mod user;
+=== src/prelude.rs
+pub use crate::parser; // § parser
+=== src/parser.rs
+pub struct Parser;
+=== src/user.rs
+use crate::prelude::*; // § prelude
+use parser::Parser; // § parser
+"#,
+    );
+}
+
+/// Đường dẫn ghép từ tham số mà mở đầu bằng `crate::` hay `$crate::` trong thân macro.
+#[test]
+fn ghep_sau_crate() {
+    kiem(
+        "ghep-crate",
+        r#"=== Cargo.toml
+[package]
+name = "app"
+edition = "2021"
+=== src/lib.rs
+pub mod net; pub mod a; pub mod b;
+=== src/net.rs
+pub fn go() {} pub struct T;
+=== src/a.rs
+macro_rules! call { ($m:ident) => { crate::$m::go() } }
+macro_rules! bring { ($m:ident, $t:ident) => { use $crate::$m::$t; } }
+pub fn f() {
+    call!(net) // § net
+}
+=== src/b.rs
+macro_rules! bring { ($m:ident, $t:ident) => { use $crate::$m::$t; } }
+bring!(net, T); // § net
+"#,
+    );
+}
+
+/// Có định nghĩa mà không khai triển được: `⚠`, ở tầng module cũng như trong thân hàm.
+#[test]
+fn khong_khai_trien_duoc_thi_bao() {
+    kiem(
+        "khong-khai-trien",
+        r#"=== Cargo.toml
+[package]
+name = "app"
+edition = "2021"
+[dependencies]
+redis = "1"
+=== src/lib.rs
+macro_rules! gen { ($n:ident, @) => { pub fn f() { $n::open(); } } }
+gen!(redis, #); // § ?redis
+fn g() { gen!(redis, #); } // § ?redis
+"#,
+    );
+}
+
+/// `10`, `+=` là một `tt`; `$t:ty` dừng trước `{`, `[`; `///` là một `#[doc]`.
+#[test]
+fn mau_khop_nhu_rustc() {
+    kiem(
+        "mau",
+        r#"=== Cargo.toml
+[package]
+name = "app"
+edition = "2021"
+[dependencies]
+redis = "1"
+=== src/lib.rs
+macro_rules! num { ($n:ident, $k:tt) => { pub fn f() -> i32 { $n::open(); $k } } }
+macro_rules! op { ($n:ident $k:tt $v:tt) => { pub fn g() { $n::open(); } } }
+macro_rules! block { ($t:ty { $n:ident }) => { pub fn h(_: $t) { $n::open(); } } }
+macro_rules! list { ($t:ty [ $n:ident ]) => { pub fn i(_: $t) { $n::open(); } } }
+macro_rules! path { ($t:path { $n:ident }) => { pub fn j(_: $t) { $n::open(); } } }
+macro_rules! docs { ($(#[$m:meta])+ $n:ident) => { $(#[$m])+ pub fn k() { $n::open(); } } }
+mod a { num!(redis, 10); } // § @redis
+mod b { op!(redis += 0x1f); } // § @redis
+mod c { block!(Vec<u8> { redis }); } // § @redis
+mod d { list!(&'static [u8] [ redis ]); } // § @redis
+mod e { path!(std::string::String { redis }); } // § @redis @std
+mod f {
+    docs! {
+        /// Chú thích.
+        redis // § @redis
+    }
+}
+mod g { list!([u8; 4] [ redis ]); } // § @redis
+"#,
+    );
+}
+
+/// Macro, hàm và module cùng tên nằm ở ba không gian tên khác nhau.
+#[test]
+fn khong_gian_ten() {
+    kiem(
+        "khong-gian-ten",
+        r#"=== Cargo.toml
+[package]
+name = "app"
+edition = "2021"
+[dependencies]
+redis = "1"
+=== src/lib.rs
+#[macro_use] mod macros; pub mod error; pub mod conn; pub mod config; pub mod app; pub mod user; pub mod user2;
+pub use app::config;
+=== src/macros.rs
+#[macro_export] macro_rules! error { ($($t:tt)*) => {} }
+=== src/error.rs
+pub fn f() {}
+=== src/conn.rs
+pub fn redis() {}
+=== src/config.rs
+pub fn f() {}
+=== src/app.rs
+pub fn config() {}
+=== src/user.rs
+use crate::conn::redis; // § conn
+fn f() {
+    crate::error!("x"); // § macros
+    crate::error::f(); // § error
+    redis::get(); // § @redis
+    crate::config(); // § app
+}
+=== src/user2.rs
+use crate::config; // § app config
+fn f() {
+    config::f();
+    config();
+}
+"#,
+    );
+}
+
+/// `pub(crate)`, `pub(super)` không ra khỏi crate, khỏi module cha.
+#[test]
+fn tam_nhin_han_che() {
+    kiem(
+        "tam-nhin",
+        r#"=== Cargo.toml
+[workspace]
+members = ["common", "app"]
+=== common/Cargo.toml
+[package]
+name = "common"
+edition = "2021"
+=== common/src/lib.rs
+pub(crate) mod mylog; pub mod open;
+pub(crate) use open::*;
+mod inside { use super::*; fn f() { shut::go(); } } // § common/src/open/shut
+=== common/src/mylog.rs
+pub fn go() {}
+=== common/src/open.rs
+pub mod shut;
+=== common/src/open/shut.rs
+pub fn go() {}
+=== app/Cargo.toml
+[package]
+name = "app"
+edition = "2021"
+[dependencies]
+common = { path = "../common" }
+mylog = "1"
+redis = "1"
+=== app/src/lib.rs
+use common::*; // § common/src/lib
+mod outer;
+fn f() { mylog::go(); } // § @mylog
+use outer::*;
+fn g() { redis::go(); } // § @redis
+=== app/src/outer.rs
+mod mid;
+pub use mid::*;
+fn g() { redis::go(); } // § app/src/outer/mid/redis
+=== app/src/outer/mid.rs
+pub(super) mod redis;
+=== app/src/outer/mid/redis.rs
+pub fn go() {}
+"#,
+    );
+}
+
+/// File nằm ngoài mọi gói, đặt vào vài crate bằng `#[path]`.
+#[test]
+fn file_ngoai_goi() {
+    kiem(
+        "ngoai-goi",
+        r#"=== a/Cargo.toml
+[package]
+name = "a"
+edition = "2021"
+=== a/src/lib.rs
+#[path = "../../shared/util.rs"] mod util;
+mod net;
+=== a/src/net.rs
+pub fn go() {}
+=== b/Cargo.toml
+[package]
+name = "b"
+edition = "2021"
+=== b/src/lib.rs
+#[path = "../../shared/util.rs"] mod util;
+mod net;
+=== b/src/net.rs
+pub fn go() {}
+=== shared/util.rs
+fn f() { crate::net::go(); } // § a/src/net b/src/net
+"#,
+    );
+}
+
+/// Thư viện anh em không đặt ở `src/`, và `build.rs` đặt chỗ khác.
+#[test]
+fn goi_khong_theo_le() {
+    kiem(
+        "khong-theo-le",
+        r#"=== k/Cargo.toml
+[package]
+name = "k"
+edition = "2021"
+[lib]
+path = "lib.rs"
+=== k/lib.rs
+pub mod net;
+=== k/net.rs
+pub fn go() {}
+=== a/Cargo.toml
+[package]
+name = "a"
+edition = "2021"
+build = "build/main.rs"
+[dependencies]
+k = { path = "../k" }
+=== a/build/main.rs
+mod gen;
+fn main() {
+    gen::run(); // § a/build/gen
+    crate::gen::run();
+}
+=== a/build/gen.rs
+pub fn run() {}
+=== a/src/lib.rs
+fn f() { k::net::go(); } // § k/net
+"#,
+    );
+}
+
+/// `pub use Expr::*` ở file gốc: biến thể khai ở file của `Expr`.
+#[test]
+fn bien_the_qua_glob_o_goc() {
+    kiem(
+        "bien-the",
+        r#"=== Cargo.toml
+[package]
+name = "app"
+edition = "2021"
+=== src/lib.rs
+mod ast; mod user;
+pub use crate::ast::Expr::{self, *}; // § ast
+=== src/ast.rs
+pub enum Expr { Lit(u8), Var }
+=== src/user.rs
+use crate::Lit; // § ast
+fn f() { crate::Var; } // § ast
+"#,
+    );
+}
+
+/// `super::…` trong thân macro là của chỗ gọi; file khai chỉ có nó khi tự gọi.
+#[test]
+fn super_trong_than_macro_khong_phai_cua_file_khai() {
+    kiem(
+        "super-khai",
+        r#"=== Cargo.toml
+[package]
+name = "app"
+edition = "2021"
+=== src/lib.rs
+#[macro_use] mod mac; mod a; mod net; mod own;
+=== src/mac.rs
+macro_rules! rel {
+    () => { pub fn r() { super::net::go(); } } // § -
+}
+=== src/own.rs
+macro_rules! mine {
+    () => { pub fn r() { super::net::go(); } } // § net
+}
+mine!();
+=== src/net.rs
+pub fn go() {}
+=== src/a.rs
+pub mod b; pub mod net;
+=== src/a/net.rs
+pub fn go() {}
+=== src/a/b.rs
+rel!(); // § a/net
+"#,
+    );
+}
+
+/// `#![cfg(unix)]` ở đầu file là điều kiện của cả file.
+#[test]
+fn cfg_o_dau_file() {
+    kiem(
+        "cfg-dau-file",
+        r#"=== Cargo.toml
+[package]
+name = "app"
+edition = "2021"
+=== src/lib.rs
+mod unix; mod windows; mod api; mod user;
+#[cfg(unix)] pub use unix::imp;
+#[cfg(windows)] pub use windows::imp;
+=== src/unix.rs
+#![allow(dead_code)]
+#![cfg(unix)]
+pub mod imp;
+pub fn f() { crate::imp::g(); } // § unix/imp
+=== src/unix/imp.rs
+pub fn g() {}
+=== src/windows.rs
+#![cfg(windows)]
+pub mod imp;
+pub fn f() { crate::imp::g(); } // § windows/imp
+=== src/windows/imp.rs
+pub fn g() {}
+=== src/api.rs
+=== src/user.rs
+fn f() { crate::imp::g(); } // § unix/imp windows/imp
+"#,
+    );
+}
+
+/// `mod b` riêng tư vẫn che `b` tới từ glob, nên không ai ngoài module lấy được tên nào.
+#[test]
+fn ten_rieng_tu_van_che_glob() {
+    kiem(
+        "rieng-tu-che",
+        r#"=== Cargo.toml
+[package]
+name = "app"
+edition = "2021"
+[dependencies]
+b = "1"
+=== src/lib.rs
+mod m; mod n; mod user;
+=== src/n.rs
+pub mod b;
+=== src/n/b.rs
+pub fn f() {}
+=== src/m.rs
+pub use crate::n::*; // § n
+mod b {}
+=== src/user.rs
+use crate::m::*; // § m
+fn f() { b::f(); } // § @b
+"#,
+    );
+}

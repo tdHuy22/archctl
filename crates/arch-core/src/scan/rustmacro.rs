@@ -344,7 +344,9 @@ fn matches(nodes: &[Node], args: &[Token], bound: &mut Bindings, fuel: &mut usiz
                         break;
                     }
                 }
-                if *op == '+' && rounds.is_empty() {
+                // `$(#[$m:meta])+` nhận cả `/// …`, mà lexer đã bỏ chú thích.
+                let docs = matches!(&inner[..], [Node::Token(t), Node::Group('[', _), ..] if t.tok == Tok::Punct('#'));
+                if *op == '+' && rounds.is_empty() && !docs {
                     return None;
                 }
                 spend(fuel, variables.len() * (1 + rounds.len()))?;
@@ -398,10 +400,12 @@ fn fragment(kind: &str, args: &[Token], until: Option<&Tok>, fuel: &mut usize) -
             _ => 0,
         },
         "ident" => word(0).map(|_| 1)?,
-        "tt" => {
-            args.first()?;
-            one(0)?
-        }
+        "tt" => match args.first()?.tok {
+            Tok::Punct('0'..='9') => literal(args)?,
+            Tok::Punct(_) => operator(args).map_or_else(|| one(0), Some)?,
+            _ if matches!(word(0), Some("b" | "c" | "br" | "cr")) => literal(args).unwrap_or(1),
+            _ => 1,
+        },
         "literal" => literal(args)?,
         "lifetime" => matches!(&args.first()?.tok, Tok::Quote(q) if q.len() == 1 || !q.ends_with('\'')).then_some(1)?,
         "block" if punct(0, '{') => one(0)?,
@@ -475,6 +479,10 @@ fn fragment(kind: &str, args: &[Token], until: Option<&Tok>, fuel: &mut usize) -
                         i = one(i)?;
                         continue;
                     }
+                    // `Vec<u8> { … }`, `u8 [ … ]`; còn `&mut [u8]` vẫn là kiểu.
+                    if i > 0 && (punct(i, '{') || punct(i, '[') && !takes_type(args, i)) {
+                        break;
+                    }
                 }
                 let arrow = punct(i, '=') && punct(i + 1, '>');
                 if arrow || punct(i, ',') || punct(i, ';') || i > 0 && Some(&t.tok) == until {
@@ -485,6 +493,27 @@ fn fragment(kind: &str, args: &[Token], until: Option<&Tok>, fuel: &mut usize) -
             (i > 0).then_some(i)?
         }
     })
+}
+
+/// Số token của dấu nhiều ký tự ở đầu `args`: với `tt` thì `+=` là một.
+fn operator(args: &[Token]) -> Option<usize> {
+    const JOINED: &[&str] = &[
+        "<<=", ">>=", "...", "..=", "&&", "||", "<<", ">>", "+=", "-=", "*=", "/=", "%=", "^=", "&=", "|=", "==", "!=",
+        "<=", ">=", "->", "=>", "::", "..",
+    ];
+    let is = |text: &str| text.chars().enumerate().all(|(i, c)| args.get(i).is_some_and(|t| t.tok == Tok::Punct(c)));
+    JOINED.iter().find(|text| is(text)).map(|text| text.len())
+}
+
+/// Ngay trước `i` là chỗ còn chờ một kiểu: `&`, `&'a mut`, `*const`, `->`.
+fn takes_type(args: &[Token], i: usize) -> bool {
+    match &args[i - 1].tok {
+        Tok::Word(w) => matches!(w.as_str(), "mut" | "const"),
+        Tok::Punct('>') => i > 1 && args[i - 2].tok == Tok::Punct('-'),
+        Tok::Punct(c) => *c == '&',
+        Tok::Quote(_) => true,
+        _ => false,
+    }
 }
 
 /// Chỗ này bắt đầu một biểu thức, không phải nối tiếp một biểu thức.

@@ -1273,7 +1273,9 @@ fn collect_manifests(root: &Path, prefix: &str, depth: usize, out: &mut Vec<Rust
     let manifest = dir.join("Cargo.toml");
     if let Some(package) = table_name(&manifest, "[package]") {
         let src = if prefix.is_empty() { "src".to_string() } else { format!("{prefix}/src") };
-        if root.join(&src).is_dir() {
+        // `[lib] path = "lib.rs"`: gói không có `src/`.
+        let lib = |(kind, path): &(&str, String)| *kind == "lib" && dir.join(path).is_file();
+        if root.join(&src).is_dir() || cargo_targets(&manifest).iter().any(lib) {
             // `use` viết tên crate với gạch dưới, Cargo.toml viết gạch nối.
             let name = table_name(&manifest, "[lib]").unwrap_or_else(|| package.clone());
             out.push(RustCrate { name: name.replace('-', "_"), package: package.replace('-', "_"), src });
@@ -1303,6 +1305,7 @@ fn cargo_targets(manifest: &Path) -> Vec<(&'static str, String)> {
         let line = line.split('#').next().unwrap_or("").trim();
         if line.starts_with('[') {
             kind = match line {
+                "[package]" => Some("build"),
                 "[lib]" => Some("lib"),
                 "[[bin]]" => Some("bin"),
                 "[[test]]" => Some("test"),
@@ -1313,7 +1316,7 @@ fn cargo_targets(manifest: &Path) -> Vec<(&'static str, String)> {
             continue;
         }
         if let Some(kind) = kind
-            && let Some(value) = line.strip_prefix("path")
+            && let Some(value) = line.strip_prefix(if kind == "build" { "build" } else { "path" })
             && let Some(value) = value.trim_start().strip_prefix('=')
         {
             let value = value.trim().trim_matches(|c| c == '"' || c == '\'');

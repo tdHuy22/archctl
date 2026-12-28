@@ -28,6 +28,8 @@ pub struct RustFile {
     pub calls: Vec<Call>,
     /// Chỉ giữ cho phần khai triển của macro; của file thì đọc lại khi cần.
     pub toks: Option<Rc<[Token]>>,
+    /// Các crate khai bằng `#[macro_use] extern crate`.
+    pub macro_crates: Vec<(String, Cond)>,
 }
 
 #[derive(Debug, Default)]
@@ -41,17 +43,42 @@ pub struct Scope {
     pub cond: Cond,
     pub decls: HashMap<String, Vec<Decl>>,
     pub globs: Vec<Glob>,
+    /// `use Kind::*`: chỉ đưa vào biến thể.
+    pub variants: Vec<Glob>,
     pub calls: Vec<Call>,
     pub macros: HashMap<String, Vec<Macro>>,
     /// `#[macro_use] mod x { … }`.
     pub uses_macros: bool,
     /// Có `include!`: tên ở đây không biết hết.
     pub open: bool,
+    /// `#[path = "…"] mod x { … }`: thư mục của các module con.
+    pub path: Option<String>,
+}
+
+/// Ai thấy được một tên.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Seen {
+    /// Chỉ module khai nó và các module trong đó.
+    Here,
+    /// `pub(super)`.
+    Parent,
+    /// `pub(crate)`.
+    Crate,
+    /// `pub(in crate::a::b)`.
+    In(String),
+    All,
+}
+
+impl Seen {
+    /// Module khác có thể thấy.
+    pub fn beyond(&self) -> bool {
+        *self != Seen::Here
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct Decl {
-    pub public: bool,
+    pub seen: Seen,
     pub cond: Cond,
     /// Lời gọi macro bọc ngoài, tính trong `Scope::calls` của module.
     pub call: Option<usize>,
@@ -83,7 +110,7 @@ pub struct UsePath {
 #[derive(Debug, Clone)]
 pub struct Glob {
     pub target: UsePath,
-    pub public: bool,
+    pub seen: Seen,
     pub cond: Cond,
     pub call: Option<usize>,
 }
@@ -104,6 +131,9 @@ pub struct Macro {
     pub exported: bool,
     pub cond: Cond,
     pub def: Rc<MacroDef>,
+    /// Vị trí khai, và vị trí mà một bản khai khác cùng tên thay nó.
+    pub at: usize,
+    pub until: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,6 +141,16 @@ pub enum Written {
     Use,
     Glob,
     Direct,
+}
+
+/// Tên cuối của đường dẫn thuộc không gian tên nào.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Space {
+    Any,
+    /// `a::b(…)`.
+    Call,
+    /// `a::b!(…)`.
+    Macro,
 }
 
 #[derive(Debug, Clone)]
@@ -122,6 +162,15 @@ pub struct PathRef {
     pub at: usize,
     pub scope: usize,
     pub cond: Cond,
+    pub space: Space,
+    /// Viết trong thân của macro này.
+    pub body_of: Option<Rc<str>>,
+}
+
+impl PathRef {
+    pub fn new(target: UsePath, written: Written, line: usize, scope: usize, cond: Cond) -> Self {
+        PathRef { target, written, line, at: 0, scope, cond, space: Space::Any, body_of: None }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -164,6 +213,8 @@ struct Reader<'a> {
     open: Vec<Open>,
     /// Điều kiện của các nhánh trước trong cùng chuỗi `if … else if …`, theo phạm vi.
     passed: HashMap<usize, Cond>,
+    /// `macro_rules!` đang đọc, và chỗ ngay sau nó.
+    rules: Option<(Rc<str>, usize)>,
 }
 
 impl RustFile {
@@ -241,7 +292,8 @@ pub fn read(toks: &[Token], package: &str, conds: &mut Conds, block: bool) -> Ru
     let out = RustFile { scopes: vec![root], ..RustFile::default() };
     let kind = if block { Block::Function } else { Block::Module };
     let home = if block { Home::Block } else { Home::Module };
-    let mut reader = Reader { toks, conds, package, out, open: vec![Open { scope: 0, kind, home }], passed: HashMap::new() };
+    let mut reader = Reader { toks, conds, package, out, open: vec![Open { scope: 0, kind, home }], passed: HashMap::new(), rules: None };
+    reader.out.scopes[0].cond = reader.inner_condition(0);
     reader.walk();
     let mut out = reader.out;
     for at in 0..out.scopes.len() {
@@ -310,6 +362,21 @@ impl Reader<'_> {
         all
     }
 
+    /// Điều kiện của các `#![cfg(…)]` đứng ngay ở `i`.
+    fn inner_condition(&mut self, mut i: usize) -> Cond {
+        let toks = self.toks;
+        let mut all = ALWAYS;
+        while is_punct(toks, i, '#') && is_punct(toks, i + 1, '!') && let Some(end) = group_end(toks, i + 2) {
+            let a = &toks[i + 3..end - 1];
+            if next_word(a, 0) == Some("cfg") && a.len() > 3 {
+                let one = self.conds.read(&a[2..a.len() - 1], self.package);
+                all = self.conds.and(all, one);
+            }
+            i = end;
+        }
+        all
+    }
+
     /// Điều kiện của nhánh mở ở `i`: của chính nó, và mọi nhánh trước đều không đúng.
     fn arm(&mut self, i: usize) -> Cond {
         let toks = self.toks;
@@ -358,13 +425,13 @@ impl Reader<'_> {
         }
     }
 
-    fn declare(&mut self, name: &str, public: bool, cond: Cond, what: What) {
+    fn declare(&mut self, name: &str, seen: Seen, cond: Cond, what: What) {
         if cond == NEVER {
             return;
         }
         let (home, call) = self.home();
         let at = home.unwrap_or_else(|| self.at());
-        self.out.scopes[at].decls.entry(name.to_string()).or_default().push(Decl { public, cond, call, what });
+        self.out.scopes[at].decls.entry(name.to_string()).or_default().push(Decl { seen, cond, call, what });
     }
 
     fn walk(&mut self) {
@@ -376,7 +443,6 @@ impl Reader<'_> {
         // Điều kiện của item đang đọc, và độ sâu `{` ở chỗ khai nó.
         let mut item = (ALWAYS, 0);
         let mut macro_end = 0;
-        let mut rules_end = 0;
         let mut i = 0;
         while i < toks.len() {
             let depth = self.open.len();
@@ -461,10 +527,14 @@ impl Reader<'_> {
                 let start = before_qualifiers(toks, i);
                 let own = self.condition(start);
                 let cond = self.conds.and(here, own);
-                self.declare(name, is_public(toks, start), cond, What::Value);
+                self.declare(name, seen(toks, start), cond, What::Value);
             }
-            if word == "macro_rules" && i >= rules_end && is_punct(toks, i + 1, '!') && let Some(name) = next_word(toks, i + 2) {
-                rules_end = group_end(toks, i + 3).unwrap_or(toks.len());
+            if self.rules.as_ref().is_some_and(|(_, end)| i >= *end) {
+                self.rules = None;
+            }
+            if word == "macro_rules" && self.rules.is_none() && is_punct(toks, i + 1, '!') && let Some(name) = next_word(toks, i + 2) {
+                let rules_end = group_end(toks, i + 3).unwrap_or(toks.len());
+                self.rules = Some((name.into(), rules_end));
                 let exported = has_attribute(toks, i, "macro_export");
                 if let Some(body) = toks.get(i + 4..rules_end - 1) {
                     let def = Rc::new(rustmacro::read(body));
@@ -475,10 +545,14 @@ impl Reader<'_> {
                     let all = scope.macros.entry(name.to_string()).or_default();
                     // Bản khai sau thay bản trước, trừ khi nó chỉ có ở một cấu hình.
                     if cond == scope.cond {
-                        all.clear();
+                        all.iter_mut().for_each(|m| m.until = m.until.min(i));
+                        // Nhiều bản quá thì bỏ bản cũ nhất đã bị thay.
+                        if all.len() >= MAX_MACRO_DEFS {
+                            all.remove(0);
+                        }
                     }
                     if all.len() < MAX_MACRO_DEFS {
-                        all.push(Macro { exported, cond, def });
+                        all.push(Macro { exported, cond, def, at: i, until: usize::MAX });
                     }
                 }
             }
@@ -493,7 +567,7 @@ impl Reader<'_> {
                         // `gen! { type redis => 1 }` không khai kiểu nào.
                         let (home, call) = self.home();
                         if call.is_none() && home.is_none_or(|h| h == self.at()) || name.starts_with(char::is_uppercase) {
-                            self.declare(name, is_public(toks, before_qualifiers(toks, i)), cond, What::Type);
+                            self.declare(name, seen(toks, before_qualifiers(toks, i)), cond, What::Type);
                         }
                     }
                     i += 1;
@@ -511,8 +585,11 @@ impl Reader<'_> {
                         let cond = self.conds.and(here, own);
                         let target = UsePath { path: name.to_string(), rooted: true, external: true };
                         self.push(target.clone(), Written::Use, (i, toks[i].line), cond);
+                        if uses_macros(toks, i) {
+                            self.out.macro_crates.push((name.to_string(), cond));
+                        }
                         if let Some(bound) = bound.filter(|b| *b != "_") {
-                            self.declare(bound, is_public(toks, i), cond, What::Use(target));
+                            self.declare(bound, seen(toks, i), cond, What::Use(target));
                         }
                     }
                     i += 3;
@@ -536,7 +613,13 @@ impl Reader<'_> {
     }
 
     fn push(&mut self, target: UsePath, written: Written, (at, line): (usize, usize), cond: Cond) {
-        self.out.refs.push(PathRef { target, written, line, at, scope: self.at(), cond });
+        let space = match self.toks.get(at + 1).map(|t| &t.tok) {
+            Some(Tok::Punct('(')) if written == Written::Direct => Space::Call,
+            Some(Tok::Punct('!')) if matches!(self.toks.get(at + 2).map(|t| &t.tok), Some(Tok::Punct('(' | '[' | '{'))) => Space::Macro,
+            _ => Space::Any,
+        };
+        let body_of = self.rules.as_ref().filter(|(_, end)| at < *end).map(|(name, _)| Rc::clone(name));
+        self.out.refs.push(PathRef { at, space, body_of, ..PathRef::new(target, written, line, self.at(), cond) });
     }
 
     fn call(&mut self, word: &str, i: usize, here: Cond, macro_end: &mut usize) {
@@ -576,16 +659,23 @@ impl Reader<'_> {
         };
         let own = self.condition(i);
         let cond = self.conds.and(here, own);
-        let public = is_public(toks, i);
+        let seen = seen(toks, i);
         if is_punct(toks, after, '{') {
+            let inner = self.inner_condition(after + 1);
+            let cond = self.conds.and(cond, inner);
             let home = self.home();
             let outer = self.at();
+            let (files, _) = self.places(i);
             self.enter(Block::Module, cond, Some(&name), None);
             let inside = self.at();
-            self.out.scopes[inside].uses_macros |= inside != outer && uses_macros(toks, i);
+            if inside != outer {
+                let scope = &mut self.out.scopes[inside];
+                scope.uses_macros |= uses_macros(toks, i);
+                scope.path = files.into_iter().find(|(_, cond)| *cond != NEVER).map(|(path, _)| path);
+            }
             if inside != outer && cond != NEVER {
                 let at = home.0.unwrap_or(outer);
-                let decl = Decl { public, cond, call: home.1, what: What::Inline(inside) };
+                let decl = Decl { seen, cond, call: home.1, what: What::Inline(inside) };
                 self.out.scopes[at].decls.entry(name).or_default().push(decl);
             }
             return after + 1;
@@ -594,7 +684,7 @@ impl Reader<'_> {
             let (files, usual) = self.places(i);
             let uses_macros = uses_macros(toks, i);
             // `mod x;` không khai được trong thân hàm: khối ở đây là macro bọc ngoài.
-            self.declare(&name, public, cond, What::File { files, usual, uses_macros });
+            self.declare(&name, seen, cond, What::File { files, usual, uses_macros });
         }
         after
     }
@@ -630,7 +720,7 @@ impl Reader<'_> {
 
     fn use_item(&mut self, i: usize, here: Cond) -> usize {
         let toks = self.toks;
-        let public = is_public(toks, i);
+        let seen = seen(toks, i);
         let rooted = is_punct(toks, i + 1, ':') && is_punct(toks, i + 2, ':');
         let own = self.condition(i);
         let cond = self.conds.and(here, own);
@@ -652,13 +742,16 @@ impl Reader<'_> {
                 continue;
             }
             if leaf.glob {
-                if brings_modules(&target.path) {
-                    let (home, call) = self.home();
-                    let at = home.unwrap_or_else(|| self.at());
-                    self.out.scopes[at].globs.push(Glob { target, public, cond, call });
+                let (home, call) = self.home();
+                let at = home.unwrap_or_else(|| self.at());
+                let modules = brings_modules(&target.path);
+                let scope = &mut self.out.scopes[at];
+                if let Some(modules) = modules {
+                    let globs = if modules { &mut scope.globs } else { &mut scope.variants };
+                    globs.push(Glob { target, seen: seen.clone(), cond, call });
                 }
             } else if let Some(name) = leaf.name {
-                self.declare(&name, public, cond, What::Use(target));
+                self.declare(&name, seen.clone(), cond, What::Use(target));
             }
         }
         end

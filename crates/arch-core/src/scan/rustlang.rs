@@ -11,6 +11,7 @@
 //! bản đọc theo danh sách từng coi tên sau `as` là một thành viên, và quên tiền
 //! tố của ngoặc lồng.
 
+use super::rustitems::Seen;
 use super::lexer::{Tok, Token};
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -34,12 +35,12 @@ const PRIMITIVES: &[&str] = &[
 /// `#[rustfmt::skip]`, `#[allow(clippy::all)]`: tên công cụ, không phải crate.
 const TOOLS: &[&str] = &["rustfmt", "clippy", "rustdoc", "miri", "diagnostic"];
 
-/// `use a::*` này có thể đưa vào một tên module hay crate không. Thư viện chuẩn
-/// không có gì trùng tên crate ngoài; `use Kind::*` chỉ đưa vào biến thể.
-pub(super) fn brings_modules(glob: &str) -> bool {
+/// `use a::*` này có thể đưa vào một tên module hay crate không; `use Kind::*` chỉ đưa
+/// vào biến thể. `None`: thư viện chuẩn, không có gì trùng tên crate ngoài.
+pub(super) fn brings_modules(glob: &str) -> Option<bool> {
     let first = glob.split("::").next().unwrap_or_default();
     let last = glob.rsplit("::").next().unwrap_or_default();
-    !matches!(first, "std" | "core" | "alloc") && !last.starts_with(char::is_uppercase)
+    (!matches!(first, "std" | "core" | "alloc")).then(|| !last.starts_with(char::is_uppercase))
 }
 
 /// Gộp đường dẫn viết rời: `crate :: b`, `crate::/* c */b`. Lexer chỉ gộp khi
@@ -66,10 +67,14 @@ pub(crate) fn join_paths(toks: &[Token]) -> Cow<'_, [Token]> {
     while i < toks.len() {
         if split(i, out.last())
             && let Some(next) = next_word(toks, i + 2)
-            && let Some(Token { tok: Tok::Word(word), .. }) = out.last_mut()
+            && let Some(Token { tok: Tok::Word(word), line }) = out.last_mut()
         {
             word.push_str("::");
             word.push_str(next);
+            // `crate::$m::go`: chữ của thân macro không có dòng, chữ của lời gọi thì có.
+            if *line == 0 {
+                *line = toks[i + 2].line;
+            }
             i += 3;
             continue;
         }
@@ -239,14 +244,19 @@ pub(super) fn before_qualifiers(toks: &[Token], mut i: usize) -> usize {
     i
 }
 
-/// Câu ở `i` (`use`, `mod`) có `pub` hay `pub(…)` đứng trước không.
-pub(super) fn is_public(toks: &[Token], i: usize) -> bool {
+/// Ai thấy được thứ khai ở `i` (`use`, `mod`), theo `pub` hay `pub(…)` đứng trước.
+pub(super) fn seen(toks: &[Token], i: usize) -> Seen {
     if i >= 1 && next_word(toks, i - 1) == Some("pub") {
-        return true;
+        return Seen::All;
     }
-    i >= 1
-        && is_punct(toks, i - 1, ')')
-        && (2..=5).any(|n| i > n && is_punct(toks, i - n, '(') && next_word(toks, i - n - 1) == Some("pub"))
+    let open = (2..=5).find(|&n| i > n && is_punct(toks, i - n, '(') && next_word(toks, i - n - 1) == Some("pub"));
+    let Some(open) = open.filter(|_| is_punct(toks, i - 1, ')')).map(|n| i - n) else { return Seen::Here };
+    match next_word(toks, open + 1) {
+        Some("self") => Seen::Here,
+        Some("super") => Seen::Parent,
+        Some("in") => Seen::In(next_word(toks, open + 2).unwrap_or_default().to_string()),
+        _ => Seen::Crate,
+    }
 }
 
 /// Từ ở `i` có mở đầu một đường dẫn phụ thuộc không; nếu có thì gốc của nó đã
