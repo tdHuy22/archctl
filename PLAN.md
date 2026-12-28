@@ -5,16 +5,27 @@ Mô tả sản phẩm ở [README.md](README.md); file này chỉ ghi trạng th
 
 ## §0 Đang ở đâu, việc tiếp theo
 
-Cập nhật 2026-12-28. `origin/main` = `867bdf2`; bản vá bảy kiểu Rust ở `main` tại máy, chưa push. Số bản 0.1.2.
+Cập nhật 2026-12-28. `origin/main` = `c6518b6`. Số bản 0.1.2.
 
 ### Việc mở
 
-Xếp theo thứ tự nên làm. Chưa mục nào được duyệt để làm.
+Mục tiêu đang làm (bạn đặt 28/12/2026): vá hết giới hạn của phần Rust, và nghĩ cách cắt 80% mã mà chính xác, nhanh hơn.
 
-1. **CI chưa chạy đủ bộ đối chiếu với các bản vá Rust:** lần chạy 52197908894 (`867bdf2`) đỏ ở bước "bộ đo đổ được", do `bench/sabotage.py` phá nhầm một đường dẫn viết thẳng mà `oracle.py` không đòi, nên bước `oracle.py` sau đó bị bỏ qua. Đã sửa script; cần push để CI chạy lại. Xong khi: job "repo thật" xanh.
-2. **Cài bản mới:** `archctl` trong `PATH` còn là bản 21/12 (`290b58b`), nên hook để lọt `crate::b::g()`. Chờ bạn bảo.
-3. **Phát hành:** v0.1.2 là Latest và chưa có bản vá nào từ 26/12. Chờ bạn bảo.
-4. **Bảo vệ nhánh `main`:** repo công khai nên bật được, hiện chưa bật; CI đỏ không chặn được push. Bạn quyết.
+1. **CI của `c6518b6`:** lần chạy 52260503360, 4/5 job xanh, "repo thật" đang chạy. Xong khi: job đó xanh.
+2. **Giới hạn của phần Rust** (nhánh `feat/rust-crate-map`). Mỗi mục kết bằng: đã vá, `⚠`, hay không làm được kèm lý do.
+   1. File dùng chung cho nhiều crate trong một gói chỉ tính theo một crate (phần sót lớn nhất: 60 gói sinh sót 447 trong 1.011 chỗ dùng). Mở.
+   2. Đường dẫn trỏ về chính file đang viết rồi qua `use …::*`. Mở.
+   3. Trên 20.000 file `.rs` thì bỏ điều kiện `cfg`. Mở.
+   4. Bộ tách từ bỏ `'x'` và lifetime, nên lời gọi macro có thể khớp nhầm luật. Mở.
+   5. `mod` do macro sinh ra, file khác gọi bằng `crate::…`. Mở.
+   6. Macro của gói ngoài: không có mã để đọc, giữ `⚠`.
+   7. `#[macro_use]` trong `cfg_attr`, macro của module đặt bằng `#[path]`. Mở.
+   8. Ghép nhầm hai nhánh `cfg` không bao giờ cùng có. Mở.
+   9. Quét chậm hơn ở gói nhiều `cfg` (`libc` 1,6 lần, repo 2.000 file 1,2 lần). Mở.
+3. **Phương án cắt mã:** [.agent/plan/cut-codebase.md](.agent/plan/cut-codebase.md). Bỏ tính năng nào là bạn quyết.
+4. **Cài bản mới:** `archctl` trong `PATH` còn là bản 21/12 (`290b58b`), nên hook để lọt `crate::b::g()`. Chờ bạn bảo.
+5. **Phát hành:** v0.1.2 là Latest và chưa có bản vá nào từ 26/12. Chờ bạn bảo.
+6. **Bảo vệ nhánh `main`:** repo công khai nên bật được, hiện chưa bật; CI đỏ không chặn được push. Bạn quyết.
 
 Ý tưởng, chưa có kế hoạch: `describe` (mô tả bằng AI; thử tay ở `../archctl-describe-trial/RESULTS.md`), ghép lời gọi HTTP với endpoint, gợi ý gom component.
 
