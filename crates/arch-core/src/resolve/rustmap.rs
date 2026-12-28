@@ -128,20 +128,28 @@ struct Piece {
     scope: usize,
     /// Điều kiện của lời gọi, tính trong file.
     cond: Cond,
-    /// Lời gọi đã khai triển được: tên bọc trong nó thì lấy ở phần khai triển.
-    replaced: HashSet<usize>,
+    /// Lời gọi đã khai triển được, và ở điều kiện nào: tên bọc trong nó thì lấy ở phần
+    /// khai triển. Ngoài điều kiện ấy thì `m!` là macro khác, vd. `cfg_select!` của std.
+    replaced: HashMap<usize, Cond>,
     /// Lời gọi biết định nghĩa mà không khai triển được: tên bọc trong nó có thể khác.
     doubtful: HashSet<usize>,
 }
 
 impl Piece {
     fn plain(source: &Rc<RustFile>, scope: usize) -> Piece {
-        Piece { source: Rc::clone(source), scope, cond: ALWAYS, replaced: HashSet::new(), doubtful: HashSet::new() }
+        Piece { source: Rc::clone(source), scope, cond: ALWAYS, replaced: HashMap::new(), doubtful: HashSet::new() }
     }
 
     /// Thứ bọc trong lời gọi `call` có đúng như đã viết không.
     fn keeps(&self, call: Option<usize>) -> bool {
-        call.is_none_or(|c| !self.replaced.contains(&c) && !self.doubtful.contains(&c))
+        call.is_none_or(|c| !self.replaced.contains_key(&c) && !self.doubtful.contains(&c))
+    }
+
+    /// Điều kiện để thứ khai ở `cond`, bọc trong lời gọi `call`, đúng như đã viết.
+    fn written(&self, call: Option<usize>, cond: Cond, conds: &mut Conds) -> Cond {
+        let Some(taken) = call.and_then(|c| self.replaced.get(&c)) else { return cond };
+        let rest = conds.not(*taken);
+        conds.and(cond, rest)
     }
 }
 
@@ -495,10 +503,12 @@ impl Map<'_> {
                 .iter()
                 .flat_map(|(name, all)| all.iter().map(move |d| (name, d)))
                 .filter(|(_, d)| matches!(d.what, What::Inline(_) | What::File { .. }))
-                .filter(|(_, d)| d.call.is_none_or(|c| !piece.replaced.contains(&c)))
                 .collect();
             found.sort_by_key(|(name, _)| *name);
             for (name, decl) in found {
+                if piece.written(decl.call, decl.cond, &mut self.s.conds) == NEVER {
+                    continue;
+                }
                 out.extend(self.declared(m, name, piece, decl).into_iter().map(|(m, _)| m));
             }
         }
@@ -729,13 +739,13 @@ impl Map<'_> {
                 let defs = if depth < MAX_NESTED { self.macro_defs(m, &call.path) } else { Rc::default() };
                 let toks = self.tokens(m, &source);
                 let args = arguments(&toks, call.open);
-                let mut read = false;
+                let mut taken = NEVER;
                 for d in defs.iter() {
                     if args.len() > MAX_ARGS || out.all.len() >= MAX_PIECES {
                         break;
                     }
                     let Some(made) = self.read_expansion(m, d, args, &mut fuel, false) else { continue };
-                    read = true;
+                    taken = self.s.conds.or(taken, d.cond);
                     let s = &made.scopes[0];
                     let empty = s.decls.is_empty() && s.globs.is_empty() && s.calls.is_empty() && !s.open;
                     // Macro gọi trong phần khai triển nhận cả thứ mà macro ngoài đã ghép.
@@ -750,11 +760,15 @@ impl Map<'_> {
                     out.all.push(Piece { cond, ..Piece::plain(&made, 0) });
                     todo.push_back((out.all.len() - 1, depth + 1));
                 }
-                if read {
-                    out.all[at].replaced.insert(k);
+                if taken != NEVER {
+                    out.all[at].replaced.insert(k, taken);
+                }
+                let rest = self.s.conds.not(taken);
+                let cond = self.s.conds.and(cond, rest);
+                if taken != NEVER && self.when(m, cond) == NEVER {
                     continue;
                 }
-                if !defs.is_empty() {
+                if taken == NEVER && !defs.is_empty() {
                     out.all[at].doubtful.insert(k);
                     if at == 0 && defs.iter().any(|d| d.def.glues) {
                         out.unread.push(call.clone());
@@ -1087,11 +1101,12 @@ impl Map<'_> {
         let mut out = Vec::new();
         for piece in &pieces.all {
             for glob in &piece.source.scopes[piece.scope].globs {
-                if glob.call.is_some_and(|c| piece.replaced.contains(&c)) {
+                let local = piece.written(glob.call, glob.cond, &mut self.s.conds);
+                if local == NEVER {
                     continue;
                 }
                 let doubtful = glob.call.is_some_and(|c| piece.doubtful.contains(&c));
-                let local = self.s.conds.and(piece.cond, glob.cond);
+                let local = self.s.conds.and(piece.cond, local);
                 let cond = self.when(m, local);
                 for way in self.follow(m, &glob.target, cond, ask) {
                     let (to, guess) = match way.to {
@@ -1121,9 +1136,10 @@ impl Map<'_> {
             let scope = &piece.source.scopes[piece.scope];
             open |= scope.open;
             for decl in scope.decls.get(name).into_iter().flatten() {
-                let local = self.s.conds.and(piece.cond, decl.cond);
+                let local = piece.written(decl.call, decl.cond, &mut self.s.conds);
+                let local = self.s.conds.and(piece.cond, local);
                 let cond = self.when(m, local);
-                if cond == NEVER || outside && !decl.public || decl.call.is_some_and(|c| piece.replaced.contains(&c)) {
+                if cond == NEVER || outside && !decl.public {
                     continue;
                 }
                 if decl.call.is_some_and(|c| piece.doubtful.contains(&c)) {
@@ -1352,9 +1368,10 @@ impl Map<'_> {
             for decl in piece.source.scopes[piece.scope].decls.get(name).into_iter().flatten() {
                 // `use log::log;` tự đặt tên `log`: đoạn đầu vẫn là crate.
                 let itself = matches!(&decl.what, What::Use(p) if Some(p) == ask.own || !p.external && p.path.split("::").next() == Some(name));
-                let gone = decl.call.is_some_and(|c| piece.replaced.contains(&c) || piece.doubtful.contains(&c));
+                let gone = decl.call.is_some_and(|c| piece.doubtful.contains(&c));
                 if !itself && !gone && !matches!(decl.what, What::Value) {
-                    let local = self.s.conds.and(piece.cond, decl.cond);
+                    let local = piece.written(decl.call, decl.cond, &mut self.s.conds);
+                    let local = self.s.conds.and(piece.cond, local);
                     let when = self.when(m, local);
                     covered = self.s.conds.or(covered, when);
                 }
@@ -1516,7 +1533,8 @@ impl Map<'_> {
             let child = |t: ModId| self.s.modules[t].parent == Some(m) && *self.s.modules[t].name == *segment;
             let to = match b.to {
                 To::Item(t, _) if child(t) => b.to,
-                To::Item(..) | To::Crate(_, Part::Upper) if front => To::Item(m, false),
+                To::Item(_, value) if front => To::Item(m, value),
+                To::Crate(_, Part::Upper) if front => To::Item(m, false),
                 To::Crate(_, Part::Lower) if front && last => To::Item(m, false),
                 to => to,
             };
@@ -1655,7 +1673,7 @@ impl Map<'_> {
                 let pieces = self.pieces(at, false);
                 for made in &pieces.glued {
                     let calls = &made.source.scopes[0].calls;
-                    let replaced = made.piece.into_iter().flat_map(|p| &pieces.all[p].replaced);
+                    let replaced = made.piece.into_iter().flat_map(|p| pieces.all[p].replaced.keys());
                     let opened = replaced.map(|&k| calls[k].open).collect();
                     let env = Rc::new(Env { source: Rc::clone(&made.source), up: None });
                     self.glued_in(at, &env, 1, opened, &mut fuel, &mut found);
