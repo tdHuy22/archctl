@@ -405,15 +405,32 @@ def sabotage_scan(rep: dict, mode: str):
                        if mode.startswith(p))
     kind = mode[len(prefix):]
     for f in rep["files"]:
-        if f["file"].endswith(ext) and f["imports"]:
-            imports = f["imports"]
-            if kind == "drop":
-                imports.pop(0)
-            elif kind == "line":
-                imports[0]["line"] += 1
-            elif kind == "extra":
-                imports.append({**imports[0], "spec": "khong_co_that"})
-            return
+        if not f["file"].endswith(ext) or not f["imports"]:
+            continue
+        imports = f["imports"]
+        at = first_use(rep, f) if ext == ".rs" else 0
+        if at is None:
+            continue
+        if kind == "drop":
+            imports.pop(at)
+        elif kind == "line":
+            imports[at]["line"] += 1
+        elif kind == "extra":
+            imports.append({**imports[at], "spec": "khong_co_that"})
+        return
+
+
+def first_use(rep: dict, f: dict):
+    """Vị trí của câu `use` đầu tiên trong một file Rust. Import đầu tiên có thể là một
+    đường dẫn viết thẳng (`std::env::var(…)` ở `build.rs`), thứ mà `oracle.py` không
+    đòi phải có, nên phá nó thì không có gì để bắt."""
+    try:
+        lines = (Path(rep["root"]) / f["file"]).read_text(errors="replace").splitlines()
+    except OSError:
+        return None
+    is_use = re.compile(r"\s*(pub(\([^)]*\))?\s+)?use\s")
+    return next((k for k, i in enumerate(f["imports"])
+                 if i["line"] <= len(lines) and is_use.match(lines[i["line"] - 1])), None)
 
 
 def sabotage_queues(rep: dict, mode: str):
