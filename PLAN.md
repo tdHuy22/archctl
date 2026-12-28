@@ -11,17 +11,8 @@ Cập nhật 2026-12-28. `origin/main` = `c6518b6`. Số bản 0.1.2.
 
 Mục tiêu đang làm (bạn đặt 28/12/2026): vá hết giới hạn của phần Rust, và nghĩ cách cắt 80% mã mà chính xác, nhanh hơn.
 
-1. **CI của `c6518b6`:** lần chạy 52260503360, 4/5 job xanh, "repo thật" đang chạy. Xong khi: job đó xanh.
-2. **Giới hạn của phần Rust** (nhánh `feat/rust-crate-map`). Mỗi mục kết bằng: đã vá, `⚠`, hay không làm được kèm lý do.
-   1. File dùng chung cho nhiều crate trong một gói chỉ tính theo một crate (phần sót lớn nhất: 60 gói sinh sót 447 trong 1.011 chỗ dùng). Mở.
-   2. Đường dẫn trỏ về chính file đang viết rồi qua `use …::*`. Mở.
-   3. Trên 20.000 file `.rs` thì bỏ điều kiện `cfg`. Mở.
-   4. Bộ tách từ bỏ `'x'` và lifetime, nên lời gọi macro có thể khớp nhầm luật. Mở.
-   5. `mod` do macro sinh ra, file khác gọi bằng `crate::…`. Mở.
-   6. Macro của gói ngoài: không có mã để đọc, giữ `⚠`.
-   7. `#[macro_use]` trong `cfg_attr`, macro của module đặt bằng `#[path]`. Mở.
-   8. Ghép nhầm hai nhánh `cfg` không bao giờ cùng có. Mở.
-   9. Quét chậm hơn ở gói nhiều `cfg` (`libc` 1,6 lần, repo 2.000 file 1,2 lần). Mở.
+1. **CI đỏ ở `c6518b6`** (lần chạy 52260503360): 4/5 job xanh, "repo thật" đỏ ở một chỗ trong vllm, do `syn` trả về token thô chứ không phải archctl đọc sai. Đã sửa `bench/oracle.py` (`994ba3c`). Xong khi: push rồi job đó xanh; push chờ bạn bảo.
+2. **Giới hạn của phần Rust:** đã vá hết trừ hai chỗ không quyết định được, xem mục đầu của "Đã xong" và [docs/check.md](docs/check.md).
 3. **Phương án cắt mã:** [.agent/plan/cut-codebase.md](.agent/plan/cut-codebase.md). Bỏ tính năng nào là bạn quyết.
 4. **Cài bản mới:** `archctl` trong `PATH` còn là bản 21/12 (`290b58b`), nên hook để lọt `crate::b::g()`. Chờ bạn bảo.
 5. **Phát hành:** v0.1.2 là Latest và chưa có bản vá nào từ 26/12. Chờ bạn bảo.
@@ -36,6 +27,9 @@ Mục tiêu đang làm (bạn đặt 28/12/2026): vá hết giới hạn của p
 - Hook agent-stack đọc nhầm `cargo test -p archctl --test serve` thành `archctl serve` (`pretool_guard.py` `check_arch_argv`); dùng `cargo test --workspace` thay.
 
 ### Đã xong, có bằng chứng
+
+- **Phần Rust đọc theo bản đồ module của từng crate (28/12/2026, bạn đặt mục tiêu "vá hết").** Bỏ cách tra từng file; mỗi crate một cây module sau khi khai triển macro, mỗi tên một tập đích kèm điều kiện `cfg`. `resolve/rustmap.rs`, `scan/rustitems.rs`, `scan/rustcfg.rs`. Test: `crates/arch-core/tests/rustmap.rs` (@@OLD@@). Đã vá: file dùng chung nhiều crate, đường dẫn về chính file rồi qua glob, trần 20.000 file, `'x'` và lifetime trong macro, `mod` và `super::` do macro ở file khác sinh ra, `#[macro_use]` trong `cfg_attr`, ghép nhầm nhánh `cfg`, quét chậm. Không quyết định được: macro của gói ngoài (`⚠`), và hai cờ tự đặt có loại trừ nhau hay không.
+@@NUM@@
 
 - **Vá bảy kiểu Rust còn bỏ sót hay báo nhầm (28/12/2026):** glob ở gốc crate, `#[path]`, `mod k { pub use …; }`, macro trong repo ghép tên crate, `"""` trong `Cargo.toml`, nhánh `cfg` không bao giờ có hay loại trừ nhau, module do macro gói ngoài sinh ra. Test: `crates/arch-core/tests/check.rs`; giới hạn còn lại: [docs/check.md](docs/check.md). So với `rustc` trên 190 crate sinh ngẫu nhiên (13.980 chỗ dùng): bản `867bdf2` sót 71, bản này sót 7, báo nhầm 3 (bản cũ 5); 5 trong 7 chỗ sót đó bản cũ có báo, nhờ tra nhầm file mẹ: đường dẫn trỏ về chính file đang viết rồi qua glob. 300 gói sinh có nhiều crate dùng chung file: sót mới 1, ở file ba crate cùng đặt. Bốn lượt soát ngữ cảnh mới tìm ra 13 lỗi chặn trong chính bản vá, đã sửa kèm test. Quét chậm hơn ở gói nhiều `cfg` (`libc` khoảng 1,6 lần, repo 2.000 file khoảng 1,2 lần). Đổi hành vi: `ext::gen! { redis }` rồi `redis::f()` giờ là `⚠` (thoát 0 khi không có `--strict`), không còn là vi phạm.
 

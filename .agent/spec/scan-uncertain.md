@@ -19,7 +19,9 @@ Bộ quét không được im lặng khi nó không biết. Mỗi chỗ từng g
 | Macro trong repo nhận `redis` rồi viết `redis::open()` | im lặng | phụ thuộc ở dòng gọi macro; quá trần thì cảnh báo |
 | Macro của gói ngoài nhận `redis`, `Cargo.toml` khai `redis`, rồi `redis::f()` | báo là crate | cảnh báo: có thể là `mod redis` do macro sinh |
 | `#[cfg(any())] use a as k;`, hai nhánh `x` và `not(x)` nối nhau | tính cả | bỏ nhánh không bao giờ có |
-| `use crate::sys::Conn` viết trong `sys/unix.rs`, `sys` đặt ở hai file theo `cfg` | một file, có thể sai nhánh | chỉ nhánh có mặt cùng file đó; không chắc file chỉ khai ở một chỗ trong một crate thì tính cả hai |
+| `use crate::sys::Conn` viết trong `sys/unix.rs`, `sys` đặt ở hai file theo `cfg` | một file, có thể sai nhánh | chỉ nhánh có mặt cùng file đó |
+| File đặt ở nhiều crate viết `crate::api` | một crate | mọi crate chứa nó |
+| `mod` hay `super::x::f()` do macro khai ở file khác sinh ra | `⚠`, hay tính cho file khai macro | file thật, tính cho file gọi macro |
 | Đích chỉ có khi `cfg(test)`, gọi từ crate khác trong gói | tính cả | bỏ: thư viện mà crate khác dùng không có `cfg(test)` |
 | `package = """redis"""` | im lặng | tên gói |
 | Template, chú thích JS không có chỗ đóng | im lặng | cảnh báo, kèm dòng |
@@ -33,15 +35,14 @@ dòng cảnh báo mới. Cách tắt đúng: viết rõ `use ::tên;` hay `use g
 
 - Không đọc `~/.cargo/registry`: kết quả không được khác nhau giữa các máy.
 - Không thêm dependency; mã đối kháng chạy theo độ dài file. Khai triển macro có
-  trần bước cho mỗi file (`FILE_FUEL`) và cả lần quét (`REPO_FUEL`), hết thì coi là không đọc được.
+  trần bước cho mỗi file (`FILE_FUEL`), hết thì coi là không đọc được.
 - `#[path]` chỉ trỏ tới file trong repo: chuẩn hóa bằng chữ, vượt gốc repo hay đường
   dẫn tuyệt đối thì bỏ. Không đọc nội dung nào khác ngoài mã Rust ở đó.
 - Bỏ một cặp nhánh `cfg` chỉ khi chắc chắn chúng không cùng có, và chỉ trong một
   crate: `feature`, `test` khác nhau theo crate.
-- Ngoài phạm vi: `mod` do macro sinh ra mà file khác gọi bằng `crate::…`.
 - JS/TS: không mất import nào so với bản trước trên bộ repo ở máy.
 
 ## Check
 
-`cargo test -p arch-core --test check --test scan --test resolve`, và so bản cũ
+`cargo test -p arch-core --test rustmap --test check --test scan --test resolve`, và so bản cũ
 với bản mới bằng `scan --json` trên các repo ở máy.
