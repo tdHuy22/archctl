@@ -1385,12 +1385,15 @@ impl Map<'_> {
         let unsure = Way { to: To::Unsure(name.into()), cond: rest, guess: false };
         let outer = self.external(m, name, rest);
         let real = out.iter().any(|w| !w.to.is_vague());
+        // `#[cfg(test)] extern crate std;`: ở cấu hình nào thì `std` cũng chỉ là crate đó.
+        let itself = !out.is_empty() && out.iter().all(|w| matches!(&w.to, To::Crate(c, _) if **c == *name));
         if known {
-            if ask.line || covered == NEVER || self.stands_in(covered, name) {
+            if ask.line || covered == NEVER || itself || self.stands_in(covered, name) {
                 if made { out.push(unsure) } else { out.extend(outer) }
+            } else if self.off(rest, name) {
             } else if !globbed {
                 out.push(unsure);
-            } else if !self.off(rest, name) {
+            } else {
                 out.extend(outer);
             }
         } else if covered != NEVER {
@@ -1441,7 +1444,7 @@ impl Map<'_> {
                         next.push(Way { to: To::Module(up), ..way });
                     }
                     To::Module(_) if segment == "self" => next.push(way),
-                    To::Module(m) => self.step(m, segment, last, report && last, &way, ask, &mut next),
+                    To::Module(m) => self.step(m, segment, last, report, &way, ask, &mut next),
                     To::Crate(name, _) => {
                         let part = if segment.starts_with(char::is_uppercase) { Part::Upper } else { Part::Lower };
                         next.push(Way { to: To::Crate(name, part), ..way });
@@ -1479,14 +1482,21 @@ impl Map<'_> {
                 To::Item(t, _) if child(t) => b.to,
                 To::Item(..) | To::Crate(_, Part::Upper) if front => To::Item(m, false),
                 To::Crate(_, Part::Lower) if front && last => To::Item(m, false),
-                To::Module(t) if front && report && self.s.modules[t].parent != Some(m) => To::Item(m, false),
-                To::Crate(..) if front && report => To::Item(m, false),
                 to => to,
             };
-            let new = Way { to, cond, guess: way.guess || b.guess };
+            let guess = way.guess || b.guess;
+            // `crate::k::net::x` với `pub use crate::net;` trong `k.rs`: cả `k` lẫn `net::x`.
+            let passed = match to {
+                To::Module(t) => front && report && self.s.modules[t].parent != Some(m),
+                To::Crate(..) => front && report,
+                _ => false,
+            };
             found = true;
-            if !next.contains(&new) {
-                next.push(new);
+            for to in passed.then_some(To::Item(m, false)).into_iter().chain((!passed || !last).then_some(to)) {
+                let new = Way { to, cond, guess };
+                if !next.contains(&new) {
+                    next.push(new);
+                }
             }
         }
         // `foo::gen!` với `#[macro_export] macro_rules! gen` ở một file khác của `foo`.
