@@ -1192,12 +1192,33 @@ fn rust_khai_trien_macro_khong_treo() {
         "macro_rules! g {{ ($a:literal $($n:ident)*) => {{ $( #[cfg(feature = $a)] mod $n {{}} )* }} }}\n{}",
         format!("g! {{ \"{}\" {} }}\n", "x".repeat(100_000), "q ".repeat(4_000)).repeat(20)
     );
+    // Mỗi tầng sinh một `mod` gọi lại chính nó: chia ngân sách không khéo thì nhân đôi mãi.
+    let double = "macro_rules! g { ($($b:tt)*) => { mod a { g! { $($b)* } } g! { $($b)* } } }\ng! { x }\n".to_string();
     let t = testclock::Clock::start();
-    for a in [nested, arms, wide, same, used, copies, empty, names, hidden, text] {
+    for a in [nested, arms, wide, same, used, copies, empty, names, hidden, text, double] {
         let a = format!("{a}{tail}");
         let files = [("Cargo.toml", "[package]\nname = \"app\"\nedition = \"2021\"\n"), ("src/lib.rs", "mod a;\n"), ("src/a.rs", a.as_str())];
         vi_pham("rust-macro-treo", &files, law);
     }
+    assert!(t.elapsed().as_secs() < 20, "{:?}", t.elapsed());
+}
+
+/// Gốc crate gom hàng trăm module, module nào cũng `pub use crate::*`: khi chưa biết tên nào
+/// ở module nào thì hỏi một tên là hỏi mọi module.
+#[test]
+fn rust_module_glob_lan_nhau_khong_treo() {
+    let n = 460;
+    let mut files = vec![("Cargo.toml".to_string(), "[package]\nname = \"app\"\nedition = \"2021\"\n".to_string())];
+    let lib = (0..n).map(|i| format!("mod g{i};\n#[cfg(c{i})] pub use g{i}::*;\n")).collect::<String>();
+    files.push(("src/lib.rs".into(), format!("mod a;\n{lib}")));
+    files.push(("src/a.rs".into(), (0..n).step_by(10).map(|i| format!("use crate::X{i};\n")).collect()));
+    files.extend((0..n).map(|i| (format!("src/g{i}.rs"), format!("pub use crate::*;\npub struct X{i};\n"))));
+    let files: Vec<(&str, &str)> = files.iter().map(|(f, t)| (f.as_str(), t.as_str())).collect();
+    let law = "component A at src/a.rs @human #accepted\n\
+               component G at src/g*.rs @human #accepted\n\
+               deny A -> G @human #accepted\n";
+    let t = testclock::Clock::start();
+    assert_eq!(vi_pham("rust-glob-lan-nhau", &files, law).len(), n / 10);
     assert!(t.elapsed().as_secs() < 20, "{:?}", t.elapsed());
 }
 

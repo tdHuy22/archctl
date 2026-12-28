@@ -9,7 +9,7 @@ Hiện kiểm **luật phụ thuộc giữa component** cho năm ngôn ngữ.
 | TypeScript, JavaScript | `.ts .tsx .mts .cts .js .jsx .mjs .cjs`, `.vue` (chỉ phần `<script>`) | `import`, `import type`, `import { type A, b }`, `export … from`, `import x = require()`, `require()`, `import()` | tương đối, `index.*`, `.js`→`.ts`, alias `paths` trong tsconfig, **gói anh em trong workspace npm** |
 | Python | `.py .pyi`, Cython `.pyx .pxd .pxi`, notebook `.ipynb` (chỉ ô code) | `import a.b`, `import a as b, c`, `from .x import y`, `cimport`, `from x cimport y` | tương đối theo số dấu chấm; tuyệt đối thử gốc repo và **mọi thư mục có `pyproject.toml`, `setup.py`, `setup.cfg`, `manage.py`** (cùng `src/`, `lib/` của chúng), package chứa file gọi trước; **gói không gian tên (PEP 420)**; `from pkg import sub` với `sub` là module con thì đích là **cả `pkg` lẫn `pkg/sub`** |
 | C, C++ | `.c .h .cc .cpp .cxx .hpp .hh .hxx .inl`, CUDA `.cu .cuh` | `#include "x"`, `#include <x>` | **thư mục `-I` đọc từ build**; `"…"` ưu tiên thư mục file gọi; không có build thì khớp tên **duy nhất** trong repo |
-| Rust | `.rs` | `use`, `pub use`, cây `use a::{b::{c, d as e}, self}`, `use {a, b}`, `extern crate`; **đường dẫn viết thẳng** `crate::a::f()`, `super::T`, `serde_json::json!` | theo cây module; **gốc crate của từng file** (thư viện, binary, test, đường dẫn khai trong `Cargo.toml`); nhìn xuyên re-export ở gốc; các crate anh em trong workspace |
+| Rust | `.rs` | `use`, `pub use`, cây `use a::{b::{c, d as e}, self}`, `use {a, b}`, `extern crate`; **đường dẫn viết thẳng** `crate::a::f()`, `super::T`, `serde_json::json!` | theo cây module của từng crate, sau khi khai triển `macro_rules!`; **gốc crate của từng file** (thư viện, binary, test, đường dẫn khai trong `Cargo.toml`); nhìn xuyên re-export ở gốc; các crate anh em trong workspace |
 | Go | `.go` | `import "x"`, khối `import ( … )` | đọc `module` trong mọi `go.mod` tới độ sâu 4 (trừ `testdata/`, `vendor/`, thư mục ẩn) để tách nội bộ với bên ngoài; module dài nhất thắng |
 | Java | `.java` | `import a.b.C;`, `import a.b.*;`, `import static a.b.C.m;`; **lớp dùng không qua import**: tên đầy đủ viết trong mã (`com.acme.Util.f()`, kể cả viết tách dòng) và tên trần của lớp cùng package (package tách đôi giữa hai module) | file `a/b/C.java` **khai đúng `package a.b;`** dưới gốc nguồn bất kỳ (`src/main/java`, `src`, …); `a.b.*` là thư mục của package; có ở nhiều module thì ưu tiên module của file gọi, gốc test của module khác chỉ khi không còn bản nào khác, các bản cùng một component (biến thể `src/debug`, `src/release`) là một đích, vẫn nhiều thì báo chưa phân giải; không có trong repo là gói ngoài, `external` khớp theo tiền tố package (`external Guava at com.google.common`). Tên trần thử lớp cùng package rồi từng `import p.*` (JLS 6.4.1); `\uXXXX` được giải trước như javac. Tham chiếu không qua import thành cạnh khi ra file trong repo, hay khi tên đầy đủ khớp `external`; ra nhiều module thì báo như import. Không thấy: `Class.forName("…")` và reflection |
 
@@ -347,14 +347,22 @@ là một item ở **gốc crate**. Đích của nó là nơi item đó được
 viết thẳng trong `lib.rs` thì là `lib.rs`; do `lib.rs` nhập vào bằng `use`
 (`pub use error::Error`) thì là `error.rs`. Không nhìn xuyên thì `lib.rs`
 thành chỗ rửa phụ thuộc: `deny Scan -> Model` lách được bằng `use
-crate::Document`, vì `Document` đi qua `lib.rs`.
+crate::Document`, vì `Document` đi qua `lib.rs`. Crate anh em trong workspace cũng
+vậy: `use b::Root;` với `Root` viết trong `b/src/lib.rs` ra `b/src/lib.rs`, và macro
+`#[macro_export]` ra file khai nó.
+
+Nhập lại ở một module khác gốc crate thì là quyết định của module đó, nên đích là nó:
+`use crate::facade::X;` với `pub use crate::net::X;` trong `facade.rs` là phụ thuộc tới
+`facade.rs`. Viết đường dẫn đi xuyên qua nó (`crate::facade::net::http::get()`) thì tính cả
+`facade.rs` lẫn `net/http.rs`.
 
 Gốc crate thì tuỳ file. Mỗi binary trong `src/bin/`, mỗi test tích hợp, mỗi ví
 dụ là một crate riêng, và `crate::` trong đó trỏ về gốc của chính nó, không
 phải thư viện cùng gói. Đường dẫn khai trong `Cargo.toml` (`[lib]`, `[[bin]]`,
 `[[test]]`…) cũng là gốc: ripgrep đặt binary chính ở `crates/core/main.rs`,
-và gói đó không có `src/` nào. File dùng chung cho nhiều crate — `tests/common/`
-— thì không biết là crate nào, nên không đoán.
+và gói đó không có `src/` nào. File đặt ở nhiều crate (`tests/common/`, hay `mod x;`
+trong cả `lib.rs` lẫn `main.rs`) thì tính theo từng crate chứa nó, và mọi đích đều là
+phụ thuộc.
 
 Trước đây cả ba đều trượt im lặng: `crate::X` với `X` ở gốc ra "không có
 cạnh", không cảnh báo. Ở năm repo Rust của bộ đo có khoảng 470 câu `use` như
@@ -375,7 +383,7 @@ chỗ như vậy. Luật đọc:
 | `net::http::f()` sau `use crate::net` | `crate::net::http::f`; cùng đích với câu `use` thì không báo lần hai |
 | `$crate::b::f()` trong `macro_rules!` | `crate::b::f` |
 | `net::http::f()` sau `use crate::*` | tìm `net` trong module mà glob trỏ tới, theo cả glob của module đó; tên riêng tư chỉ module con thấy |
-| `use net::http;` sau `use crate::net;` hay `mod net;` | thêm `crate::net::http`, bên cạnh đường dẫn như được viết |
+| `use net::http;` sau `use crate::net;` hay `mod net;` | `crate::net::http` |
 | `::b::f()` | crate `b`; edition 2015 mà không có crate đó thì là module `b` ở gốc |
 | `crate :: b :: f()`, `crate::/* c */b` | như khi viết liền |
 | `a::b`, `a` không có ở đâu trong những chỗ trên | crate `a`, dù `Cargo.toml` không khai đúng tên: `md-5` gọi là `md5` |
@@ -418,12 +426,12 @@ macro và tên ghép bằng `paste!`. Tên macro tìm ở module này hay module
 qua `#[macro_use] mod`, rồi theo đúng đường dẫn đã viết: `foo::gen!`, `use
 crate::t::gen;` và mọi `pub use` trên đường đi. `pub use foo::gen;` là macro của
 `foo`, dù crate này có một `gen` khác; một `gen` riêng tư ở file khác cũng không
-phải nó. Khác rustc: không xét thứ tự viết, không đọc `#[macro_use]` nằm trong
-`cfg_attr`, và không thấy macro của module đặt bằng `#[path]`; ở hai chỗ sau, macro
-tính như của gói ngoài. Khai triển ra `mod redis` thì `redis::f()` là
+phải nó. Macro khai hai lần theo `cfg` thì mỗi cấu hình một bản; cấu hình không có bản
+nào thì lời gọi là của macro khác, và thứ bọc trong nó được đọc như đã viết. Khác rustc:
+không xét thứ tự viết. Khai triển ra `mod redis` thì `redis::f()` là
 module; không ra thì `redis` là crate. Macro không có định nghĩa trong repo
 (macro của gói ngoài, proc macro), lời gọi dài hơn 4.096 token, hay khai triển
-quá trần bước (1 triệu mỗi file, 10 triệu mỗi lần quét), thì:
+quá trần bước (1 triệu mỗi file), thì:
 
 - `Cargo.toml` khai `redis`, và `redis` đứng ở chỗ của một tên trong lời gọi
   (`ext::gen! { redis }`): `redis::f()` trong thân hàm là `⚠ CHƯA PHÂN GIẢI`, vì có
@@ -432,16 +440,12 @@ quá trần bước (1 triệu mỗi file, 10 triệu mỗi lần quét), thì:
 - Không khai, mà lời gọi có viết tên đó hay một phần của nó: `⚠ CHƯA PHÂN GIẢI`,
   khi có luật cấm `external` trùng tên.
 
-Trần của cả lần quét chỉ mã cố tình mới chạm tới; chạm rồi thì các file quét sau
-cũng tính theo hai cách trên.
-
 Đường dẫn mà macro ghép từ tham số cũng được đọc, ở tầng module lẫn trong thân
 hàm: `gen!(redis)` với `$n::open()` trong thân `gen!` là phụ thuộc tới `redis`, tính ở
 dòng viết chữ `redis`. Có định nghĩa mà không khai triển được lời gọi đó thì
 `⚠ CHƯA PHÂN GIẢI` cho tên gói đã khai. Macro của gói ngoài thì không biết nó ghép gì,
-và không báo. Bộ tách từ bỏ ký tự `'x'` và lifetime, nên lời gọi có chúng đôi khi khớp
-nhầm một luật khác của macro. Cũng không đọc: `mod` do macro sinh ra nhưng file khác gọi tới bằng
-`crate::…`.
+và không báo. `super::…` và `self::…` viết trong thân một macro thì tính từ chỗ gọi: file
+gọi có phụ thuộc đó, không phải file khai macro.
 
 Viết rõ `use ::redis;` (crate) hay `use gói::redis;` thì hết cảnh báo.
 
@@ -652,36 +656,20 @@ cảnh báo: mọi import tuyệt đối thành gói bên thứ ba.
 - **Bộ quét không phải parser đầy đủ.** Nhận regex bằng suy đoán theo token
   đứng trước, như các bộ minify. Nếu độ chính xác không đủ, thay `scan/` bằng
   tree-sitter — ranh giới module đã được đặt sẵn cho việc đó.
-- **Rust: vài đường đi qua gốc crate vẫn dừng ở file gốc.** `pub use
-  self::types::*` ở `lib.rs` được lần tới file khai tên đó. Còn trỏ về `lib.rs`:
-  macro `#[macro_export]`, và tên do macro sinh ra (`s! { pub struct Y { … } }`).
-- **Rust: `#[path = "…"]`** được đọc, cả trong `cfg_attr`; đường dẫn tuyệt đối hay ra
-  ngoài repo thì bỏ. Một file đặt ở hai nơi thì điều kiện `cfg` dẫn tới nó bị
-  bỏ, nên có thể tính thừa nhánh; `crate` và `super` thì tính theo một nơi: crate có thư
-  mục chứa nó trước. File mà cả thư viện lẫn binary đặt bằng `#[path]` vì vậy có thể sót
-  đích của crate kia. Hai hàm
-  trong một file cùng khai `mod t` bằng hai `#[path]` khác nhau thì tính cả hai.
-- **Rust: đường dẫn trỏ về chính file đang viết**, như `crate::a::c::f::W` trong `a/c.rs`
-  với `mod f { pub use crate::a::*; }`, thì không lần tiếp: chỉ câu `use` trong `f` là phụ
-  thuộc.
-- **Rust: tên trung gian.** `use crate::prelude::api; use api::x::Y;` được lần tới
-  `api/x.rs`. Chỗ không lần được (`include!`, macro sinh ra tên,
-  hơn 256 module cho một đường dẫn hay 1 triệu bước cho cả lần quét) thì tra theo tên từ gốc crate: `api::x` ra
-  `src/api/x.rs`. Vì vậy có thể báo nhầm khi `api` ở đó thật ra là module khác,
-  như một mock. Tên khai trong một nhánh của `cfg_if!` cũng được dùng cho nhánh
-  khác của cùng macro.
+- **Rust: macro của gói ngoài.** archctl không có định nghĩa của nó, nên thứ nó sinh ra
+  chỉ được nói là không chắc (`⚠`), theo các quy tắc ở [mục Macro](#đường-dẫn-viết-thẳng-không-qua-use).
+  `include!` một file do `build.rs` sinh ra cũng vậy.
+- **Rust: `#[path = "…"]`** tuyệt đối hay ra ngoài repo thì dừng ở file khai nó.
 - **Rust: một tên trỏ nhiều nơi theo `cfg` thì tính hết.** Với `#[cfg(unix)] use
   crate::sys as k; #[cfg(windows)] use ::winapi as k;`, `k::x::f()` là phụ thuộc tới cả
   `sys/x.rs` lẫn crate `winapi`, kể cả khi `k` khai ở file khác rồi được re-export.
-  Tổ hợp chắc chắn không bao giờ cùng biên dịch thì bỏ: `any()`, `a` với `not(a)`,
-  `unix` với `windows`, hai giá trị khác nhau của `target_os`, nhánh trước với nhánh sau
-  của một `cfg_if!`. Điều kiện của `mod` dẫn tới file cũng kể: file trong `sys/unix/`
-  không bao giờ thấy `sys/windows/`. Crate mà crate khác dùng không có `cfg(test)`. Trong
-  repo hơn 20.000 file `.rs` thì điều kiện đó bị bỏ. Ngoài ra archctl không suy luận, nên hai cờ tự đặt
-  (`libc`, `linux_raw`) coi như có thể cùng bật. Giữ tối đa 33 nhánh cho một tên
-  và 64 đường dẫn cho một chỗ dùng, và dừng đi theo nhánh khác khi một file đã tốn
-  200.000 bước tra (cỡ nghìn câu `use` tên như thế, qua module gom hàng chục glob); quá số
-  đó thì phần thừa không được báo.
+  Tổ hợp chắc chắn không bao giờ cùng biên dịch thì bỏ: `any()`, `a` với `not(a)`, hai
+  giá trị khác nhau của `target_os`, `target_arch`…, HĐH với họ và hãng của nó (theo
+  `rustc --print cfg`: `target_os = "ios"` không đi cùng `windows`), nhánh trước với nhánh
+  sau của một `cfg_if!`. Điều kiện của `mod` dẫn tới file cũng kể: file trong `sys/unix/`
+  không bao giờ thấy `sys/windows/`. Crate mà crate khác dùng không có `cfg(test)`. Ngoài
+  ra archctl không suy luận, nên hai cờ tự đặt (`libc`, `linux_raw`) coi như có thể cùng
+  bật. Giữ tối đa 256 đích cho một tên.
 
 ## Phạm vi quét
 
