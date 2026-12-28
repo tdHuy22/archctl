@@ -1,9 +1,10 @@
-//! Tiện ích nền: đọc file cấu hình của repo có trần, bỏ BOM, băm SHA-256.
+//! Tiện ích nền: tìm gốc dự án, đọc file cấu hình có trần, ghi file nguyên tử, bỏ BOM,
+//! băm SHA-256.
 //!
 //! Không biết gì về luật hay bộ quét, nên mọi phần đều được dùng. `lib.rs` nêu
 //! lại các hàm này ở gốc crate (`arch_core::strip_bom`…).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const IGNORE_FILE: &str = ".arch/.archignore";
 
@@ -54,6 +55,90 @@ pub fn read_ignores(root: &Path) -> Vec<String> {
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .map(str::to_string)
         .collect()
+}
+
+/// Đường dẫn file luật, tính từ gốc dự án.
+pub const ARCH_FILE: &str = ".arch/system.arch";
+
+/// Ghi file một cách nguyên tử: ra file tạm cùng thư mục, rồi đổi tên.
+///
+/// `fs::write` cắt file về rỗng trước khi ghi nội dung mới. Ai đọc đúng khoảng
+/// giữa đó sẽ thấy một file luật rỗng hoặc dở dang — và "ai đó" ở đây là agent
+/// đang chạy `archctl check`, hay `archctl serve` đang theo dõi file, hay một
+/// lệnh `archctl` khác chạy song song. Đổi tên trong cùng một hệ thống file là
+/// thao tác nguyên tử, nên người đọc chỉ thấy bản cũ hoặc bản mới.
+///
+/// File tạm mang số hiệu tiến trình và thời điểm, để hai tiến trình ghi cùng
+/// lúc không giẫm lên file tạm của nhau.
+pub fn write_atomic(path: &Path, body: &str) -> std::io::Result<()> {
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let stem = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    let tmp = dir.join(format!(".{stem}.{}.{nanos}.tmp", std::process::id()));
+    std::fs::write(&tmp, body)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// Tìm gốc dự án: thư mục gần nhất đi lên có chứa `.arch/system.arch`.
+///
+/// Dừng ở ranh giới tin cậy, vì `verify` chạy lệnh trong file luật tìm được:
+/// không đi lên quá gốc repo git (thư mục có `.git`), và chỉ nhận file luật ở
+/// thư mục tổ tiên khi nó là của chính người chạy (hay root) và không phải
+/// chỗ ai cũng ghi được. Người dùng khác trên máy đặt `/tmp/.arch/system.arch`
+/// thì `archctl verify` chạy trong `/tmp/work` từng chạy lệnh của họ
+/// (claude-security F15). Thư mục người dùng tự chỉ (`--root`, thư mục hiện
+/// tại) là lựa chọn của họ, nên không kiểm: checkout trên ổ mà mọi thứ hiện
+/// quyền 0777 (WSL `/mnt/c`) vẫn chạy được với `--root`.
+pub fn find_root(start: &Path) -> Option<PathBuf> {
+    let start = start.canonicalize().ok()?;
+    let mut dir = start.clone();
+    loop {
+        if dir.join(ARCH_FILE).is_file() {
+            return (dir == start || trusted_root(&dir)).then_some(dir);
+        }
+        if dir.join(".git").exists() || !dir.pop() {
+            return None;
+        }
+    }
+}
+
+/// Gốc, `.arch/` và file luật đều là của người chạy hay root, và không phải
+/// thứ mọi người ghi được: như `safe.directory` của git.
+#[cfg(unix)]
+fn trusted_root(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    // SAFETY: `geteuid` không nhận đối số, không bao giờ lỗi.
+    let me = unsafe { geteuid() };
+    [dir.to_path_buf(), dir.join(".arch"), dir.join(ARCH_FILE)]
+        .iter()
+        .all(|p| std::fs::metadata(p).is_ok_and(|m| m.mode() & 0o002 == 0 && (m.uid() == me || m.uid() == 0)))
+}
+
+#[cfg(not(unix))]
+fn trusted_root(_dir: &Path) -> bool {
+    true
+}
+
+/// Đọc một file sắp được ghi lại. Chưa có thì rỗng; có mà [`read_config`]
+/// không nhận (symlink, không phải file thường, quá cỡ) thì lỗi, để nơi gọi
+/// không ghi đè nội dung nó chưa đọc được (review opus: `system.arch` là
+/// symlink từng bị thay bằng file chỉ còn luật vừa duyệt).
+pub fn read_for_update(path: &Path) -> Result<String, String> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(format!("không đọc được `{}`: {e}", path.display())),
+        Ok(_) => read_config(path).ok_or_else(|| {
+            format!("`{}` là symlink, không phải file thường hay quá 4 MB: không ghi đè", path.display())
+        }),
+    }
 }
 
 /// SHA-256 (FIPS 180-4), viết bằng std vì crate không có dependency nào. Id

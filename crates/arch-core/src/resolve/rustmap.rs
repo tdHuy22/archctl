@@ -820,7 +820,15 @@ impl Map<'_> {
             }
         }
         for (name, all) in &source.scopes[scope].macros {
-            out.insert(name.clone(), all.iter().map(|d| Def { def: Rc::clone(&d.def), root, at: m, cond: d.cond }).collect());
+            // Bản khai ở đây che bản của `#[macro_use] mod`, ở những cấu hình có nó.
+            let others = out.entry(name.clone()).or_default();
+            let here = all.iter().fold(NEVER, |here, d| self.s.conds.or(here, d.cond));
+            let not = self.s.conds.not(here);
+            others.retain_mut(|d| {
+                d.cond = self.s.conds.and(d.cond, not);
+                d.cond != NEVER
+            });
+            others.extend(all.iter().map(|d| Def { def: Rc::clone(&d.def), root, at: m, cond: d.cond }));
         }
         let out = Rc::new(out);
         self.s.macros.insert(m, Rc::clone(&out));
@@ -1344,6 +1352,8 @@ impl Map<'_> {
         let mut made = false;
         let mut open = false;
         let mut only_items = !found.is_empty();
+        // `use libc::*; use {termios as termios2, TCGETS as TCGETS2};`.
+        let alone = ask.own.is_some_and(|p| !p.path.contains("::"));
         for b in found {
             // `use test_strategy::proptest;` có thể là macro: nó không che crate `proptest`.
             let item = matches!(b.to, To::Item(..) | To::Crate(_, Part::Lower));
@@ -1357,7 +1367,7 @@ impl Map<'_> {
                 continue;
             }
             match b.to {
-                To::Open => open |= !ask.line,
+                To::Open => open |= !ask.line || alone,
                 To::Made(exact) => made |= exact || !known,
                 // rustc từ chối câu này vì mơ hồ: tính cả hai.
                 _ if ask.line && known && b.glob => {}
