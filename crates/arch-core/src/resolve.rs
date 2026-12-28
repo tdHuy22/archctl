@@ -16,6 +16,9 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+mod rustmap;
+pub use rustmap::RustDep;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resolved {
     /// File hoặc thư mục trong dự án, tương đối so với gốc, dùng dấu `/`.
@@ -143,6 +146,7 @@ pub struct Resolver {
     /// Thiếu bản đồ này thì mọi phụ thuộc giữa các crate anh em đều bị coi là
     /// gói ngoài, và Rust workspace nào cũng hiện ra là không có quan hệ nào.
     rust_crates: Vec<RustCrate>,
+    rust_map: RefCell<rustmap::State>,
     /// Mọi `tsconfig.json` trong dự án, gần nhất trước. Monorepo có nhiều cấu
     /// hình, và alias chỉ có hiệu lực trong phạm vi cấu hình chứa file gọi.
     ts_configs: Vec<TsConfig>,
@@ -533,6 +537,7 @@ impl Resolver {
             root: root.to_path_buf(),
             go_modules: OnceCell::new(),
             rust_crates: find_rust_crates(root),
+            rust_map: RefCell::default(),
             ts_configs: find_ts_configs(root),
             npm_packages: OnceCell::new(),
             py_projects: OnceCell::new(),

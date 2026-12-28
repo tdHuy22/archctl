@@ -1389,7 +1389,26 @@ fn cmd_scan(args: &[String]) -> ExitCode {
             say!("{file} ({})", lang.name());
         }
         let mut items: Vec<String> = Vec::new();
-        for import in scanned.imports.iter().chain(&resolver.macro_imports(lang, file, &view)) {
+        if lang == Lang::Rust && std::env::var_os("ARCHCTL_RUST").is_some() {
+            for dep in resolver.rust_deps_of(file) {
+                for (i, t) in dep.targets.iter().enumerate() {
+                    if as_json && i > 0 { continue; }
+                    let (kind, target) = match t {
+                        Resolved::Path(p) => ("path", Some(p.as_str())),
+                        Resolved::Package(p) => ("package", Some(p.as_str())),
+                        Resolved::Uncertain(name) => ("uncertain", Some(name.as_str())),
+                        _ => ("internal", None),
+                    };
+                    if as_json {
+                        items.push(format!(r#"{{"line":{},"spec":{},"system":false,"names":[],"resolved":{},"target":{},"submodules":[]}}"#, dep.line, json::string(&dep.spec), json::string(kind), target.map_or_else(|| "null".to_string(), json::string)));
+                    } else {
+                        say!("  {:>5}  {}  → {kind} {}", dep.line, dep.spec, target.unwrap_or(""));
+                    }
+                }
+            }
+        }
+        let skip = lang == Lang::Rust && std::env::var_os("ARCHCTL_RUST").is_some();
+        for import in scanned.imports.iter().filter(|_| !skip).chain(&resolver.macro_imports(lang, file, &view)) {
             let base = resolver.resolve(lang, file, import);
             let subs = resolver.submodules(lang, file, import, &base);
             let (kind, target) = match &base {

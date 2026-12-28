@@ -28,6 +28,8 @@ pub mod enclosing;
 pub mod receipt;
 pub mod terraform;
 pub mod tfplan;
+pub(crate) mod rustcfg;
+pub(crate) mod rustitems;
 mod rustlang;
 mod rustmacro;
 mod ts;
@@ -221,7 +223,7 @@ impl Cfg {
 
 /// Tên feature có nhắc tới crate `name`, so theo từ: `use-redis`, `md-5` cho
 /// `md5`, `serde1` cho `serde`; `runtime` không nhắc tới `time`.
-fn mentions(feature: &str, name: &str) -> bool {
+pub(crate) fn mentions(feature: &str, name: &str) -> bool {
     let words = |s: &str| -> Vec<String> {
         s.split(['-', '_', '/']).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
     };
@@ -673,6 +675,14 @@ pub fn rust_glue_calls(src: &str, wanted: impl Fn(&str) -> bool) -> Vec<GlueCall
 pub fn rust_module_names(src: &str) -> ModuleNames {
     rustlang::module_names(&lexer::lex(src, &Lang::Rust.config()))
 }
+
+/// Một file Rust, đọc thành phạm vi và đường dẫn.
+pub(crate) fn rust_file(src: &str, package: &str, conds: &mut rustcfg::Conds) -> rustitems::RustFile {
+    let toks = lexer::lex(src, &Lang::Rust.config());
+    rustitems::read(&rustlang::join_paths(&toks), package, conds)
+}
+
+pub(crate) use rustlang::{from_file_module, names_test};
 
 pub fn imports_for(path: &str, src: &str) -> Option<(Lang, Vec<Import>)> {
     let lang = Lang::for_path(path)?;

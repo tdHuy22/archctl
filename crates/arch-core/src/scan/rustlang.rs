@@ -22,15 +22,15 @@ use std::rc::Rc;
 /// Một lá của cây `use`: đường dẫn tới thứ được nhập, và tên nó mang trong phạm
 /// vi. `None` khi là `*` hoặc `as _` — không đưa tên nào vào.
 #[derive(Default)]
-struct Leaf {
-    path: String,
-    name: Option<String>,
-    line: usize,
+pub(super) struct Leaf {
+    pub path: String,
+    pub name: Option<String>,
+    pub line: usize,
     /// Nằm ở tầng ngoài cùng của file, không trong thân hàm hay `mod` lồng nào.
     /// Chỉ những tên này vào phạm vi của module file.
     top: bool,
     /// `use a::*`.
-    glob: bool,
+    pub glob: bool,
     /// `use ::a::b`, `extern crate a`: đoạn đầu chắc chắn là crate.
     rooted: bool,
     scope: usize,
@@ -876,7 +876,7 @@ impl Scopes {
 
 /// `use a::*` này có thể đưa vào một tên module hay crate không. Thư viện chuẩn
 /// không có gì trùng tên crate ngoài; `use Kind::*` chỉ đưa vào biến thể.
-fn brings_modules(glob: &str) -> bool {
+pub(super) fn brings_modules(glob: &str) -> bool {
     let first = glob.split("::").next().unwrap_or_default();
     let last = glob.rsplit("::").next().unwrap_or_default();
     !matches!(first, "std" | "core" | "alloc") && !last.starts_with(char::is_uppercase)
@@ -884,7 +884,7 @@ fn brings_modules(glob: &str) -> bool {
 
 /// Gộp đường dẫn viết rời: `crate :: b`, `crate::/* c */b`. Lexer chỉ gộp khi
 /// các ký tự liền nhau.
-fn join_paths(toks: &[Token]) -> Cow<'_, [Token]> {
+pub(super) fn join_paths(toks: &[Token]) -> Cow<'_, [Token]> {
     /// Từ khoá đứng trước được một đường dẫn mở đầu bằng `::`.
     const BEFORE_PATH: &[&str] = &[
         "as", "async", "await", "box", "break", "const", "dyn", "else", "extern", "for", "if", "impl", "in", "let",
@@ -939,7 +939,7 @@ fn block_kind(toks: &[Token], i: usize, closed: Block, inside: Block) -> Block {
 }
 
 /// Ngay trước `i` là một `#[…]`: `if #[cfg(unix)] {`.
-fn closes_attribute(toks: &[Token], i: usize) -> bool {
+pub(super) fn closes_attribute(toks: &[Token], i: usize) -> bool {
     /// Điều kiện `cfg` dài hơn thế này thì coi như khối thường.
     const MAX_BACK: usize = 256;
 
@@ -1148,12 +1148,12 @@ fn hash_of(parts: &[&[Token]]) -> u64 {
     hasher.finish()
 }
 
-fn has_attribute(toks: &[Token], i: usize, name: &str) -> bool {
+pub(super) fn has_attribute(toks: &[Token], i: usize, name: &str) -> bool {
     attributes(toks, i).iter().any(|a| next_word(a, 0) == Some(name))
 }
 
 /// Phần trong ngoặc vuông của các `#[…]` đứng ngay trước item ở `i`.
-fn attributes(toks: &[Token], i: usize) -> Vec<&[Token]> {
+pub(super) fn attributes(toks: &[Token], i: usize) -> Vec<&[Token]> {
     /// Thuộc tính dài hơn thế này, hay nhiều hơn thế này, thì thôi.
     const MAX_BACK: usize = 256;
     const MAX_ATTRIBUTES: usize = 16;
@@ -1225,13 +1225,13 @@ fn read_cfg(toks: &[Token], cfg: &mut Cfg) {
 
 /// `cfg_test! { … }` tự thêm `#[cfg(test)]`; `cfg_not_test!`, `testing::w!` thì
 /// không.
-fn wraps_test(path: &str) -> bool {
+pub(super) fn wraps_test(path: &str) -> bool {
     let name = path.rsplit("::").next().unwrap_or(path);
     names_test(name) && !name.split('_').any(|w| w == "not")
 }
 
 /// `mock`, `test-util`, `cfg_test`; không phải `latest`, `attestation`.
-fn names_test(name: &str) -> bool {
+pub(crate) fn names_test(name: &str) -> bool {
     const WORDS: &[&str] =
         &["test", "tests", "testing", "mock", "mocks", "mocked", "fake", "fakes", "stub", "stubs"];
     name.split(|c: char| !c.is_alphanumeric()).any(|w| WORDS.contains(&w))
@@ -1239,7 +1239,7 @@ fn names_test(name: &str) -> bool {
 
 /// Dấu `{` ở `i` trong khai báo hàm là tham số hằng (`Foo<{ N }>`), không phải
 /// thân hàm.
-fn const_argument(toks: &[Token], i: usize) -> bool {
+pub(super) fn const_argument(toks: &[Token], i: usize) -> bool {
     const MAX_LEN: usize = 16;
     let Some(close) = (i + 1..i + MAX_LEN).find(|&k| is_punct(toks, k, '}')) else { return false };
     let after = |c| is_punct(toks, close + 1, c);
@@ -1249,7 +1249,7 @@ fn const_argument(toks: &[Token], i: usize) -> bool {
 /// Các tên đứng riêng trong ngoặc mở ở `open`, như `redis` trong `gen! { redis,
 /// pub kafka => "x" }`, và vị trí ngoặc đóng. Thân hàm trong đó thì bỏ qua: biến
 /// không phải tên module.
-fn macro_names(toks: &[Token], open: usize, out: &mut HashSet<String>) -> usize {
+pub(super) fn macro_names(toks: &[Token], open: usize, out: &mut HashSet<String>) -> usize {
     let mut level = 0usize;
     // Đã thấy `fn tên` ở độ sâu này, chưa tới thân.
     let mut signature: Option<usize> = None;
@@ -1299,7 +1299,7 @@ fn macro_names(toks: &[Token], open: usize, out: &mut HashSet<String>) -> usize 
 }
 
 /// Tên mà `fn`, `const`, `static` ở `i` khai.
-fn item_name<'a>(toks: &'a [Token], i: usize, word: &str) -> Option<&'a str> {
+pub(super) fn item_name<'a>(toks: &'a [Token], i: usize, word: &str) -> Option<&'a str> {
     let name = match word {
         "fn" => next_word(toks, i + 1)?,
         "const" | "static" => {
@@ -1312,7 +1312,7 @@ fn item_name<'a>(toks: &'a [Token], i: usize, word: &str) -> Option<&'a str> {
 }
 
 /// Vị trí của từ khoá đầu tiên trong `const unsafe extern "C" fn`.
-fn before_qualifiers(toks: &[Token], mut i: usize) -> usize {
+pub(super) fn before_qualifiers(toks: &[Token], mut i: usize) -> usize {
     while i > 0
         && (matches!(next_word(toks, i - 1), Some("const" | "async" | "unsafe" | "safe" | "extern"))
             || matches!(toks[i - 1].tok, Tok::Str(_)) && i > 1 && next_word(toks, i - 2) == Some("extern"))
@@ -1351,7 +1351,7 @@ fn placed_at(toks: &[Token], i: usize, outer: &Terms) -> (Vec<(String, Terms)>, 
 }
 
 /// Câu ở `i` (`use`, `mod`) có `pub` hay `pub(…)` đứng trước không.
-fn is_public(toks: &[Token], i: usize) -> bool {
+pub(super) fn is_public(toks: &[Token], i: usize) -> bool {
     if i >= 1 && next_word(toks, i - 1) == Some("pub") {
         return true;
     }
@@ -1910,7 +1910,7 @@ impl Direct {
 
 /// Từ ở `i` có mở đầu một đường dẫn phụ thuộc không; nếu có thì gốc của nó đã
 /// rõ chưa (xem [`Direct::rooted`]).
-fn path_start(toks: &[Token], i: usize, word: &str) -> Option<bool> {
+pub(super) fn path_start(toks: &[Token], i: usize, word: &str) -> Option<bool> {
     let (first, _) = word.split_once("::")?;
     // `pub(in crate::a)` chỉ nói ai nhìn thấy.
     if i >= 2 && next_word(toks, i - 1) == Some("in") && is_punct(toks, i - 2, '(') {
@@ -1980,7 +1980,7 @@ const MAX_GLOB_STEPS: usize = 128;
 /// Mỗi `super` đi ra một tầng lồng trước, hết tầng lồng mới tới module cha của
 /// file. `self` là tầng lồng trong cùng — không có file riêng, nên về sau nó
 /// phân giải ra chính file này.
-fn from_file_module(path: &str, inline: &[&str]) -> String {
+pub(crate) fn from_file_module(path: &str, inline: &[&str]) -> String {
     let path = match path.match_indices("::").nth(MAX_SEGMENTS - 1) {
         Some((end, _)) => &path[..end],
         None => path,
@@ -2018,7 +2018,7 @@ fn from_file_module(path: &str, inline: &[&str]) -> String {
 const MAX_USE_DEPTH: usize = 64;
 
 /// Một cây `use` bắt đầu ở `i`, nối sau `prefix`. Trả về vị trí ngay sau cây.
-fn tree(toks: &[Token], i: usize, prefix: &str, out: &mut Vec<Leaf>) -> usize {
+pub(super) fn tree(toks: &[Token], i: usize, prefix: &str, out: &mut Vec<Leaf>) -> usize {
     tree_at(toks, i, prefix, out, 0)
 }
 
@@ -2098,11 +2098,11 @@ fn group(toks: &[Token], open: usize, prefix: &str, out: &mut Vec<Leaf>, depth: 
     i
 }
 
-fn is_punct(toks: &[Token], at: usize, c: char) -> bool {
+pub(super) fn is_punct(toks: &[Token], at: usize, c: char) -> bool {
     toks.get(at).map(|t| &t.tok) == Some(&Tok::Punct(c))
 }
 
-fn next_word(toks: &[Token], at: usize) -> Option<&str> {
+pub(super) fn next_word(toks: &[Token], at: usize) -> Option<&str> {
     match toks.get(at).map(|t| &t.tok) {
         Some(Tok::Word(w)) => Some(w.as_str()),
         _ => None,

@@ -390,7 +390,21 @@ fn check_with(
         let scan = lang.scan_file(path, &src, &needle_set, &as_refs(&table_needles));
         let mut told = Told::default();
         let place = Place { lang, path, from };
-        for import in scan.imports.iter().filter(|i| !i.other_arm) {
+        let mapped = lang == Lang::Rust && std::env::var_os("ARCHCTL_RUST").is_some();
+        if mapped {
+            let deps = resolver.rust_deps_of(path);
+            for pass in [Pass::Own, Pass::Arms] {
+                for dep in &deps {
+                    let import = scan::Import { spec: dep.spec.clone(), line: dep.line, ..Default::default() };
+                    let skip = usize::from(pass == Pass::Arms);
+                    let take = if pass == Pass::Arms { usize::MAX } else { 1 };
+                    for target in dep.targets.iter().skip(skip).take(take) {
+                        report_targets(&resolver, doc, &place, &import, (target.clone(), Vec::new()), pass, &mut told, &mut report);
+                    }
+                }
+            }
+        }
+        for import in scan.imports.iter().filter(|i| !i.other_arm && !mapped) {
             // Module không có mã Python nào trong repo có thể là module mở
             // rộng viết bằng Rust hay C++: một đầu của cạnh liên ngôn ngữ.
             for native in inspect(&resolver, doc, &place, import, Pass::Own, &mut told, &mut report) {
@@ -398,7 +412,7 @@ fn check_with(
             }
         }
         // Sau cả file, để đích của nhánh `cfg` khác không chen trước đích chính.
-        if lang == Lang::Rust {
+        if lang == Lang::Rust && !mapped {
             for import in scan.imports.iter().chain(&resolver.macro_imports(lang, path, &src)) {
                 inspect(&resolver, doc, &place, import, Pass::Arms, &mut told, &mut report);
             }
@@ -2263,6 +2277,21 @@ fn inspect(
         Pass::Arms if import.other_arm => resolver.import_targets(lang, path, import, &base),
         Pass::Arms => (resolver.arm_targets(path, import), Vec::new()),
     };
+    if report_targets(resolver, doc, &Place { lang, path, from }, import, (base, submodules), pass, told, report) { natives } else { Vec::new() }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn report_targets(
+    resolver: &Resolver,
+    doc: &Document,
+    &Place { lang, path, from }: &Place,
+    import: &scan::Import,
+    (base, submodules): (Resolved, Vec<String>),
+    pass: Pass,
+    told: &mut Told,
+    report: &mut Report,
+) -> bool {
+    let natives = true;
     let direct = lang == Lang::Rust && import.spec.starts_with("::");
     if direct && pass == Pass::Own {
         let seen = told.direct.entry(import.spec.clone()).or_default();
