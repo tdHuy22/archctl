@@ -19,7 +19,7 @@ use std::rc::Rc;
 mod rustmap;
 pub use rustmap::RustDep;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Resolved {
     /// File hoặc thư mục trong dự án, tương đối so với gốc, dùng dấu `/`.
     /// Go trỏ tới thư mục vì import của Go là cả package.
