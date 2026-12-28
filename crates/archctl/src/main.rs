@@ -1389,7 +1389,7 @@ fn cmd_scan(args: &[String]) -> ExitCode {
             say!("{file} ({})", lang.name());
         }
         let mut items: Vec<String> = Vec::new();
-        for import in &scanned.imports {
+        for import in scanned.imports.iter().chain(&resolver.macro_imports(lang, file, &view)) {
             let base = resolver.resolve(lang, file, import);
             let subs = resolver.submodules(lang, file, import, &base);
             let (kind, target) = match &base {

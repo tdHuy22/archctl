@@ -338,10 +338,11 @@ fn rust_khai_trien_macro_de_biet_module() {
         ("pub mod m { pub mod redis {} }", "macro_rules! gen { ($p:ident) => { use crate::m::$p; } }\ngen! { redis }".into(), DEP, 0, 0),
         ("pub mod m { pub mod redis {} }", "macro_rules! gen { () => { use crate::m::*; } }\ngen!();".into(), DEP, 0, 0),
         ("pub mod m { pub mod redis {} }", "macro_rules! w { ($($i:item)*) => { $($i)* } }\nw! { use crate::m::*; }".into(), DEP, 0, 0),
-        // Bản khai trùng tên ở chỗ khác không phải macro được gọi.
-        (EACH, "use foo::gen;\ngen! { redis }".into(), DEP, 1, 0),
-        ("mod t { macro_rules! gen { ($n:ident) => { mod $n {} } } }", "gen! { redis }".into(), DEP, 1, 0),
-        ("", "mod t { macro_rules! gen { ($n:ident) => { mod $n {} } } }\ngen! { redis }".into(), DEP, 1, 0),
+        // Bản khai trùng tên ở chỗ khác không phải macro được gọi: không biết macro đó
+        // sinh ra gì.
+        (EACH, "use foo::gen;\ngen! { redis }".into(), DEP, 0, 1),
+        ("mod t { macro_rules! gen { ($n:ident) => { mod $n {} } } }", "gen! { redis }".into(), DEP, 0, 1),
+        ("", "mod t { macro_rules! gen { ($n:ident) => { mod $n {} } } }\ngen! { redis }".into(), DEP, 0, 1),
         ("mod t { macro_rules! gen { ($n:ident) => { mod $n {} } } pub(crate) use gen; }", "use crate::t::gen;\ngen! { redis }".into(), DEP, 0, 0),
         // Kiểu có dấu phẩy; đường dẫn ghép từ từng đoạn; `mod` lồng trong phần
         // khai triển.
@@ -358,8 +359,8 @@ fn rust_khai_trien_macro_de_biet_module() {
         ("", "macro_rules! w { ($($i:item)*) => { $(#[cfg(unix)] $i)* } }\nw! { mod redis {} }".into(), DEP, 0, 0),
         ("pub mod n { macro_rules! w { ($($i:item)*) => { $(#[cfg(test)] $i)* } }\nw! { pub mod redis {} } }", "use crate::n::*;".into(), DEP, 1, 0),
         // `gen` là của `foo`: bản riêng tư ở file, hàm, module khác không thấy được.
-        ("mod n { macro_rules! gen { ($n:ident) => { mod $n {} } } }", "use foo::*;\ngen! { redis }".into(), DEP, 1, 0),
-        ("", "fn q() { macro_rules! gen { ($n:ident) => { mod $n {} } } }\ngen! { redis }".into(), DEP, 1, 0),
+        ("mod n { macro_rules! gen { ($n:ident) => { mod $n {} } } }", "use foo::*;\ngen! { redis }".into(), DEP, 0, 1),
+        ("", "fn q() { macro_rules! gen { ($n:ident) => { mod $n {} } } }\ngen! { redis }".into(), DEP, 0, 1),
         ("#[macro_use] mod n { macro_rules! gen { ($n:ident) => { mod $n {} } } }", "gen! { redis }".into(), DEP, 0, 0),
         ("", "#[macro_use] mod n { macro_rules! gen { ($n:ident) => { mod $n {} } } }\ngen! { redis }".into(), DEP, 0, 0),
         // `not(feature = "x")` chỉ là chỗ thay cho crate khi `x` nói về crate đó.
@@ -391,7 +392,7 @@ fn rust_khai_trien_macro_de_biet_module() {
         // Lời gọi dài không liên quan thì không đổi gì.
         ("", format!("cfg_net! {{ mod redis {{}} }}\nother! {{ {} }}", "n, ".repeat(3_000)), DEP, 0, 0),
         // Đường dẫn đã viết nói rõ macro của crate nào.
-        ("", "macro_rules! gen { ($n:ident) => { mod $n {} } }\nfoo::gen! { redis }".into(), DEP, 1, 0),
+        ("", "macro_rules! gen { ($n:ident) => { mod $n {} } }\nfoo::gen! { redis }".into(), DEP, 0, 1),
         ("", "mod t { macro_rules! gen { ($n:ident) => { mod $n {} } }\npub(crate) use gen; }\nt::gen! { redis }".into(), DEP, 0, 0),
         // `$crate`.
         ("pub mod m { pub mod redis {} }", "macro_rules! gen { ($n:ident) => { use $crate::$n::redis; } }\ngen! { m }".into(), DEP, 0, 0),
@@ -399,7 +400,7 @@ fn rust_khai_trien_macro_de_biet_module() {
         ("", "macro_rules! op { ($($l:literal)* ; $t:tt) => {} }\nop! { 1 2 ; - }".into(), DEP, 1, 0),
         ("", "macro_rules! op { ($l:literal) => {} }\nop! { - }".into(), DEP, 1, 0),
         // Macro của crate ngoài.
-        ("", "gen! { redis }".into(), DEP, 1, 0),
+        ("", "gen! { redis }".into(), DEP, 0, 1),
         ("", "gen! { redis }".into(), "", 0, 1),
         ("", "gen! { Red }".into(), "", 0, 1),
         ("", "gen! { kafka }".into(), "", 1, 0),
@@ -516,17 +517,17 @@ fn rust_macro_giua_cac_file() {
     let mut wrong = Vec::new();
     for (lib, a, net, want) in [
         ("#[macro_use] mod net;", "gen! { redis }", GEN.to_string(), "M"),
-        ("mod net;", "gen! { redis }", GEN.to_string(), "Redis"),
-        ("mod net;\n#[macro_use] extern crate foo;", "gen! { redis }", GEN.to_string(), "Redis"),
-        ("mod net;", "use foo::*;\ngen! { redis }", GEN.to_string(), "Redis"),
+        ("mod net;", "gen! { redis }", GEN.to_string(), ""),
+        ("mod net;\n#[macro_use] extern crate foo;", "gen! { redis }", GEN.to_string(), ""),
+        ("mod net;", "use foo::*;\ngen! { redis }", GEN.to_string(), ""),
         ("mod net;", "use crate::net::gen;\ngen! { redis }", format!("{GEN}pub(crate) use gen;"), "M"),
         ("mod net;", "use crate::net::*;\ngen! { redis }", format!("{GEN}pub(crate) use gen;"), "M"),
         ("mod net;", "crate::gen! { redis }", format!("#[macro_export] {GEN}"), "M"),
-        ("mod net;\nmod p { pub use foo::gen; }", "use crate::p::gen;\ngen! { redis }", format!("#[macro_export] {GEN}"), "Redis"),
-        ("mod net;\nmod p { pub use foo::gen; }", "use crate::p::*;\ngen! { redis }", format!("{GEN}pub(crate) use gen;"), "Redis"),
+        ("mod net;\nmod p { pub use foo::gen; }", "use crate::p::gen;\ngen! { redis }", format!("#[macro_export] {GEN}"), ""),
+        ("mod net;\nmod p { pub use foo::gen; }", "use crate::p::*;\ngen! { redis }", format!("{GEN}pub(crate) use gen;"), ""),
         ("mod net;\nmod p { pub use crate::net::gen; }", "use crate::p::*;\ngen! { redis }", format!("{GEN}pub(crate) use gen;"), "M"),
         ("mod net;\npub(crate) use net::*;", "use crate::*;\ngen! { redis }", format!("{GEN}pub(crate) use gen;"), "M"),
-        ("mod net;", "use foo::gen;\ngen! { redis }", format!("#[macro_export] {GEN}"), "Redis"),
+        ("mod net;", "use foo::gen;\ngen! { redis }", format!("#[macro_export] {GEN}"), ""),
     ] {
         let lib = format!("{lib}\nmod a; mod m;\n");
         let a = format!("{a}\nfn z() {{ redis::x(); }}\n");
@@ -537,7 +538,12 @@ fn rust_macro_giua_cac_file() {
             ("src/net.rs", net.as_str()),
             ("src/m.rs", "pub mod redis {}\n"),
         ];
-        let got: Vec<_> = vi_pham("rust-macro-file", &files, LAW).into_iter().map(|(_, to, _)| to).collect();
+        // Rỗng: `gen!` là của `foo`, nên không biết `redis` là module hay crate.
+        let (found, unsure) = kiem("rust-macro-file", &files, LAW);
+        let mut got: Vec<_> = found.into_iter().map(|(_, to, _)| to).collect();
+        if !unsure.is_empty() {
+            got.push(String::new());
+        }
         if got != [want] {
             wrong.push(format!("{lib}{a}{net}: {got:?}, cần {want}"));
         }
@@ -1357,7 +1363,8 @@ fn rust_ten_module_do_macro_sinh_ra() {
         ("macro_rules! g { () => { pub mod redis { pub fn x() {} } } }\ng!();", "", 0),
         ("macro_rules! g { () => { pub mod redis { pub fn x() {} } } }", "", 2),
         ("cfg_if! { if #[cfg(x)] { pub mod redis { pub fn x() {} } } }", "", 0),
-        ("gen! { redis }", dep, 2),
+        // Khai rồi thì không biết là module hay crate: cảnh báo.
+        ("gen! { redis }", dep, 0),
         // Không phải chỗ đặt tên module.
         ("gen! { fn y() { let redis = 1; } }", "", 2),
         ("lazy! { static ref C: u8 = redis::open(); }", "", 3),
@@ -1575,4 +1582,388 @@ fn rust_glob_tuong_doi_va_glob_ca_crate() {
     let want: Vec<_> = want.iter().map(|(f, l)| (f.to_string(), "B".to_string(), *l)).collect();
     got.retain(|v| v.0 != "src/i.rs");
     assert_eq!(got, want);
+}
+
+/// `A` ở `a.rs`, `N` ở `net/`, crate ngoài `redis`; `A` không được dùng cả hai.
+const SEVEN: &str = "component A at src/a.rs, src/a/** @human #accepted\n\
+                     component N at src/net/** @human #accepted\n\
+                     external Redis at redis @human #accepted\n\
+                     deny A -> N, Redis @human #accepted\n";
+const SEVEN_CARGO: &str = "[package]\nname = \"app\"\nedition = \"2021\"\n[dependencies]\nredis = \"1\"\next = \"1\"\n";
+
+/// Chạy từng ca trên khung chung; `(tên ca, file, các dòng bị báo ở A, số ⚠)`. File
+/// trong ca thay file cùng tên của khung.
+#[allow(clippy::type_complexity)]
+fn bay_kieu(tag: &str, cases: &[(&str, &[(&str, &str)], &[usize], usize)]) {
+    let mut wrong = Vec::new();
+    for (name, files, lines, unsure) in cases {
+        let mut all = vec![
+            ("Cargo.toml", SEVEN_CARGO),
+            ("src/lib.rs", "mod a; mod net; mod ok;\n"),
+            ("src/net/mod.rs", "pub mod x;\n"),
+            ("src/net/x.rs", "pub struct Y;\npub fn f() {}\npub const C: u8 = 1;\n"),
+            ("src/ok.rs", "pub struct Y;\npub fn f() {}\n"),
+        ];
+        all.retain(|(file, _)| !files.iter().any(|(f, _)| f == file));
+        all.extend_from_slice(files);
+        let (found, unresolved) = kiem(tag, &all, SEVEN);
+        let got: Vec<usize> = found.into_iter().map(|(_, _, line)| line).collect();
+        if got != *lines || unresolved.len() != *unsure {
+            wrong.push(format!("{name}: dòng {got:?}, cần {lines:?}; ⚠ {unresolved:?}, cần {unsure}"));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+/// `pub use self::net::x::*;` ở file gốc: `crate::Y` là thứ khai ở `net/x.rs`.
+#[test]
+fn rust_glob_o_goc_crate() {
+    let root = "mod a; mod net; mod ok; pub use self::net::x::*;\n";
+    bay_kieu(
+        "rust-glob-goc",
+        &[
+            ("kiểu", &[("src/lib.rs", root), ("src/a.rs", "use crate::Y;\nfn g() { crate::Y::new(); }\n")], &[1, 2], 0),
+            ("hàm", &[("src/lib.rs", root), ("src/a.rs", "use crate::Y;\nfn g() { crate::f(); }\n")], &[1, 2], 0),
+            ("hằng", &[("src/lib.rs", root), ("src/a.rs", "use crate::C;\n")], &[1], 0),
+            ("super", &[("src/lib.rs", root), ("src/a.rs", "use super::Y;\n")], &[1], 0),
+            (
+                "qua hai glob",
+                &[
+                    ("src/lib.rs", "mod a; mod net; pub use net::*;\n"),
+                    ("src/net/mod.rs", "mod x; pub use x::*;\n"),
+                    ("src/a.rs", "use crate::Y;\n"),
+                ],
+                &[1],
+                0,
+            ),
+            (
+                "glob đưa vào một module",
+                &[("src/lib.rs", "mod a; mod net; pub use net::*;\n"), ("src/a.rs", "use crate::x::Y;\n")],
+                &[1],
+                0,
+            ),
+            (
+                "glob đưa vào một tên nhập lại",
+                &[
+                    ("src/lib.rs", "mod a; mod net; mod pre; pub use pre::*;\n"),
+                    ("src/pre.rs", "pub use crate::net::x::Y as Z;\n"),
+                    ("src/a.rs", "use crate::Z;\n"),
+                ],
+                &[1],
+                0,
+            ),
+            (
+                "crate ngoài nhập lại qua glob",
+                &[
+                    ("src/lib.rs", "mod a; mod pre; pub use pre::*;\n"),
+                    ("src/pre.rs", "pub use redis::Client;\n"),
+                    ("src/a.rs", "use crate::Client;\n"),
+                ],
+                &[1],
+                0,
+            ),
+            // `libc`: mỗi hệ điều hành một glob.
+            (
+                "hai glob theo cfg",
+                &[
+                    ("src/lib.rs", "mod a; mod net; mod ok;\n#[cfg(unix)] pub use ok::*;\n#[cfg(windows)] pub use net::x::*;\n"),
+                    ("src/a.rs", "use crate::Y;\n"),
+                ],
+                &[1],
+                0,
+            ),
+            (
+                "hai glob trong cfg_if",
+                &[
+                    (
+                        "src/lib.rs",
+                        "mod a;\ncfg_if::cfg_if! { if #[cfg(windows)] { mod net; pub use net::x::*; } else { mod ok; pub use ok::*; } }\n",
+                    ),
+                    ("src/a.rs", "use crate::Y;\n"),
+                ],
+                &[1],
+                0,
+            ),
+            // Khai thẳng ở gốc thì thắng glob.
+            ("gốc khai", &[("src/lib.rs", "mod a; mod net; pub use net::x::*; pub struct Y;\n"), ("src/a.rs", "use crate::Y;\n")], &[], 0),
+            ("gốc khai hàm", &[("src/lib.rs", "mod a; mod net; pub use net::x::*; pub fn f() {}\n"), ("src/a.rs", "use crate::f;\n")], &[], 0),
+            ("gốc nhập", &[("src/lib.rs", "mod a; mod net; mod ok; pub use net::x::*; pub use ok::Y;\n"), ("src/a.rs", "use crate::Y;\n")], &[], 0),
+            // Không tìm ra thì vẫn là file gốc, không thêm cảnh báo.
+            ("không rõ", &[("src/lib.rs", root), ("src/a.rs", "use crate::Khac;\n")], &[], 0),
+            (
+                "tên riêng tư",
+                &[("src/lib.rs", root), ("src/net/x.rs", "struct Y;\n"), ("src/a.rs", "use crate::Y;\n")],
+                &[],
+                0,
+            ),
+            (
+                "hai glob vòng nhau",
+                &[
+                    ("src/lib.rs", "mod a; mod p; mod q; pub use p::*;\n"),
+                    ("src/p.rs", "pub use crate::q::*;\n"),
+                    ("src/q.rs", "pub use crate::p::*;\n"),
+                    ("src/a.rs", "use crate::Y;\n"),
+                ],
+                &[],
+                0,
+            ),
+        ],
+    );
+}
+
+/// `#[path]` đặt module vào một file khác tên.
+#[test]
+fn rust_module_dat_bang_path() {
+    let zed = "mod a; mod net; mod ok; #[path = \"net/x.rs\"] pub mod zed;\n";
+    let two = "mod a; #[cfg(unix)] #[path = \"ok.rs\"] pub mod imp; #[cfg(windows)] #[path = \"net/x.rs\"] pub mod imp;\n";
+    let owt = "mod a; #[cfg(windows)] #[path = \"net/x.rs\"] pub mod imp; #[cfg(unix)] #[path = \"ok.rs\"] pub mod imp;\n";
+    let attr = "mod a; #[cfg_attr(unix, path = \"ok.rs\")] #[cfg_attr(windows, path = \"net/x.rs\")] pub mod imp;\n";
+    let both = "use crate::imp::Y;\nfn g() { crate::imp::f(); }\nuse crate::imp;\n";
+    bay_kieu(
+        "rust-path",
+        &[
+            ("use", &[("src/lib.rs", zed), ("src/a.rs", "use crate::zed::Y;\n")], &[1], 0),
+            ("thân", &[("src/lib.rs", zed), ("src/a.rs", "fn g() { crate::zed::f(); }\n")], &[1], 0),
+            ("super", &[("src/lib.rs", zed), ("src/a.rs", "use super::zed;\nfn g() { zed::f(); }\n")], &[1], 0),
+            ("glob", &[("src/lib.rs", zed), ("src/a.rs", "use crate::zed::*;\n")], &[1], 0),
+            ("hai nhánh", &[("src/lib.rs", two), ("src/a.rs", both)], &[1, 2, 3], 0),
+            ("hai nhánh, đổi thứ tự", &[("src/lib.rs", owt), ("src/a.rs", both)], &[1, 2, 3], 0),
+            ("cfg_attr", &[("src/lib.rs", attr), ("src/a.rs", both)], &[1, 2, 3], 0),
+            (
+                "cfg_attr, còn lại là file cùng tên",
+                &[
+                    ("src/lib.rs", "mod a; #[cfg_attr(windows, path = \"net/x.rs\")] pub mod imp;\n"),
+                    ("src/imp.rs", "pub struct Y;\n"),
+                    ("src/a.rs", "use crate::imp::Y;\n"),
+                ],
+                &[1],
+                0,
+            ),
+            // Tính từ thư mục của file viết nó, không phải thư mục module con.
+            (
+                "trong a.rs",
+                &[("src/a.rs", "#[path = \"net/x.rs\"] mod z;\nuse z::Y;\nuse self::z::f;\n")],
+                &[2, 3],
+                0,
+            ),
+            (
+                "trong mod viết lồng ở a.rs",
+                &[("src/a.rs", "mod inl { #[path = \"../../net/x.rs\"] pub mod z; }\nuse self::inl::z::Y;\n")],
+                &[2],
+                0,
+            ),
+            (
+                "trong mod viết lồng ở gốc",
+                &[
+                    ("src/lib.rs", "mod a; pub mod inl { #[path = \"../net/x.rs\"] pub mod z; }\n"),
+                    ("src/a.rs", "use crate::inl::z::Y;\n"),
+                ],
+                &[1],
+                0,
+            ),
+            // Module con của file đặt bằng `#[path]` nằm cùng thư mục với nó.
+            (
+                "module con",
+                &[
+                    ("src/lib.rs", "mod a; #[path = \"net/top.rs\"] pub mod zed;\n"),
+                    ("src/net/top.rs", "pub mod x;\n"),
+                    ("src/a.rs", "use crate::zed::x::Y;\n"),
+                ],
+                &[1],
+                0,
+            ),
+            // `super` và `self` viết trong file đó.
+            (
+                "super trong file đặt bằng path",
+                &[
+                    ("src/lib.rs", "#[path = \"a/deep/imp.rs\"] mod imp; mod net; mod ok;\n"),
+                    ("src/a/deep/imp.rs", "use super::net::x::Y;\nmod kid;\nuse self::kid::K;\n"),
+                    ("src/a/deep/kid.rs", "pub struct K;\nuse super::super::net::x::Y;\n"),
+                ],
+                &[1, 2],
+                0,
+            ),
+            (
+                "super tới một item ở module cha",
+                &[
+                    ("src/lib.rs", "mod net;\n"),
+                    ("src/net/mod.rs", "pub struct P; #[path = \"../a/imp.rs\"] mod imp;\n"),
+                    ("src/a/imp.rs", "use super::P;\n"),
+                ],
+                &[1],
+                0,
+            ),
+            // Tên thật của file không còn là đường dẫn module; và `#[path]` ra ngoài repo.
+            (
+                "ra ngoài repo",
+                &[("src/lib.rs", "mod a; #[path = \"../../../../etc/x.rs\"] pub mod zed;\n"), ("src/a.rs", "use crate::zed::Y;\n")],
+                &[],
+                0,
+            ),
+            (
+                "file không có",
+                &[("src/lib.rs", "mod a; #[path = \"net/none.rs\"] pub mod zed;\n"), ("src/a.rs", "use crate::zed::Y;\n")],
+                &[],
+                0,
+            ),
+            (
+                "chỗ khác cùng tên",
+                &[
+                    ("src/lib.rs", "mod a; #[path = \"ok.rs\"] pub mod net;\n"),
+                    ("src/net.rs", "pub struct Y;\n"),
+                    ("src/a.rs", "use crate::net::Y;\n"),
+                ],
+                &[],
+                0,
+            ),
+        ],
+    );
+}
+
+/// `mod k { pub use crate::net; }` viết lồng ở file gốc.
+#[test]
+fn rust_nhap_lai_trong_mod_viet_long() {
+    let k = "mod a; mod net; mod ok; pub mod k { pub use crate::net; pub use crate::net::x::Y as Z; pub struct T; }\n";
+    let g = "mod a; mod net; mod ok; pub mod k { pub use crate::net::*; pub mod j { pub use super::super::net::x; } }\n";
+    bay_kieu(
+        "rust-mod-long",
+        &[
+            ("thân", &[("src/lib.rs", k), ("src/a.rs", "fn g() { crate::k::net::x::f(); }\n")], &[1], 0),
+            ("use", &[("src/lib.rs", k), ("src/a.rs", "use crate::k::net::x::Y;\n")], &[1], 0),
+            ("super", &[("src/lib.rs", k), ("src/a.rs", "use super::k::net;\n")], &[1], 0),
+            ("đổi tên", &[("src/lib.rs", k), ("src/a.rs", "use crate::k::Z;\n")], &[1], 0),
+            ("glob", &[("src/lib.rs", g), ("src/a.rs", "use crate::k::x::Y;\n")], &[1], 0),
+            ("hai tầng", &[("src/lib.rs", g), ("src/a.rs", "use crate::k::j::x::Y;\n")], &[1], 0),
+            ("qua một use", &[("src/lib.rs", k), ("src/a.rs", "use crate::k;\nfn g() { k::net::x::f(); }\n")], &[2], 0),
+            (
+                "hai nhánh",
+                &[
+                    ("src/lib.rs", "mod a; mod net; mod ok; pub mod k { #[cfg(a)] pub use crate::ok as m; #[cfg(b)] pub use crate::net::x as m; }\n"),
+                    ("src/a.rs", "use crate::k::m::Y;\n"),
+                ],
+                &[1],
+                0,
+            ),
+            // Khai ngay trong `k` thì là file gốc.
+            ("khai tại chỗ", &[("src/lib.rs", k), ("src/a.rs", "use crate::k::T;\nuse crate::k;\n")], &[], 0),
+            (
+                "vòng",
+                &[("src/lib.rs", "mod a; pub mod k { pub use crate::k::*; pub use crate::k::q as p; pub use crate::k::p as q; }\n"),
+                  ("src/a.rs", "use crate::k::p::Y;\nuse crate::k::z::Y;\n")],
+                &[],
+                0,
+            ),
+        ],
+    );
+}
+
+/// Macro nhận `redis` rồi tự ghép thành `redis::open()`.
+#[test]
+fn rust_macro_ghep_duong_dan_tu_tham_so() {
+    const G: &str = "macro_rules! g { ($n:ident) => { pub fn z() { $n::open(); } } }\n";
+    const CALL: &str = "macro_rules! c { ($n:ident) => { $n::open() }; ($n:ident, $f:ident) => { $n::$f() } }\n";
+    let case = |s: &str| format!("{G}{CALL}{s}");
+    let own = [
+        case("g! { redis }\n"),
+        case("fn h() { c!(redis); }\n"),
+        case("fn h() { let v = c!(redis, open); }\n"),
+        case("use crate::net;\nmacro_rules! p { ($n:ident) => { $n::x::f() } }\nfn h() { p!(net); }\n"),
+        case("use crate::ok as redis;\nfn h() { c!(redis); }\n"),
+        case("mod redis { pub fn open() {} }\ng! { redis }\n"),
+        case("fn h() { c!(serde); }\n"),
+        "macro_rules! m { ($n:ident) => { mod $n { pub fn open() {} } pub fn z() { $n::open(); } } }\nm! { redis }\n".to_string(),
+        "macro_rules! u { ($n:ident) => { use $n::Client; } }\nu! { redis }\n".to_string(),
+        "macro_rules! u { ($n:ident) => { use $n::{Client, Cmd}; } }\nu! { redis }\n".to_string(),
+        "macro_rules! i { ($n:ident) => { $n::open() } }\nmacro_rules! o { ($($t:tt)*) => { i!($($t)*) } }\nfn h() {\n o!(redis);\n}\n".to_string(),
+        "macro_rules! w { ($($t:tt)*) => { $($t)* } }\nw! { fn h() { redis::open(); } }\n".to_string(),
+        "macro_rules! s { ($n:ident) => { stringify!($n) } }\nfn h() { s!(redis); }\n".to_string(),
+        "macro_rules! e { ($($n:ident),*) => { $( $n::open(); )* } }\nfn h() {\n e!(std,\n redis);\n}\n".to_string(),
+    ];
+    let wants: [&[usize]; 14] =
+        [&[3], &[3], &[3], &[3, 5], &[], &[], &[], &[], &[2], &[2], &[4], &[2], &[], &[4]];
+    let files: Vec<[(&str, &str); 1]> = own.iter().map(|a| [("src/a.rs", a.as_str())]).collect();
+    let names: Vec<String> = (1..=own.len()).map(|i| format!("ca {i}")).collect();
+    let mut cases = Vec::new();
+    for ((name, files), want) in names.iter().zip(&files).zip(wants) {
+        cases.push((name.as_str(), &files[..], want, 0));
+    }
+    let shared = "#[macro_use] mod mac; mod a; mod net; mod ok;\n";
+    let elsewhere = [("src/lib.rs", shared), ("src/mac.rs", CALL), ("src/a.rs", "fn h() { c!(redis); }\n")];
+    cases.push(("khai ở file khác", &elsewhere[..], &[1], 0));
+    bay_kieu("rust-macro-ghep", &cases);
+}
+
+/// Tên gói viết bằng chuỗi ba nháy.
+#[test]
+fn cargo_ten_goi_trong_chuoi_ba_nhay() {
+    let cargo = |value: &str| {
+        format!("[package]\nname = \"app\"\nedition = \"2021\"\n[dependencies]\nr = {{ version = \"1\", package = {value} }}\n")
+    };
+    let tomls = ["\"\"\"redis\"\"\"", "'''redis'''", "\"redis\"", "'redis'"].map(cargo);
+    for toml in &tomls {
+        bay_kieu("cargo-ba-nhay", &[("đổi tên", &[("Cargo.toml", toml), ("src/a.rs", "use r::X;\nfn g() { r::f(); }\n")], &[1, 2], 0)]);
+    }
+    let table = "[package]\nname = \"app\"\ndescription = \"\"\"\npackage = 'redis'\n[dependencies]\n\"\"\"\n[dependencies.r]\nversion = \"1\"\npackage = \"\"\"redis\"\"\"\n";
+    bay_kieu("cargo-ba-nhay", &[("bảng", &[("Cargo.toml", table), ("src/a.rs", "use r::X;\n")], &[1], 0)]);
+}
+
+/// Nhánh `cfg` không bao giờ biên dịch, và hai nhánh không bao giờ cùng có.
+#[test]
+fn rust_nhanh_cfg_khong_bao_gio_co() {
+    let pre = |a: &str, b: &str| format!("#[cfg({a})] pub use crate::ok as k;\n#[cfg({b})] pub use crate::net::x as k;\n");
+    let a = |a: &str, b: &str| format!("#[cfg({a})] use crate::pre::k;\n#[cfg({b})] use crate::ok as k;\nuse k::Y;\nfn g() {{ k::f(); }}\n");
+    let own = |a: &str, b: &str| format!("#[cfg({a})] use crate::ok as k;\n#[cfg({b})] use crate::net::x as k;\nuse k::Y;\nfn g() {{ k::f(); }}\n");
+    let lib = "mod a; mod net; mod ok; mod pre;\n";
+    let mut wrong = Vec::new();
+    for (name, own, pre, want) in [
+        // Câu `use` ở nhánh chết vẫn báo như trước; tên của nó thì không còn.
+        ("any()", own("not(any())", "any()"), String::new(), vec![2]),
+        ("all()", own("all()", "not(all())"), String::new(), vec![2]),
+        ("lồng", own("not(any())", "all(unix, any())"), String::new(), vec![2]),
+        ("nhánh thật", own("unix", "windows"), String::new(), vec![2, 3]),
+        ("any có điều kiện", own("unix", "any(any(), windows)"), String::new(), vec![2, 3]),
+        // Hai file: `k` ở đây chỉ có khi `x`, còn `net` ở kia chỉ có khi `not(x)`.
+        ("x, not(x)", a("x", "not(x)"), pre("x", "not(x)"), vec![]),
+        ("not(x), x", a("not(x)", "x"), pre("not(x)", "x"), vec![]),
+        ("unix, windows", a("unix", "windows"), pre("unix", "windows"), vec![]),
+        ("feature", a("feature = \"f\"", "not(feature = \"f\")"), pre("feature = \"f\"", "not(feature = \"f\")"), vec![]),
+        ("target_os", a("target_os = \"linux\"", "target_os = \"macos\""), pre("target_os = \"linux\"", "target_os = \"macos\""), vec![]),
+        // Cùng có được thì vẫn báo.
+        ("hai feature", a("feature = \"f\"", "not(feature = \"f\")"), pre("not(feature = \"g\")", "feature = \"g\""), vec![3, 4]),
+        ("đúng nhánh", a("x", "not(x)"), pre("not(x)", "x"), vec![3, 4]),
+        ("any", a("any(x, y)", "not(any(x, y))"), pre("not(x)", "x"), vec![3, 4]),
+    ] {
+        let files = [
+            ("Cargo.toml", SEVEN_CARGO),
+            ("src/lib.rs", lib),
+            ("src/net/mod.rs", "pub mod x;\n"),
+            ("src/net/x.rs", "pub struct Y;\npub fn f() {}\n"),
+            ("src/ok.rs", "pub struct Y;\npub fn f() {}\n"),
+            ("src/pre.rs", pre.as_str()),
+            ("src/a.rs", own.as_str()),
+        ];
+        let got: Vec<usize> = vi_pham("rust-cfg-chet", &files, SEVEN).into_iter().map(|(_, _, line)| line).collect();
+        if got != want {
+            wrong.push(format!("{name}: {got:?}, cần {want:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+/// Macro của crate ngoài có thể đã sinh ra `mod redis`: nói là không chắc.
+#[test]
+fn rust_macro_ngoai_co_the_sinh_module_trung_ten_crate() {
+    bay_kieu(
+        "rust-macro-ngoai",
+        &[
+            ("thân", &[("src/a.rs", "ext::gen! { redis }\nfn g() { redis::f(); }\n")], &[], 1),
+            ("pub", &[("src/a.rs", "ext::gen! { pub redis => 1 }\nfn g() { redis::f(); }\n")], &[], 1),
+            // Câu `use` thì rustc không cho nhập nhằng: chắc chắn là crate.
+            ("use", &[("src/a.rs", "ext::gen! { redis }\nuse redis::X;\n")], &[2], 0),
+            ("viết rõ", &[("src/a.rs", "ext::gen! { redis }\nfn g() { ::redis::f(); }\n")], &[2], 0),
+            ("tên khác", &[("src/a.rs", "ext::gen! { redis_pool }\nfn g() { redis::f(); }\n")], &[2], 0),
+            ("chỉ ghép được", &[("src/a.rs", "ext::gen! { red, is }\nfn g() { redis::f(); }\n")], &[2], 0),
+            ("module khác", &[("src/a.rs", "mod t { ext::gen! { redis } }\nfn g() { redis::f(); }\n")], &[2], 0),
+        ],
+    );
 }

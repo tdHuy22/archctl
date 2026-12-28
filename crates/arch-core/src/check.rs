@@ -399,7 +399,7 @@ fn check_with(
         }
         // Sau cả file, để đích của nhánh `cfg` khác không chen trước đích chính.
         if lang == Lang::Rust {
-            for import in &scan.imports {
+            for import in scan.imports.iter().chain(&resolver.macro_imports(lang, path, &src)) {
                 inspect(&resolver, doc, &place, import, Pass::Arms, &mut told, &mut report);
             }
         }
@@ -3538,7 +3538,7 @@ pub(crate) fn direct_targets(root: &Path, resolver: &Resolver, file: &str) -> Ta
     let src = scan::source_view(file, &src);
     let scanned = lang.scan_file(file, &src, &Default::default(), &[]);
     let mut out = Vec::new();
-    for import in &scanned.imports {
+    for import in scanned.imports.iter().chain(&resolver.macro_imports(lang, file, &src)) {
         let base = resolver.resolve(lang, file, import);
         let (subs, _) = resolver.import_targets(lang, file, import, &base);
         if let Resolved::Path(p) = base {

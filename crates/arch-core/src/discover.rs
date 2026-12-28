@@ -636,7 +636,7 @@ fn scan_files(root: &Path, files: &[String], wanted: impl Fn(&str) -> bool) -> V
             pipeline: scan.pipeline,
             hosts: if crate::scan::hosts::skipped_path(file) { Vec::new() } else { scan.hosts.hosts },
         };
-        for import in &scan.imports {
+        for import in scan.imports.iter().chain(&resolver.macro_imports(lang, file, &src)) {
             // Cùng các đích như `check` thấy.
             let base = resolver.resolve(lang, file, import);
             let (targets, natives) = resolver.import_targets(lang, file, import, &base);

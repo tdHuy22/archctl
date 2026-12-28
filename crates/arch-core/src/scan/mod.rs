@@ -36,6 +36,7 @@ pub mod yaml;
 
 use lexer::{Backtick, CharLit, LexConfig, Tok, Token};
 use std::collections::HashSet;
+use std::rc::Rc;
 
 /// Tập tên cần tìm. Dựng một lần rồi dùng cho mọi file: số tên tăng theo số
 /// khai báo `flow`, `contract` và `invariant`, nên quét tuyến tính từng tên
@@ -100,6 +101,12 @@ pub struct Import {
     pub external: bool,
     /// Rust: `use ::a::b`. Từ edition 2018, `a` cũng chắc chắn là crate.
     pub rooted: bool,
+    /// Rust: đường dẫn này chỉ là một khả năng, vì macro sinh ra nó không khai triển
+    /// được. Là crate thì nói không chắc; là gì khác thì thôi.
+    pub unsure: bool,
+    /// Rust: điều kiện `cfg` của tên mà đường dẫn này đi qua, để không ghép nó với một
+    /// nhánh không bao giờ cùng có.
+    pub terms: Terms,
 }
 
 /// Rust: đoạn đầu của đường dẫn có trùng một tên không phải crate không. Trùng thì
@@ -141,6 +148,32 @@ pub struct Cfg {
     pub without: Vec<String>,
     /// Trong bao nhiêu nhánh `cfg_if!` lồng nhau.
     pub branches: u8,
+    /// Không cấu hình nào có: `#[cfg(any())]`.
+    pub never: bool,
+}
+
+/// Một điều kiện `cfg` đơn, đủ để biết hai điều kiện có loại nhau không.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Term {
+    /// `target_os` trong `target_os = "linux"`, hay cả điều kiện khi nó không có giá trị.
+    pub key: u64,
+    pub value: u64,
+    /// `false` trong `not(…)`.
+    pub yes: bool,
+    /// `key` chỉ có một giá trị mỗi lần biên dịch: `target_os`, không phải `feature`.
+    pub single: bool,
+}
+
+/// Các điều kiện cùng phải đúng. Thiếu vài điều kiện thì chỉ kém chính xác, không sai.
+pub type Terms = Rc<[Term]>;
+
+/// Không cấu hình nào có cả hai.
+pub fn exclusive(a: &[Term], b: &[Term]) -> bool {
+    a.iter().any(|a| {
+        b.iter().any(|b| {
+            a.key == b.key && if a.value == b.value { a.yes != b.yes } else { a.single && a.yes && b.yes }
+        })
+    })
 }
 
 /// Một tên trùng tên crate có ở những cấu hình nào.
@@ -174,6 +207,7 @@ impl Cfg {
     pub fn and(&self, other: &Cfg) -> Cfg {
         let mut out = self.clone();
         out.test |= other.test;
+        out.never |= other.never;
         out.branches = out.branches.saturating_add(other.branches);
         for f in &other.without {
             if out.without.len() < Self::MAX_FEATURES && !out.without.contains(f) {
@@ -235,7 +269,7 @@ impl Ref {
 }
 
 impl Import {
-    fn local(spec: impl Into<String>, line: usize) -> Self {
+    pub(crate) fn local(spec: impl Into<String>, line: usize) -> Self {
         Import { spec: spec.into(), line, ..Import::default() }
     }
 }
@@ -614,13 +648,23 @@ pub fn rust_bindings(src: &str) -> Vec<(String, String)> {
     rustlang::bindings(&lexer::lex(src, &Lang::Rust.config()))
 }
 
-pub use rustlang::{MacroCall, MacroRules, Module, ModuleName, ModuleNames, UNKNOWN_GLOB};
-pub use rustmacro::{FILE_FUEL as MACRO_FUEL, MacroDef, REPO_FUEL as REPO_MACRO_FUEL};
+pub use rustlang::{both as both_terms, GlueCall, REST, Written, MacroCall, MacroRules, Module, ModuleName, ModuleNames, Placed, UNKNOWN_GLOB};
+pub use rustmacro::{is_plain as is_plain_macro, FILE_FUEL as MACRO_FUEL, MacroDef, REPO_FUEL as REPO_MACRO_FUEL};
 
 /// Tên mà một lời gọi macro đưa vào module chứa nó, khi khai triển theo `def`.
 /// `None`: không khai triển được, hay hết `fuel` ([`MACRO_FUEL`] cho mỗi file).
 pub fn rust_expand(def: &MacroDef, args: &[Token], own: &str, fuel: &mut usize) -> Option<ModuleNames> {
     Some(rustlang::module_names(&def.expand(args, own, fuel)?))
+}
+
+/// Đường dẫn và lời gọi macro mà một lời gọi viết ra, khi khai triển theo `def`.
+pub fn rust_written(def: &MacroDef, args: &[Token], own: &str, fuel: &mut usize) -> Option<Written> {
+    Some(rustlang::written(&def.expand(args, own, fuel)?))
+}
+
+/// Các lời gọi macro mà `wanted` nhận trong một file Rust.
+pub fn rust_glue_calls(src: &str, wanted: impl Fn(&str) -> bool) -> Vec<GlueCall> {
+    rustlang::glue_calls(&lexer::lex(src, &Lang::Rust.config()), wanted)
 }
 
 /// Mọi tên ở tầng ngoài cùng của một file Rust mà `use …::*` từ nơi khác có

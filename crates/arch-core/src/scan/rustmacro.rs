@@ -184,10 +184,47 @@ fn parse(toks: &[Token], matcher: bool, depth: usize) -> Option<Vec<Node>> {
     Some(out)
 }
 
+/// Macro không ghép tham số thành đường dẫn phụ thuộc: `println!("{}", redis)`.
+pub fn is_plain(name: &str) -> bool {
+    const PLAIN: &[&str] = &[
+        "assert", "assert_eq", "assert_ne", "cfg", "column", "compile_error", "concat", "dbg", "debug_assert",
+        "debug_assert_eq", "debug_assert_ne", "env", "eprint", "eprintln", "file", "format", "format_args", "include",
+        "include_bytes", "include_str", "line", "macro_rules", "matches", "module_path", "option_env", "panic", "print",
+        "println", "stringify", "todo", "unimplemented", "unreachable", "vec", "write", "writeln",
+    ];
+    PLAIN.contains(&name)
+}
+
+fn is_punct(node: Option<&Node>, c: char) -> bool {
+    matches!(node, Some(Node::Token(t)) if t.tok == Tok::Punct(c))
+}
+
+/// Có chỗ nào viết `$x::…`, hay đưa `$x` cho một macro khác không.
+fn glues(nodes: &[Node]) -> bool {
+    nodes.iter().enumerate().any(|(i, node)| match node {
+        Node::Token(_) => false,
+        Node::Var(..) => is_punct(nodes.get(i + 1), ':') && is_punct(nodes.get(i + 2), ':'),
+        Node::Group(_, inner) => {
+            let called = i >= 2 && is_punct(nodes.get(i - 1), '!');
+            let named = matches!(nodes.get(i.wrapping_sub(2)), Some(Node::Token(Token { tok: Tok::Word(w), .. })) if !is_plain(w));
+            called && named && !variables(inner).is_empty() || glues(inner)
+        }
+        Node::Repeat(r) => {
+            r.separator.contains(&Tok::Punct(':')) || is_punct(nodes.get(i + 1), ':') || glues(&r.inner)
+        }
+    })
+}
+
 impl MacroDef {
+    /// Macro này có thể ghép một tham số thành đầu một đường dẫn, hay một `use`.
+    pub fn glues(&self) -> bool {
+        self.rules.iter().any(|(_, body)| glues(body))
+    }
+
     /// Token mà `tên! { args }` sinh ra.
     ///
-    /// `own`: tên của crate khai macro, thay cho `$crate`.
+    /// `own`: tên của crate khai macro, thay cho `$crate`. Token lấy từ `args` giữ dòng
+    /// của nó; token của thân macro có dòng 0, vì chúng nằm ở chỗ khai.
     pub fn expand(&self, args: &[Token], own: &str, fuel: &mut usize) -> Option<Vec<Token>> {
         spend(fuel, CALL_COST + args.len())?;
         let args = &split_paths(args)[..];
@@ -425,17 +462,16 @@ fn transcribe(nodes: &[Node], bound: &Bindings, own: &str, out: &mut Vec<Token>,
         spend(fuel, 1)?;
         match node {
             Node::Token(t) if matches!(&t.tok, Tok::Word(w) if w == "$crate") => {
-                out.push(Token { tok: Tok::Word(own.to_string()), line: t.line });
+                out.push(Token { tok: Tok::Word(own.to_string()), line: 0 });
             }
             Node::Token(t) => {
                 spend(fuel, weight(t))?;
-                out.push(t.clone());
+                out.push(Token { tok: t.tok.clone(), line: 0 });
             }
             Node::Group(open, inner) => {
-                let line = out.last().map_or(1, |t| t.line);
-                out.push(Token { tok: Tok::Punct(*open), line });
+                out.push(Token { tok: Tok::Punct(*open), line: 0 });
                 transcribe(inner, bound, own, out, fuel)?;
-                out.push(Token { tok: Tok::Punct(closing(*open)?), line });
+                out.push(Token { tok: Tok::Punct(closing(*open)?), line: 0 });
             }
             Node::Var(name, _) => match bound.get(name) {
                 Some(Bound::One(value)) => {
@@ -443,7 +479,7 @@ fn transcribe(nodes: &[Node], bound: &Bindings, own: &str, out: &mut Vec<Token>,
                     out.extend(value.iter().cloned());
                 }
                 // `$x` của một `macro_rules!` viết trong thân.
-                _ => out.push(Token { tok: Tok::Word(name.clone()), line: 1 }),
+                _ => out.push(Token { tok: Tok::Word(name.clone()), line: 0 }),
             },
             Node::Repeat(Repeat { inner, separator, variables: used, .. }) => {
                 spend(fuel, used.len())?;
@@ -464,7 +500,7 @@ fn transcribe(nodes: &[Node], bound: &Bindings, own: &str, out: &mut Vec<Token>,
                         }
                     }
                     if round > 0 {
-                        out.extend(separator.iter().map(|tok| Token { tok: tok.clone(), line: 1 }));
+                        out.extend(separator.iter().map(|tok| Token { tok: tok.clone(), line: 0 }));
                     }
                     transcribe(inner, &here, own, out, fuel)?;
                 }
