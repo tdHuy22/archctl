@@ -27,6 +27,8 @@ const MAX_SEPARATOR: usize = 3;
 #[derive(Debug, Clone, Default)]
 pub struct MacroDef {
     rules: Vec<(Vec<Node>, Vec<Node>)>,
+    /// Có thể ghép một tham số thành đầu một đường dẫn, hay một `use`.
+    pub glues: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -101,7 +103,8 @@ fn definition(toks: &[Token]) -> Option<MacroDef> {
         ));
         i = body + usize::from(toks.get(body).is_some_and(|t| t.tok == Tok::Punct(';')));
     }
-    Some(MacroDef { rules })
+    let glues = rules.iter().any(|(matcher, body)| glues(body, &opaque(matcher)));
+    Some(MacroDef { rules, glues })
 }
 
 fn closing(open: char) -> Option<char> {
@@ -234,11 +237,6 @@ fn opaque(nodes: &[Node]) -> HashSet<&str> {
 }
 
 impl MacroDef {
-    /// Macro này có thể ghép một tham số thành đầu một đường dẫn, hay một `use`.
-    pub fn glues(&self) -> bool {
-        self.rules.iter().any(|(matcher, body)| glues(body, &opaque(matcher)))
-    }
-
     /// Token mà `tên! { args }` sinh ra.
     ///
     /// `own`: tên của crate khai macro, thay cho `$crate`. Token lấy từ `args` giữ dòng
@@ -247,16 +245,13 @@ impl MacroDef {
         spend(fuel, CALL_COST + args.len())?;
         let args = &split_paths(args)[..];
         spend(fuel, args.len())?;
-        // Lexer bỏ `'a'`, nên không luật nào khớp thì coi chỗ trống là một ký tự.
-        for gaps in [false, true] {
-            for (matcher, body) in &self.rules {
-                spend(fuel, 1)?;
-                let mut bound = Bindings::new();
-                if matches(matcher, args, &mut bound, gaps, fuel) == Some(args.len()) {
-                    let mut out = Vec::new();
-                    transcribe(body, &bound, own, &mut out, fuel)?;
-                    return Some(out);
-                }
+        for (matcher, body) in &self.rules {
+            spend(fuel, 1)?;
+            let mut bound = Bindings::new();
+            if matches(matcher, args, &mut bound, fuel) == Some(args.len()) {
+                let mut out = Vec::new();
+                transcribe(body, &bound, own, &mut out, fuel)?;
+                return Some(out);
             }
         }
         None
@@ -273,13 +268,13 @@ fn spend(fuel: &mut usize, n: usize) -> Option<()> {
 /// Phần giá thêm khi chép một token dài: một chuỗi 100 KB chép hàng nghìn lần.
 fn weight(t: &Token) -> usize {
     match &t.tok {
-        Tok::Word(s) | Tok::Str(s) => s.len() / 64,
+        Tok::Word(s) | Tok::Str(s) | Tok::Quote(s) => s.len() / 64,
         _ => 0,
     }
 }
 
 /// Khớp `nodes` vào đầu `args`; trả số token đã dùng.
-fn matches(nodes: &[Node], args: &[Token], bound: &mut Bindings, gaps: bool, fuel: &mut usize) -> Option<usize> {
+fn matches(nodes: &[Node], args: &[Token], bound: &mut Bindings, fuel: &mut usize) -> Option<usize> {
     let mut at = 0;
     for (k, node) in nodes.iter().enumerate() {
         spend(fuel, 1)?;
@@ -298,7 +293,7 @@ fn matches(nodes: &[Node], args: &[Token], bound: &mut Bindings, gaps: bool, fue
                 if end == at + 1 {
                     return None;
                 }
-                if matches(inner, &args[at + 1..end - 1], bound, gaps, fuel)? != end - at - 2 {
+                if matches(inner, &args[at + 1..end - 1], bound, fuel)? != end - at - 2 {
                     return None;
                 }
                 at = end;
@@ -308,10 +303,7 @@ fn matches(nodes: &[Node], args: &[Token], bound: &mut Bindings, gaps: bool, fue
                     Some(Node::Token(t)) => Some(&t.tok),
                     _ => None,
                 };
-                let gap = gaps
-                    && matches!(kind.as_str(), "expr" | "expr_2021" | "literal" | "tt" | "pat")
-                    && args.get(at).is_none_or(|t| Some(&t.tok) == until);
-                let len = if gap { 0 } else { fragment(kind, &args[at..], until, fuel).filter(|n| *n <= args.len() - at)? };
+                let len = fragment(kind, &args[at..], until, fuel).filter(|n| *n <= args.len() - at)?;
                 spend(fuel, len)?;
                 bound.insert(name.clone(), Bound::One(args[at..at + len].into()));
                 at += len;
@@ -328,7 +320,7 @@ fn matches(nodes: &[Node], args: &[Token], bound: &mut Bindings, gaps: bool, fue
                         }
                     }
                     let mut round = Bindings::new();
-                    match matches(inner, &args[start..], &mut round, gaps, fuel) {
+                    match matches(inner, &args[start..], &mut round, fuel) {
                         Some(n) if start + n > at => at = start + n,
                         _ => break,
                     }
@@ -396,8 +388,7 @@ fn fragment(kind: &str, args: &[Token], until: Option<&Tok>, fuel: &mut usize) -
             one(0)?
         }
         "literal" => literal(args)?,
-        // Lexer không giữ lại lifetime.
-        "lifetime" => 0,
+        "lifetime" => matches!(&args.first()?.tok, Tok::Quote(q) if q.len() == 1 || !q.ends_with('\'')).then_some(1)?,
         "block" if punct(0, '{') => one(0)?,
         "block" => return None,
         "item" => {
@@ -412,6 +403,7 @@ fn fragment(kind: &str, args: &[Token], until: Option<&Tok>, fuel: &mut usize) -
                 }
             }
         }
+        "ty" | "path" if punct(0, '#') || punct(0, '@') => return None,
         _ => {
             let mut i = 0;
             // `Map<A, B>`; trong biểu thức thì `<` là so sánh.
@@ -505,16 +497,16 @@ fn angles(args: &[Token], i: usize) -> Option<usize> {
     None
 }
 
-/// `-1.5e3f64`, `"x"`, `b"x"`, `true`. Lexer tách số thành từng chữ số, và bỏ
-/// `'a'`: macro nhận ký tự thì không khớp.
+/// `-1.5e3f64`, `"x"`, `'x'`, `b"x"`, `true`. Lexer tách số thành từng chữ số.
 fn literal(args: &[Token]) -> Option<usize> {
     let digit = |i: usize| matches!(args.get(i).map(|t| &t.tok), Some(Tok::Punct('0'..='9')));
     let mut i = usize::from(matches!(args.first()?.tok, Tok::Punct('-')));
     match &args.get(i)?.tok {
         Tok::Str(_) => return Some(i + 1),
+        Tok::Quote(q) => return (q.len() > 1 && q.ends_with('\'')).then_some(i + 1),
         Tok::Word(w) if matches!(w.as_str(), "true" | "false") => return Some(i + 1),
         Tok::Word(w) if matches!(w.as_str(), "b" | "c" | "br" | "cr") => {
-            return matches!(args.get(i + 1)?.tok, Tok::Str(_)).then_some(i + 2);
+            return matches!(args.get(i + 1)?.tok, Tok::Str(_) | Tok::Quote(_)).then_some(i + 2);
         }
         Tok::Punct('0'..='9') => {}
         _ => return None,

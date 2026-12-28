@@ -161,6 +161,8 @@ struct Pieces {
     unread: Vec<Call>,
     unread_names: HashMap<String, Cond>,
     words: Words,
+    /// Số bước còn lại, chia cho các module viết trong phần khai triển.
+    left: usize,
 }
 
 /// Các chữ mà một tên có thể được ghép từ đó: viết thường, bỏ `_`, xếp thứ tự, bỏ chữ
@@ -706,7 +708,16 @@ impl Map<'_> {
         const MAX_PIECES: usize = 4096;
         let source = &self.s.modules[m].source;
         // Chia đều cho các module viết trong file, để không tùy module nào hỏi trước.
-        let mut fuel = MACRO_FUEL / source.scopes.iter().filter(|s| !s.calls.is_empty()).count().max(1);
+        let calling = |s: &RustFile| s.scopes.iter().filter(|s| !s.calls.is_empty()).count();
+        let mut fuel = MACRO_FUEL / calling(source).max(1);
+        // Module nằm trong phần khai triển lấy ở phần còn lại của module gọi macro, không thì
+        // một macro sinh hai `mod` gọi lại chính nó là nhân đôi mỗi tầng.
+        if source.toks.is_some() {
+            const APART: usize = 10_000;
+            let source = Rc::clone(source);
+            let outer = self.s.modules[m].parent.map(|up| self.pieces(up, false));
+            fuel = outer.filter(|o| o.all.iter().any(|p| Rc::ptr_eq(&p.source, &source))).map_or(APART, |o| o.left);
+        }
         let mut words = HashMap::new();
         let mut todo = VecDeque::from([(0, 0)]);
         while let Some((at, depth)) = todo.pop_front() {
@@ -728,7 +739,7 @@ impl Map<'_> {
                     let s = &made.scopes[0];
                     let empty = s.decls.is_empty() && s.globs.is_empty() && s.calls.is_empty() && !s.open;
                     // Macro gọi trong phần khai triển nhận cả thứ mà macro ngoài đã ghép.
-                    if d.def.glues() || glued {
+                    if d.def.glues || glued {
                         let piece = (!empty).then_some(out.all.len());
                         out.glued.push(Glued { source: Rc::clone(&made), piece });
                     }
@@ -745,7 +756,7 @@ impl Map<'_> {
                 }
                 if !defs.is_empty() {
                     out.all[at].doubtful.insert(k);
-                    if at == 0 && defs.iter().any(|d| d.def.glues()) {
+                    if at == 0 && defs.iter().any(|d| d.def.glues) {
                         out.unread.push(call.clone());
                     }
                 }
@@ -758,6 +769,7 @@ impl Map<'_> {
             }
         }
         out.words = Words::of(words);
+        out.left = fuel / out.all.iter().skip(1).map(|p| calling(&p.source)).sum::<usize>().max(1);
     }
 
     /// Token của một đoạn mã trong file của `m`.
@@ -869,7 +881,17 @@ impl Map<'_> {
         }
         let mut steps = 64;
         let path = UsePath { path: path.to_string(), rooted: false, external: false };
-        let found = Rc::new(self.macro_at(m, &path, &mut steps));
+        let all = self.macro_at(m, &path, &mut steps);
+        // Một macro tới bằng hai đường (`#[macro_use]` và `use`) vẫn là một: khai triển cả
+        // hai thì mỗi tầng lồng nhau nhân đôi.
+        let mut found: Vec<Def> = Vec::new();
+        for d in all {
+            match found.iter().position(|f| Rc::ptr_eq(&f.def, &d.def)) {
+                Some(at) => found[at].cond = self.s.conds.or(found[at].cond, d.cond),
+                None => found.push(d),
+            }
+        }
+        let found = Rc::new(found);
         self.s.named.insert(key, Rc::clone(&found));
         found
     }
@@ -1696,7 +1718,7 @@ impl Map<'_> {
     fn glued_call(&mut self, m: ModId, env: &Rc<Env>, call: &Call, depth: usize, fuel: &mut usize, out: &mut Vec<(usize, String, Vec<Way>)>) -> bool {
         let at = self.enclosing(m, env, call.scope);
         let defs = self.defs_at(at, env, call);
-        if !defs.iter().any(|d| depth > 0 || d.def.glues()) {
+        if !defs.iter().any(|d| depth > 0 || d.def.glues) {
             return false;
         }
         let toks = self.tokens(m, &env.source);
@@ -1706,7 +1728,7 @@ impl Map<'_> {
             return false;
         }
         let mut read = false;
-        for d in defs.iter().filter(|d| depth > 0 || d.def.glues()) {
+        for d in defs.iter().filter(|d| depth > 0 || d.def.glues) {
             let made = if args.len() > MAX_ARGS { None } else { self.read_expansion(at, d, args, fuel, true) };
             match made {
                 Some(source) => {

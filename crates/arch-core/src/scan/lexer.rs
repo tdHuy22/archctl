@@ -28,6 +28,8 @@ pub enum Tok {
     Define(String, String),
     /// `<stdio.h>` trong chỉ thị `#include` của C/C++.
     SystemStr(String),
+    /// `'x'` hay lifetime `'a` của Rust, kèm dấu nháy; chỉ có khi [`CharLit::Kept`].
+    Quote(String),
     Punct(char),
 }
 
@@ -47,6 +49,8 @@ pub enum CharLit {
     Quoted,
     /// Như trên nhưng `'a` không đóng là lifetime, không phải chuỗi.
     QuotedOrLifetime,
+    /// Như trên, và giữ cả hai làm token: macro khớp theo chúng.
+    Kept,
 }
 
 /// Dấu backtick nghĩa là gì.
@@ -959,16 +963,21 @@ impl Lexer<'_> {
     /// `'a'` là char literal; `'a` không đóng trong Rust là lifetime, và phải
     /// được bỏ qua chứ không nuốt phần còn lại của file làm chuỗi.
     fn char_or_lifetime(&mut self) {
-        if self.cfg.char_literals == CharLit::QuotedOrLifetime && !self.looks_like_char() {
+        let (start, line) = (self.i, self.line);
+        let lifetimes = matches!(self.cfg.char_literals, CharLit::QuotedOrLifetime | CharLit::Kept);
+        if lifetimes && !self.looks_like_char() {
             self.i += 1;
             // `&'a ::b::T`: `a` không phải một tên đứng trước `::b`.
             while self.i < self.cs.len() && is_ident_part(self.cs[self.i]) {
                 self.i += 1;
             }
-            self.step(Prev::Punct('\''));
-            return;
+        } else {
+            self.read_until('\'');
         }
-        self.read_until('\'');
+        if self.cfg.char_literals == CharLit::Kept {
+            let end = self.i.min(self.cs.len());
+            self.out.push(Token { tok: Tok::Quote(self.cs[start..end].iter().collect()), line });
+        }
         self.step(Prev::Punct('\''));
     }
 

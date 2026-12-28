@@ -589,7 +589,7 @@ impl Cx<'_> {
                 Tok::Punct(',') => ", ".to_string(),
                 Tok::Punct(c) => c.to_string(),
                 Tok::Define(n, _) => n.clone(),
-                Tok::SystemStr(s) => s.clone(),
+                Tok::SystemStr(s) | Tok::Quote(s) => s.clone(),
             };
             out.push_str(&piece);
             if out.chars().count() > 60 {

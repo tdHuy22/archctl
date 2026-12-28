@@ -626,7 +626,11 @@ impl Reader<'_> {
         for leaf in leaves.into_iter().filter(|l| !l.path.is_empty()) {
             // Trong phần khai triển của macro, `use $n::{A, B}` tính theo `$n`.
             let line = if leaf.line == 0 { head } else { leaf.line };
-            let path = leaf.path.strip_prefix('$').filter(|p| p.starts_with("crate")).unwrap_or(&leaf.path).to_string();
+            let path = leaf.path.strip_prefix("$crate").map_or(leaf.path.clone(), |rest| format!("crate{rest}"));
+            // `use $n::x;` trong thân `macro_rules!`: chưa biết `$n` là gì.
+            if path.starts_with('$') {
+                continue;
+            }
             let target = UsePath { path, rooted, external: false };
             let written = if leaf.glob { Written::Glob } else { Written::Use };
             self.push(target.clone(), written, (i, line), cond);
