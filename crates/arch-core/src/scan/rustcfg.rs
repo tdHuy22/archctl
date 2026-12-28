@@ -17,31 +17,38 @@ pub const ALWAYS: Cond = 1;
 const MAX_NODES: usize = 1 << 18;
 const MAX_DEPTH: usize = 32;
 
-struct Atom {
-    key: String,
-    value: String,
-    /// Các điều kiện cùng nhóm loại trừ nhau: `target_os = "linux"` và `"macos"`.
-    group: Option<u32>,
-}
+/// Khoá chỉ có một giá trị trong một lần dịch: `target_os = "linux"` và `"macos"` loại
+/// trừ nhau.
+const SINGLE: &[&str] =
+    &["target_os", "target_arch", "target_env", "target_endian", "target_pointer_width", "target_vendor", "family"];
+
+/// Điều kiện đơn: nhóm (chỗ trong [`SINGLE`], hay sau cùng cho các khoá khác), rồi thứ tự
+/// gặp. Các điều kiện của một nhóm vì vậy đứng liền nhau trong mọi sơ đồ.
+type Atom = (u8, u32);
 
 #[derive(Default)]
 pub struct Conds {
     /// `(điều kiện đơn, khi sai, khi đúng)`; số của nút là vị trí cộng 2.
-    nodes: Vec<(u32, Cond, Cond)>,
-    unique: HashMap<(u32, Cond, Cond), Cond>,
+    nodes: Vec<(Atom, Cond, Cond)>,
+    unique: HashMap<(Atom, Cond, Cond), Cond>,
     ands: HashMap<(Cond, Cond), Cond>,
     nots: HashMap<Cond, Cond>,
-    fixed: HashMap<(Cond, u32, bool), Cond>,
-    atoms: Vec<Atom>,
-    named: HashMap<(String, String), u32>,
+    fixed: HashMap<(Cond, Atom, bool), Cond>,
+    /// Theo nhóm: `(khoá, giá trị)`.
+    atoms: [Vec<(String, String)>; SINGLE.len() + 1],
+    named: HashMap<(String, String), Atom>,
 }
 
 impl Conds {
-    fn node(&self, c: Cond) -> (u32, Cond, Cond) {
+    fn node(&self, c: Cond) -> (Atom, Cond, Cond) {
         self.nodes[c as usize - 2]
     }
 
-    fn make(&mut self, atom: u32, no: Cond, yes: Cond) -> Cond {
+    fn make(&mut self, atom: Atom, no: Cond, mut yes: Cond) -> Cond {
+        // Đã là giá trị này thì không là giá trị nào khác của khoá đó.
+        while yes > ALWAYS && usize::from(atom.0) < SINGLE.len() && self.node(yes).0.0 == atom.0 {
+            yes = self.node(yes).1;
+        }
         if no == yes {
             return no;
         }
@@ -52,27 +59,21 @@ impl Conds {
     }
 
     pub fn atom(&mut self, key: &str, value: &str) -> Cond {
-        const SINGLE: &[&str] =
-            &["target_os", "target_arch", "target_env", "target_endian", "target_pointer_width", "target_vendor", "family"];
-        let id = match self.named.get(&(key.to_string(), value.to_string())) {
-            Some(id) => *id,
+        let name = (key.to_string(), value.to_string());
+        let atom = match self.named.get(&name) {
+            Some(atom) => *atom,
             None => {
-                let id = self.atoms.len() as u32;
-                let group = SINGLE.iter().position(|s| *s == key).map(|g| g as u32);
-                self.atoms.push(Atom { key: key.to_string(), value: value.to_string(), group });
-                self.named.insert((key.to_string(), value.to_string()), id);
-                id
+                let group = SINGLE.iter().position(|s| *s == key).unwrap_or(SINGLE.len());
+                let atom = (group as u8, self.atoms[group].len() as u32);
+                self.atoms[group].push(name.clone());
+                self.named.insert(name, atom);
+                atom
             }
         };
-        self.make(id, NEVER, ALWAYS)
+        self.make(atom, NEVER, ALWAYS)
     }
 
     pub fn and(&mut self, a: Cond, b: Cond) -> Cond {
-        let all = self.and_raw(a, b);
-        if all == a || all == b || self.possible(all) { all } else { NEVER }
-    }
-
-    fn and_raw(&mut self, a: Cond, b: Cond) -> Cond {
         match (a.min(b), a.max(b)) {
             (NEVER, _) => NEVER,
             (ALWAYS, other) => other,
@@ -88,7 +89,7 @@ impl Conds {
                 let top = x.min(y);
                 let (a0, a1) = if x == top { (a0, a1) } else { (a, a) };
                 let (b0, b1) = if y == top { (b0, b1) } else { (b, b) };
-                let (no, yes) = (self.and_raw(a0, b0), self.and_raw(a1, b1));
+                let (no, yes) = (self.and(a0, b0), self.and(a1, b1));
                 let out = self.make(top, no, yes);
                 self.ands.insert((a, b), out);
                 out
@@ -133,7 +134,7 @@ impl Conds {
     }
 
     /// `c` khi điều kiện đơn `atom` nhận giá trị `value`.
-    fn when(&mut self, c: Cond, atom: u32, value: bool) -> Cond {
+    fn when(&mut self, c: Cond, atom: Atom, value: bool) -> Cond {
         if c <= ALWAYS || self.node(c).0 > atom {
             return c;
         }
@@ -165,40 +166,12 @@ impl Conds {
         }
         let mut out = c;
         for atom in atoms {
-            let Atom { key, value, .. } = &self.atoms[atom as usize];
+            let (key, value) = &self.atoms[usize::from(atom.0)][atom.1 as usize];
             if let Some(value) = known(key, value) {
                 out = self.when(out, atom, value);
             }
         }
         out
-    }
-
-    /// Còn cấu hình nào đúng không, khi mỗi nhóm loại trừ chỉ có một giá trị.
-    fn possible(&self, c: Cond) -> bool {
-        const MAX_STEPS: usize = 4096;
-        let mut todo = vec![(c, Vec::new())];
-        let mut steps = 0;
-        while let Some((c, taken)) = todo.pop() {
-            steps += 1;
-            if c == ALWAYS || steps > MAX_STEPS {
-                return true;
-            }
-            if c == NEVER {
-                continue;
-            }
-            let (atom, no, yes) = self.node(c);
-            match self.atoms[atom as usize].group {
-                Some(group) if taken.contains(&group) => {}
-                Some(group) => {
-                    let mut with = taken.clone();
-                    with.push(group);
-                    todo.push((yes, with));
-                }
-                None => todo.push((yes, taken.clone())),
-            }
-            todo.push((no, taken));
-        }
-        false
     }
 
     /// Đọc một điều kiện: `all(unix, not(feature = "x"))`. `package` phân biệt feature

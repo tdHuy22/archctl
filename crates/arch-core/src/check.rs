@@ -348,6 +348,7 @@ fn check_with(
         v.iter().map(String::as_str).collect()
     }
 
+    let known = Owners::default();
     for path in files {
         let Some(lang) = Lang::for_path(path) else {
             continue;
@@ -389,7 +390,7 @@ fn check_with(
         let src = scan::source_view(path, &src);
         let scan = lang.scan_file(path, &src, &needle_set, &as_refs(&table_needles));
         let mut told = Told::default();
-        let place = Place { lang, path, from };
+        let place = Place { lang, path, from, owners: &known };
         let mapped = lang == Lang::Rust && std::env::var_os("ARCHCTL_RUST").is_some();
         if mapped {
             let deps = resolver.rust_deps_of(path);
@@ -2222,6 +2223,22 @@ struct Place<'a> {
     lang: Lang,
     path: &'a str,
     from: &'a str,
+    owners: &'a Owners,
+}
+
+/// Component chứa mỗi file đã hỏi: nhiều import cùng trỏ tới một file.
+#[derive(Default)]
+struct Owners(std::cell::RefCell<HashMap<String, Option<String>>>);
+
+impl Owners {
+    fn of(&self, doc: &Document, path: &str) -> Option<String> {
+        if let Some(found) = self.0.borrow().get(path) {
+            return found.clone();
+        }
+        let found = owners_of(doc, path).into_iter().next();
+        self.0.borrow_mut().insert(path.to_string(), found.clone());
+        found
+    }
 }
 
 /// Rust: những gì đã báo trong file đang đọc.
@@ -2254,7 +2271,7 @@ enum Pass {
 fn inspect(
     resolver: &Resolver,
     doc: &Document,
-    &Place { lang, path, from }: &Place,
+    &Place { lang, path, from, owners }: &Place,
     import: &scan::Import,
     pass: Pass,
     told: &mut Told,
@@ -2270,8 +2287,8 @@ fn inspect(
     // `src/release` của Android) thì đích vẫn rõ.
     if lang == Lang::Java && base == Resolved::Missing {
         let candidates = resolver.java_candidates(path, &import.spec);
-        let owners: BTreeSet<Option<String>> = candidates.iter().map(|c| owners_of(doc, c).first().cloned()).collect();
-        if let ([first, ..], [Some(_)]) = (candidates.as_slice(), owners.iter().cloned().collect::<Vec<_>>().as_slice()) {
+        let found: BTreeSet<Option<String>> = candidates.iter().map(|c| owners_of(doc, c).first().cloned()).collect();
+        if let ([first, ..], [Some(_)]) = (candidates.as_slice(), found.iter().cloned().collect::<Vec<_>>().as_slice()) {
             base = Resolved::Path(first.clone());
         }
     }
@@ -2280,14 +2297,14 @@ fn inspect(
         Pass::Arms if import.other_arm => resolver.import_targets(lang, path, import, &base),
         Pass::Arms => (resolver.arm_targets(path, import), Vec::new()),
     };
-    if report_targets(resolver, doc, &Place { lang, path, from }, import, (base, submodules), pass, told, report) { natives } else { Vec::new() }
+    if report_targets(resolver, doc, &Place { lang, path, from, owners }, import, (base, submodules), pass, told, report) { natives } else { Vec::new() }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn report_targets(
     resolver: &Resolver,
     doc: &Document,
-    &Place { lang, path, from }: &Place,
+    &Place { lang, path, from, owners }: &Place,
     import: &scan::Import,
     (base, submodules): (Resolved, Vec<String>),
     pass: Pass,
@@ -2325,7 +2342,7 @@ fn report_targets(
     // module con của nó cùng nằm ở đó.
     let mut targets: Vec<String> = Vec::new();
     match &base {
-        Resolved::Path(target) => targets.extend(owners_of(doc, target).first().cloned()),
+        Resolved::Path(target) => targets.extend(owners.of(doc, target)),
         // Thư viện không được khai báo `external` thì không tham gia luật. Bắt
         // khai báo mọi gói npm hay mọi header hệ thống sẽ khiến file luật dài
         // vô ích.
@@ -2364,10 +2381,10 @@ fn report_targets(
         Resolved::Internal => {}
     }
     for sub in submodules {
-        if let Some(name) = owners_of(doc, &sub).first()
-            && !targets.contains(name)
+        if let Some(name) = owners.of(doc, &sub)
+            && !targets.contains(&name)
         {
-            targets.push(name.clone());
+            targets.push(name);
         }
     }
 

@@ -2244,7 +2244,7 @@ fn rust_file_dat_o_nhieu_cho() {
     ];
     let (found, _) = kiem("rust-test-cua-bin", &files, law);
     let got: Vec<_> = found.iter().map(|(from, to, line)| (from.as_str(), to.as_str(), *line)).collect();
-    assert_eq!(got, [("src/main.rs", "Mock", 3)]);
+    assert_eq!(got, [("src/main.rs", "Mock", 2)]);
 
     let law = "component A at a/** @human #accepted\n\
                component M at b/src/mock.rs @human #accepted\n\
