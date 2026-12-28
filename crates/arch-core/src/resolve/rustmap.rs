@@ -121,7 +121,7 @@ struct Entry {
     name: Name,
     /// Chỉ những gì module ngoài thấy được.
     outside: bool,
-    found: Vec<Binding>,
+    found: Rc<Vec<Binding>>,
     /// Các ô phải tính lại khi ô này đổi.
     users: Vec<usize>,
     /// Đang đợi ở hàng của chặng nào.
@@ -136,12 +136,20 @@ const GLOBS: &str = "*";
 #[derive(Default)]
 struct Carriers {
     listed: HashSet<ModId>,
+    /// Crate đã có đủ `declared`, `named`, `loose`, mà chưa biết các `use …::*` tới đâu.
+    indexed: HashSet<ModId>,
+    named: HashSet<(u64, ModId)>,
+    /// Module có thể có mọi tên, kể cả nhờ một `use …::*`; `true` là nhìn từ ngoài cũng thấy.
+    loose: HashMap<ModId, bool>,
     /// Mã băm của tên → các module khai nó; `true` là khai công khai.
     declared: HashMap<u64, Vec<(ModId, bool)>>,
     /// Module có thể có mọi tên.
     wild: Vec<(ModId, bool)>,
     /// Module → các module có `use nó::*`; `true` là `pub use`.
     fans: HashMap<ModId, Vec<(ModId, bool)>>,
+    /// Module mà mọi `use …::*` đều là `crate::*`, hay đều là `super::*`: tên nào không khai
+    /// ở nó thì module kia đã có, khỏi hỏi ngược lại.
+    echoes: HashMap<ModId, ModId>,
     /// Mã băm của tên → module có thể có nó → ngoài module đó có thấy không.
     known: HashMap<u64, HashMap<ModId, bool>>,
     any: HashMap<ModId, bool>,
@@ -693,22 +701,43 @@ impl Map<'_> {
             let pieces = self.pieces(m, plain);
             let c = &mut self.s.carriers[usize::from(plain)];
             let mut wild = !pieces.unread_names.is_empty() || !pieces.words.0.is_empty();
+            let mut globs = None;
+            let mut back: Vec<Option<ModId>> = Vec::new();
             for piece in &pieces.all {
                 let scope = &piece.source.scopes[piece.scope];
                 wild |= scope.open;
                 for (name, decls) in &scope.decls {
                     c.declared.entry(hash(name)).or_default().push((m, decls.iter().any(|d| d.seen.beyond())));
+                    c.named.insert((hash(name), m));
                 }
                 for name in scope.macros.keys() {
                     c.declared.entry(hash(name)).or_default().push((m, true));
+                    c.named.insert((hash(name), m));
+                }
+                for glob in &scope.globs {
+                    *globs.get_or_insert(false) |= glob.seen.beyond();
+                    back.push(match glob.target.path.as_str() {
+                        "crate" => Some(self.s.modules[m].root),
+                        "super" => self.s.modules[m].parent,
+                        _ => None,
+                    });
                 }
             }
+            back.dedup();
             if wild {
                 c.wild.push((m, true));
+            } else if back.len() == 1
+                && let Some(Some(t)) = back.pop()
+            {
+                c.echoes.insert(m, t);
+            }
+            if let Some(public) = wild.then_some(true).or(globs) {
+                c.loose.insert(m, public);
             }
         }
+        self.s.carriers[usize::from(plain)].indexed.insert(root);
         for &m in &all {
-            for glob in self.value(m, GLOBS, false, ask) {
+            for glob in self.value(m, GLOBS, false, ask).iter() {
                 let c = &mut self.s.carriers[usize::from(plain)];
                 match glob.to {
                     To::Module(t) => c.fans.entry(t).or_default().push((m, glob.seen_by != Some(m))),
@@ -755,10 +784,10 @@ impl Map<'_> {
     }
 
     /// Module `t` có thể có tên `name` không, nhìn từ ngoài nó hay từ trong.
-    fn may_have(&mut self, t: ModId, name: &str, outside: bool, plain: bool) -> bool {
+    fn may_have(&mut self, t: ModId, (name, key): (&str, u64), outside: bool, plain: bool) -> bool {
         let k = usize::from(plain);
-        if self.s.carriers[k].listed.contains(&self.s.modules[t].root) {
-            let key = hash(name);
+        let root = self.s.modules[t].root;
+        if self.s.carriers[k].listed.contains(&root) {
             if !self.s.carriers[k].known.contains_key(&key) {
                 let from = self.s.carriers[k].declared.get(&key).cloned().unwrap_or_default();
                 let found = self.spread(from, plain);
@@ -766,6 +795,10 @@ impl Map<'_> {
             }
             let c = &self.s.carriers[k];
             return [&c.known[&key], &c.any].iter().any(|all| all.get(&t).is_some_and(|public| *public || !outside));
+        }
+        if self.s.carriers[k].indexed.contains(&root) {
+            let c = &self.s.carriers[k];
+            return c.named.contains(&(key, t)) || c.loose.get(&t).is_some_and(|public| *public || !outside);
         }
         let pieces = self.pieces(t, plain);
         !pieces.unread_names.is_empty()
@@ -1158,11 +1191,12 @@ impl Map<'_> {
 
     fn macro_by_glob(&mut self, m: ModId, name: &str, viewer: ModId, steps: &mut usize) -> Vec<Def> {
         let ask = Asking { plain: true, ..OUTSIDE };
-        for glob in self.value(m, GLOBS, false, ask) {
+        let key = (name, hash(name));
+        for glob in self.value(m, GLOBS, false, ask).iter() {
             if let To::Module(t) = glob.to
                 && *steps > 0
                 && self.sees(viewer, glob.seen_by)
-                && self.may_have(t, name, false, true)
+                && self.may_have(t, key, false, true)
             {
                 *steps -= 1;
                 let found = self.macro_in(t, name, viewer, steps);
@@ -1224,7 +1258,7 @@ impl Map<'_> {
 
     /// `outside`: chỉ những gì module ngoài `module` thấy được. Nhờ vậy `use …::*` riêng
     /// tư của các module không nối cả crate thành một vòng.
-    fn value(&mut self, module: ModId, name: &str, outside: bool, ask: Asking) -> Vec<Binding> {
+    fn value(&mut self, module: ModId, name: &str, outside: bool, ask: Asking) -> Rc<Vec<Binding>> {
         let table = &mut self.s.tables[usize::from(ask.plain)];
         let first = table.entries.len();
         let key = (module, Rc::from(name), outside);
@@ -1232,7 +1266,7 @@ impl Map<'_> {
             Some(at) => *at,
             None => {
                 let name = Rc::clone(&key.1);
-                table.entries.push(Entry { module, name, outside, found: Vec::new(), users: Vec::new(), waiting: [true; 2] });
+                table.entries.push(Entry { module, name, outside, found: Rc::default(), users: Vec::new(), waiting: [true; 2] });
                 table.keys.insert(key, first);
                 table.queues.iter_mut().for_each(|q| q.push_back(first));
                 first
@@ -1243,12 +1277,12 @@ impl Map<'_> {
                 if table.edges.insert((at, user)) {
                     table.entries[at].users.push(user);
                 }
-                table.entries[at].found.clone()
+                Rc::clone(&table.entries[at].found)
             }
             None => {
                 let whole = at < first || self.solve(ask.plain);
                 let table = &mut self.s.tables[usize::from(ask.plain)];
-                let found = table.entries[at].found.clone();
+                let found = Rc::clone(&table.entries[at].found);
                 if !whole {
                     // Chưa giải xong thì không giữ, để câu hỏi sau không tùy câu này. Trừ danh
                     // sách `use …::*`: mọi tên đều cần nó, và luôn hỏi theo cùng một thứ tự.
@@ -1287,20 +1321,20 @@ impl Map<'_> {
             }
             let entry = &mut self.s.tables[t].entries[at];
             entry.waiting[usize::from(late)] = false;
-            let (module, name, outside, old) = (entry.module, Rc::clone(&entry.name), entry.outside, entry.found.clone());
+            let (module, name, outside, old) = (entry.module, Rc::clone(&entry.name), entry.outside, Rc::clone(&entry.found));
             let ask = Asking { line: true, user: Some(at), late, plain, from: module, ..OUTSIDE };
-            let mut found = old.clone();
+            let mut found = Vec::clone(&old);
             if &*name == GLOBS {
                 let new = self.globs(module, ask);
                 self.merge_globs(&mut found, new);
             } else {
                 self.names(module, &name, outside, ask, &mut found);
             }
-            if found == old {
+            if found == *old {
                 continue;
             }
             let table = &mut self.s.tables[t];
-            table.entries[at].found = found;
+            table.entries[at].found = Rc::new(found);
             for k in 0..table.entries[at].users.len() {
                 let user = table.entries[at].users[k];
                 for stage in usize::from(late)..2 {
@@ -1391,25 +1425,31 @@ impl Map<'_> {
         }
         let (types, values) = (self.s.conds.not(types), self.s.conds.not(values));
         let has_globs = pieces.all.iter().any(|p| p.source.scopes[p.scope].globs.iter().any(|g| g.seen.beyond() || !outside));
-        for glob in if has_globs { self.value(m, GLOBS, false, ask) } else { Vec::new() } {
+        let globs = if has_globs { self.value(m, GLOBS, false, ask) } else { Rc::default() };
+        let key = (name, hash(name));
+        for glob in globs.iter() {
             if outside && glob.seen_by == Some(m) {
                 continue;
             }
             match glob.to {
                 To::Module(t) => {
+                    let c = &self.s.carriers[usize::from(ask.plain)];
+                    if c.echoes.get(&t) == Some(&m) && !c.named.contains(&(key.1, t)) {
+                        continue;
+                    }
                     let beyond = !self.sees(m, Some(t));
-                    if self.s.conds.and(glob.cond, types) == NEVER && self.s.conds.and(glob.cond, values) == NEVER
-                        || !self.may_have(t, name, beyond, ask.plain)
+                    if !self.may_have(t, key, beyond, ask.plain)
+                        || self.s.conds.and(glob.cond, types) == NEVER && self.s.conds.and(glob.cond, values) == NEVER
                     {
                         continue;
                     }
-                    for b in self.value(t, name, beyond, ask) {
+                    for b in self.value(t, name, beyond, ask).iter() {
                         // Đã có đích này ở điều kiện rộng bằng thế thì khỏi tính: nhiều module
                         // `pub use crate::*` thì câu nào cũng dẫn về cùng một chỗ.
                         let seen_by = self.narrower(glob.seen_by, b.seen_by);
                         let guess = b.guess || glob.guess;
                         let late = b.late || glob.late;
-                        let unless = b.unless.or_else(|| glob.unless.clone());
+                        let unless = b.unless.clone().or_else(|| glob.unless.clone());
                         let known = |o: &Binding| {
                             o.cond == b.cond && o.glob && o.to == b.to && o.seen_by == seen_by && o.guess == guess && o.unless == unless && o.late <= late
                         };
@@ -1419,12 +1459,12 @@ impl Map<'_> {
                         let cond = self.s.conds.and(glob.cond, b.cond);
                         let free = if matches!(b.to, To::Item(_, true)) { values } else { types };
                         let cond = self.s.conds.and(cond, free);
-                        self.merge(out, Binding { to: b.to, cond, seen_by, glob: true, guess, unless, late });
+                        self.merge(out, Binding { to: b.to.clone(), cond, seen_by, glob: true, guess, unless, late });
                     }
                 }
                 To::Open => {
                     let cond = self.s.conds.and(glob.cond, types);
-                    self.merge(out, Binding { to: To::Open, cond, ..glob });
+                    self.merge(out, Binding { to: To::Open, cond, ..glob.clone() });
                 }
                 _ => {}
             }
@@ -1450,10 +1490,10 @@ impl Map<'_> {
                     self.merge(out, vague(To::Module(to), base));
                 }
             } else {
-                for b in self.value(root, name, false, ask) {
+                for b in self.value(root, name, false, ask).iter() {
                     if matches!(b.to, To::Module(_)) {
                         let cond = self.s.conds.and(base, b.cond);
-                        self.merge(out, Binding { late: b.late, unless: b.unless, ..vague(b.to, cond) });
+                        self.merge(out, Binding { late: b.late, unless: b.unless.clone(), ..vague(b.to.clone(), cond) });
                     }
                 }
             }
@@ -1538,7 +1578,7 @@ impl Map<'_> {
     /// Như [`Self::value`]; hỏi từ ngoài thì đã giải xong, nên bỏ các đích chỉ tính khi
     /// không thấy một tên mà rốt cuộc có thấy.
     fn bindings(&mut self, m: ModId, name: &str, outside: bool, ask: Asking) -> Vec<Binding> {
-        let mut found = self.value(m, name, outside, ask);
+        let mut found = Rc::unwrap_or_clone(self.value(m, name, outside, ask));
         if ask.user.is_none() && found.iter().any(|b| b.unless.is_some()) {
             let gone: Vec<bool> = found.iter().map(|b| b.unless.as_ref().is_some_and(|u| self.filled(u, ask.plain, &mut Vec::new()))).collect();
             if found.iter().zip(&gone).any(|(b, gone)| !gone && !b.to.is_vague()) {
