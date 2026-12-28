@@ -2092,6 +2092,18 @@ fn rust_file_dat_o_nhieu_cho() {
                deny Ev -> Unix, Win @human #accepted\n";
     let lib = "#[cfg(unix)] #[path = \"sys/unix.rs\"] pub mod sys;\n#[cfg(windows)] #[path = \"sys/windows.rs\"] pub mod sys;\n";
     let real = "pub struct Conn;\npub mod ev;\n";
+    // `m!{ pub mod ev }`: dấu `;` do macro thêm.
+    let given = "pub struct Conn;\nmacro_rules! m { ($v:vis mod $n:ident) => { $v mod $n; } }\nm!{ pub mod ev }\n";
+    let files = [
+        ("Cargo.toml", TOML),
+        ("src/lib.rs", lib),
+        ("src/sys/unix.rs", given),
+        ("src/sys/windows.rs", "pub struct Conn;\n"),
+        ("src/sys/ev.rs", "use crate::sys::Conn;\n"),
+    ];
+    let (found, _) = kiem("rust-mod-qua-macro", &files, law);
+    let got: Vec<_> = found.iter().map(|(_, to, _)| to.as_str()).collect();
+    assert_eq!(got, ["Unix"]);
     for other in [
         "pub struct Conn;\npub mod ev { use super::*; }\n",
         "pub struct Conn;\n// mod ev;\n",
@@ -2127,6 +2139,74 @@ fn rust_file_dat_o_nhieu_cho() {
     got.sort_unstable();
     got.dedup();
     assert_eq!(got, ["Mock", "Real"]);
+
+    // Một thứ khác cũng tên `app` thì `app::` vẫn là thư viện, dịch không có `cfg(test)`.
+    let law = "component Main at src/main.rs, src/cli.rs @human #accepted\n\
+               component Real at src/real.rs @human #accepted\n\
+               component Mock at src/mock.rs @human #accepted\n\
+               component R at src/** @human #accepted\n\
+               deny Main -> Real, Mock @human #accepted\n";
+    let swap = "#[cfg_attr(test, path = \"mock.rs\")] pub mod real;\n";
+    let named = format!("{swap}pub mod app;\n");
+    for (lib, main, cli) in [
+        (swap, "extern crate app;\nuse app::real;\nfn main() { real::f() }\n", ""),
+        (swap, "use app::{self, real};\nfn main() { real::f() }\n", ""),
+        (named.as_str(), "mod cli;\nfn main() { cli::run() }\n", "use app::real;\npub fn run() { real::f() }\n"),
+    ] {
+        let files = [
+            ("Cargo.toml", TOML),
+            ("src/lib.rs", lib),
+            ("src/app.rs", "pub struct App;\n"),
+            ("src/main.rs", main),
+            ("src/cli.rs", cli),
+            ("src/real.rs", ""),
+            ("src/mock.rs", ""),
+        ];
+        let (found, _) = kiem("rust-trung-ten-thu-vien", &files, law);
+        let got: Vec<_> = found.iter().map(|(_, to, _)| to.as_str()).collect();
+        assert_eq!(got, ["Real"], "{lib}{main}");
+    }
+
+    // `super` của file mà chỉ một binary đặt là gốc của binary đó, không phải `lib.rs`.
+    let law = "component S at src/s.rs @human #accepted\n\
+               component P at src/p.rs @human #accepted\n\
+               component Q at src/q.rs @human #accepted\n\
+               component W at src/w.rs @human #accepted\n\
+               component R at src/** @human #accepted\n\
+               deny S -> P, Q, W @human #accepted\n";
+    let bin = "#[path = \"../p.rs\"] mod p;\n#[path = \"../q.rs\"] mod q;\n#[path = \"../s.rs\"] mod s;\n\
+               #[cfg(test)] use p as k;\n#[cfg(not(test))] use q as k;\nfn main() {}\n";
+    let files = [
+        ("Cargo.toml", TOML),
+        ("src/lib.rs", "mod w;\npub use w as k;\n"),
+        ("src/bin/y.rs", bin),
+        ("src/s.rs", "pub fn go() { super::k::f() }\n"),
+        ("src/p.rs", ""),
+        ("src/q.rs", ""),
+        ("src/w.rs", ""),
+    ];
+    let (found, _) = kiem("rust-super-binary", &files, law);
+    let mut got: Vec<_> = found.iter().map(|(_, to, _)| to.as_str()).collect();
+    got.sort_unstable();
+    assert_eq!(got, ["P", "Q"]);
+
+    // Đặt ở hai crate: `super` theo thư viện, và không loại nhánh nào.
+    let bin = "#[path = \"../p.rs\"] mod p;\n#[path = \"../q.rs\"] mod q;\n#[path = \"../w.rs\"] mod w;\n#[path = \"../s.rs\"] mod s;\n\
+               use w as k;\nfn main() {}\n";
+    let lib = "mod p; mod q; mod w;\n#[cfg(unix)] mod s;\n#[cfg(unix)] use p as k;\n#[cfg(windows)] use q as k;\n";
+    let files = [
+        ("Cargo.toml", TOML),
+        ("src/lib.rs", lib),
+        ("src/bin/y.rs", bin),
+        ("src/s.rs", "pub fn go() { super::k::f() }\n"),
+        ("src/p.rs", ""),
+        ("src/q.rs", ""),
+        ("src/w.rs", ""),
+    ];
+    let (found, _) = kiem("rust-super-hai-crate", &files, law);
+    let mut got: Vec<_> = found.iter().map(|(_, to, _)| to.as_str()).collect();
+    got.sort_unstable();
+    assert_eq!(got, ["P", "Q"]);
 
     // Binary có `cfg(test)` của riêng nó; thư viện mà nó gọi thì không.
     let law = "component Main at src/main.rs, src/t.rs @human #accepted\n\

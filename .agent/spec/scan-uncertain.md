@@ -19,6 +19,8 @@ Bộ quét không được im lặng khi nó không biết. Mỗi chỗ từng g
 | Macro trong repo nhận `redis` rồi viết `redis::open()` | im lặng | phụ thuộc ở dòng gọi macro; quá trần thì cảnh báo |
 | Macro của gói ngoài nhận `redis`, `Cargo.toml` khai `redis`, rồi `redis::f()` | báo là crate | cảnh báo: có thể là `mod redis` do macro sinh |
 | `#[cfg(any())] use a as k;`, hai nhánh `x` và `not(x)` nối nhau | tính cả | bỏ nhánh không bao giờ có |
+| `use crate::sys::Conn` viết trong `sys/unix.rs`, `sys` đặt ở hai file theo `cfg` | một file, có thể sai nhánh | chỉ nhánh có mặt cùng file đó; không chắc file chỉ khai ở một chỗ trong một crate thì tính cả hai |
+| Đích chỉ có khi `cfg(test)`, gọi từ crate khác trong gói | tính cả | bỏ: thư viện mà crate khác dùng không có `cfg(test)` |
 | `package = """redis"""` | im lặng | tên gói |
 | Template, chú thích JS không có chỗ đóng | im lặng | cảnh báo, kèm dòng |
 | Tên trùng crate chỉ có ở một cấu hình (`#[cfg]`, macro tự thêm `#[cfg(test)]`), crate không khai | im lặng, hay báo là crate | cảnh báo, chỉ khi có luật cấm tên đó |

@@ -656,9 +656,14 @@ cảnh báo: mọi import tuyệt đối thành gói bên thứ ba.
   self::types::*` ở `lib.rs` được lần tới file khai tên đó. Còn trỏ về `lib.rs`:
   macro `#[macro_export]`, và tên do macro sinh ra (`s! { pub struct Y { … } }`).
 - **Rust: `#[path = "…"]`** được đọc, cả trong `cfg_attr`; đường dẫn tuyệt đối hay ra
-  ngoài repo thì bỏ. Một file đặt ở hai nơi thì `super` tính theo nơi đầu, còn
-  điều kiện `cfg` dẫn tới nó thì bỏ, nên có thể tính thừa nhánh. Hai hàm
+  ngoài repo thì bỏ. Một file đặt ở hai nơi thì điều kiện `cfg` dẫn tới nó bị
+  bỏ, nên có thể tính thừa nhánh; `crate` và `super` thì tính theo một nơi: crate có thư
+  mục chứa nó trước. File mà cả thư viện lẫn binary đặt bằng `#[path]` vì vậy có thể sót
+  đích của crate kia. Hai hàm
   trong một file cùng khai `mod t` bằng hai `#[path]` khác nhau thì tính cả hai.
+- **Rust: đường dẫn trỏ về chính file đang viết**, như `crate::a::c::f::W` trong `a/c.rs`
+  với `mod f { pub use crate::a::*; }`, thì không lần tiếp: chỉ câu `use` trong `f` là phụ
+  thuộc.
 - **Rust: tên trung gian.** `use crate::prelude::api; use api::x::Y;` được lần tới
   `api/x.rs`. Chỗ không lần được (`include!`, macro sinh ra tên,
   hơn 256 module cho một đường dẫn hay 1 triệu bước cho cả lần quét) thì tra theo tên từ gốc crate: `api::x` ra

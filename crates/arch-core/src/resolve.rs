@@ -240,6 +240,13 @@ pub struct Resolver {
 /// Các đường dẫn, và đã đọc hết chưa. Xem [`Resolver::glued`].
 type Glued = (Vec<Pasted>, bool);
 
+/// Số chỗ khai `mod` của một file.
+enum Sites {
+    One,
+    Many,
+    ManyCrates,
+}
+
 #[derive(Default)]
 struct PathSites {
     at: HashMap<String, HashSet<(String, String)>>,
@@ -304,6 +311,8 @@ struct Presence {
     terms: Terms,
     /// Các file trên đường đó, kể cả nó.
     chain: HashSet<String>,
+    /// File trên cùng của đường đi `super` từ file này: thường là gốc crate.
+    top: String,
 }
 
 /// `(tên, đường dẫn)` mà một file đưa vào phạm vi. Xem [`crate::scan::rust_bindings`].
@@ -884,9 +893,11 @@ impl Resolver {
         if self.sibling(importer, name).is_none_or(|c| c.src != root.dir) {
             return importer;
         }
-        // `extern crate self as app;`.
+        // `extern crate self as app;`, không phải `mod app;` hay `extern crate app;`.
         let itself = root.file.is_some_and(|f| {
-            self.module_names_of(&f).modules.get("self").is_some_and(|m| m.names.contains_key(name))
+            let names = self.module_names_of(&f);
+            let path = names.modules.get("self").and_then(|m| m.names.get(name)?.path.as_deref());
+            matches!(path, Some("self" | "crate")) || names.renamed_crates.iter().any(|(new, real)| new == name && real == "self")
         });
         if itself { importer } else { OUTSIDE }
     }
@@ -2637,6 +2648,10 @@ impl Resolver {
         }
         // Không đoạn nào là module: đích là chính `base` — `use super::Import`
         // trỏ vào module cha.
+        // `super` của file mà một binary đặt bằng `#[path]`: file gốc của binary đó.
+        if let Some((file, _)) = from.as_ref().filter(|(file, inner)| root.is_some() && inner == "self" && self.is_root(file)) {
+            return Some(self.root_item(importer, file, parts, depth));
+        }
         if let Some(r) = root
             && r.dir == base
             && from.as_ref().is_none_or(|(file, inner)| r.file.as_ref() == Some(file) && inner == "self")
@@ -2734,7 +2749,7 @@ impl Resolver {
     }
 
     /// `file` có viết `mod name;` không: thân ở file khác, không phải `mod name { … }`,
-    /// chú thích hay chuỗi.
+    /// chú thích hay chuỗi. `m!{ mod name }`: dấu `;` do macro thêm.
     fn declares(&self, file: &str, name: &str) -> bool {
         if !self.mods_of(file).names.contains(name) {
             return false;
@@ -2747,7 +2762,7 @@ impl Resolver {
         let found: HashSet<String> = toks
             .windows(3)
             .filter_map(|t| match (&t[0].tok, &t[1].tok, &t[2].tok) {
-                (Tok::Word(word), Tok::Word(name), Tok::Punct(';')) if word == "mod" => Some(name.trim_start_matches("r#").to_string()),
+                (Tok::Word(word), Tok::Word(name), next) if word == "mod" && *next != Tok::Punct('{') => Some(name.trim_start_matches("r#").to_string()),
                 _ => None,
             })
             .collect();
@@ -2891,14 +2906,21 @@ impl Resolver {
             at = parent;
         }
         let matters = by_path || path.iter().any(|(_, terms)| !terms.is_empty());
-        let mut out = Presence::default();
+        let top = path.last().map(|(file, _)| file.clone()).unwrap_or_default();
+        let mut out = Presence { top, ..Presence::default() };
         let mut sure = true;
         for (file, terms) in path {
             // Từ đây lên có hơn một đường, mỗi đường một điều kiện.
-            let sites = if matters { self.mounts_of(&file) } else { Some(1) };
+            let sites = if matters { self.mounts_of(&file) } else { Some(Sites::One) };
             out.chain.insert(file);
-            if sites.is_some_and(|n| n > 1) {
-                break;
+            match sites {
+                // `crate::` ở mỗi crate là một nơi khác, mà ta chỉ tra một: không loại nhánh nào.
+                Some(Sites::ManyCrates) => {
+                    out.terms = Terms::default();
+                    break;
+                }
+                Some(Sites::Many) => break,
+                _ => {}
             }
             sure &= sites.is_some();
             if sure {
@@ -2912,7 +2934,7 @@ impl Resolver {
 
     /// Số `mod` có thân là `file`, tính cả các crate khác trong repo. `None` khi repo lớn
     /// quá nên không đọc được hết.
-    fn mounts_of(&self, file: &str) -> Option<usize> {
+    fn mounts_of(&self, file: &str) -> Option<Sites> {
         let sites = self.path_sites.get_or_init(|| {
             let mut files = Vec::new();
             if !self.rust_files("", |file| files.push(file)) {
@@ -2948,7 +2970,12 @@ impl Resolver {
         }
         let declares = |f: &String| f != file && self.declares(f, stem);
         found.extend(parents.into_iter().filter(declares).map(|f| (f, format!("self::{stem}"))));
-        Some(found.len())
+        if found.len() < 2 {
+            return Some(Sites::One);
+        }
+        let mut crates = found.iter().map(|(f, _)| self.crate_root(f).and_then(|r| r.file));
+        let first = crates.next();
+        Some(if crates.all(|c| Some(c) == first) { Sites::Many } else { Sites::ManyCrates })
     }
 
     fn mounts_under(&self, dir: &str) -> Rc<Mounts> {
@@ -2958,7 +2985,8 @@ impl Resolver {
         let mut files = Vec::new();
         self.rust_files(dir, |file| files.push(file));
         files.retain(|f| self.mods_of(f).places);
-        files.sort_unstable();
+        // File đặt ở nhiều crate: tính theo crate có thư mục đó trước.
+        files.sort_by_cached_key(|f| (self.crate_root(f).is_none_or(|r| r.dir != dir), f.clone()));
         // Đường dẫn viết trong `mod` lồng tính từ thư mục của file chứa nó, mà file đó
         // cũng có thể đặt bằng `#[path]`: tầng ngoài cùng trước.
         let mut out = Mounts::default();
@@ -3011,7 +3039,8 @@ impl Resolver {
                 // trong `unix` không bao giờ thấy tên của `windows`.
                 // Không còn đích nào thì tên đó khai ở một chỗ không đọc được.
                 if !found.is_empty() {
-                    let own = self.crate_root(importer).and_then(|r| r.file).as_deref() == Some(root_file);
+                    let own = self.crate_root(importer).and_then(|r| r.file).as_deref() == Some(root_file)
+                        || self.presence(importer).top == root_file;
                     let here = self.known_terms(importer);
                     found.retain(|(found, terms)| {
                         let present = |target: &str| target == importer || self.may_coexist(importer, target);
@@ -3161,10 +3190,11 @@ impl Resolver {
         let parts: Vec<&str> = spec.split("::").collect();
         let up = parts.iter().take_while(|p| matches!(**p, "crate" | "self" | "super")).count();
         let Some(name) = parts.get(up).filter(|_| up > 0) else { return };
-        let Some(root) = self.crate_root(importer).and_then(|r| r.file) else { return };
+        // `super` của file mà một binary đặt bằng `#[path]` là gốc của binary đó.
+        let Some(root) = self.rust(importer, &parts[..up].join("::")).path().filter(|f| self.is_root(f)) else { return };
         let names = self.module_names_of(&root);
         let Some(found) = names.modules.get("self").and_then(|m| m.names.get(*name)) else { return };
-        if found.arms.is_empty() || self.rust(importer, &parts[..up].join("::")) != Resolved::Path(root.clone()) {
+        if found.arms.is_empty() {
             return;
         }
         let rest = parts[up + 1..].join("::");
