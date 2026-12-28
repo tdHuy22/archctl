@@ -239,13 +239,15 @@ pub struct Module {
     pub items: HashMap<String, bool>,
     /// Các module con có `#[path]`.
     pub placed: HashMap<String, Placed>,
+    /// Điều kiện `cfg` của các module con chỉ có ở một số cấu hình.
+    pub mods: HashMap<String, Terms>,
 }
 
 /// Nơi `#[path = "…"]` đặt một module con.
 #[derive(Debug, Default, Clone)]
 pub struct Placed {
-    /// Như được viết, theo thứ tự; nhiều cái khi mỗi nhánh `cfg` một file.
-    pub files: Vec<String>,
+    /// Như được viết, theo thứ tự, kèm điều kiện; nhiều cái khi mỗi nhánh `cfg` một file.
+    pub files: Vec<(String, Terms)>,
     /// Có cấu hình mà module ở chỗ thường lệ: `#[cfg_attr(windows, path = "w.rs")]`.
     pub plain: bool,
     /// `#[path = "thư_mục"] mod x { … }`.
@@ -346,7 +348,9 @@ pub fn module_names(toks: &[Token]) -> ModuleNames {
             let items = scopes.items.remove(&at).unwrap_or_default();
             let mut placed = scopes.placed.remove(&at).unwrap_or_default();
             placed.retain(|_, p| !p.files.is_empty());
-            (path, Module { names, globs, calls, includes, items, placed })
+            let mut mods = scopes.mods.remove(&at).unwrap_or_default();
+            mods.retain(|_, terms| !terms.is_empty());
+            (path, Module { names, globs, calls, includes, items, placed, mods })
         })
         .collect();
     let mut macros: HashMap<String, Vec<MacroRules>> = HashMap::new();
@@ -399,6 +403,11 @@ struct Scopes {
     /// Xem [`Module::items`] và [`Module::placed`].
     items: HashMap<usize, HashMap<String, bool>>,
     placed: HashMap<usize, HashMap<String, Placed>>,
+    mods: HashMap<usize, HashMap<String, Terms>>,
+    /// Điều kiện của mỗi phạm vi, tính từ module chứa nó.
+    terms: Vec<Terms>,
+    /// Phạm vi → các nhánh `if #[cfg(…)]` đã đọc trong đó đều không đúng.
+    passed: HashMap<usize, Vec<Term>>,
     /// Điều kiện của phạm vi này, gồm cả các phạm vi ngoài cùng module.
     cfgs: Vec<Cfg>,
     /// Đường dẫn của mỗi module có thân nằm trong file này → phạm vi của nó.
@@ -632,6 +641,9 @@ impl Scopes {
             includes: HashSet::new(),
             items: HashMap::new(),
             placed: HashMap::new(),
+            mods: HashMap::new(),
+            terms: vec![Terms::default()],
+            passed: HashMap::new(),
             cfgs: vec![Cfg::default()],
             modules: HashMap::from([("self".to_string(), 0)]),
             paths: vec!["self".to_string()],
@@ -647,7 +659,7 @@ impl Scopes {
 
     /// Quá [`MAX_SCOPES`] tầng thì dùng chung phạm vi đang mở, để việc tra tên
     /// không dài theo độ lồng của mã đối kháng.
-    fn enter(&mut self, kind: Block, cfg: &Cfg, last: bool) {
+    fn enter(&mut self, kind: Block, cfg: &Cfg, last: bool, terms: &Terms) {
         let mut at = self.current();
         if self.open.len() < MAX_SCOPES {
             self.outer.push((kind != Block::Module).then_some(at));
@@ -658,10 +670,38 @@ impl Scopes {
             self.calls.push(Vec::new());
             self.paths.push(String::new());
             self.cfgs.push(if kind == Block::Module { cfg.clone() } else { cfg.and(&self.cfgs[at]) });
+            self.terms.push(if kind == Block::Module { Terms::default() } else { both(terms, &self.terms[at]) });
             self.reach.push(OnceCell::new());
             at = self.outer.len() - 1;
         }
         self.open.push(at);
+    }
+
+    /// Điều kiện của nhánh mở ở `i`: của chính nó, và mọi nhánh trước trong cùng chuỗi
+    /// `if … else if …` đều không đúng.
+    fn arm_terms(&mut self, toks: &[Token], i: usize) -> Terms {
+        let passed = self.passed.entry(self.current()).or_default();
+        let own = attributes(toks, i);
+        // `if` đứng ngay trước `#[…]` đầu tiên.
+        let start = i - own.iter().map(|a| a.len() + 3).sum::<usize>().min(i);
+        let chained = |at: usize| at >= 1 && next_word(toks, at - 1) == Some("else");
+        let follows = if own.is_empty() {
+            chained(i)
+        } else {
+            start >= 1 && next_word(toks, start - 1) == Some("if") && chained(start - 1)
+        };
+        if !follows {
+            passed.clear();
+        }
+        let mut out = terms(toks, i).to_vec();
+        out.extend(passed.iter().take(MAX_PASSED));
+        if let [one] = own[..]
+            && next_word(one, 0) == Some("cfg")
+            && one.len() > 3
+        {
+            read_terms(&one[2..one.len() - 1], false, 0, passed);
+        }
+        out.into()
     }
 
     /// Trả về loại của khối vừa đóng.
@@ -949,7 +989,9 @@ fn condition(toks: &[Token], i: usize) -> (Cfg, Option<Gate>) {
 }
 
 /// Số điều kiện đơn giữ lại cho một tên.
-const MAX_TERMS: usize = 8;
+const MAX_TERMS: usize = 48;
+/// Số điều kiện của các nhánh trước được giữ cho một nhánh.
+const MAX_PASSED: usize = 32;
 
 pub fn both(a: &Terms, b: &Terms) -> Terms {
     if a.is_empty() || b.is_empty() {
@@ -958,7 +1000,7 @@ pub fn both(a: &Terms, b: &Terms) -> Terms {
     a.iter().chain(b.iter().filter(|t| !a.contains(t))).take(MAX_TERMS).copied().collect()
 }
 
-fn shared_terms(a: &Terms, b: &Terms) -> Terms {
+pub fn shared_terms(a: &Terms, b: &Terms) -> Terms {
     a.iter().filter(|t| b.contains(t)).copied().collect()
 }
 
@@ -1264,7 +1306,7 @@ fn before_qualifiers(toks: &[Token], mut i: usize) -> usize {
 
 /// Các file mà `#[path]` đặt trước `mod` ở `i` chỉ tới, và có cái nào luôn áp dụng
 /// không (không nằm trong `cfg_attr`).
-fn placed_at(toks: &[Token], i: usize) -> (Vec<String>, bool) {
+fn placed_at(toks: &[Token], i: usize, outer: &Terms) -> (Vec<(String, Terms)>, bool) {
     let mut files = Vec::new();
     let mut always = false;
     // `attributes` đi ngược từ `mod` lên.
@@ -1272,12 +1314,17 @@ fn placed_at(toks: &[Token], i: usize) -> (Vec<String>, bool) {
         if !matches!(next_word(a, 0), Some("path" | "cfg_attr")) {
             continue;
         }
+        let mut own = Vec::new();
+        if next_word(a, 0) == Some("cfg_attr") && a.len() > 3 {
+            predicates(&a[2..a.len() - 1]).first().into_iter().for_each(|cond| read_terms(cond, true, 0, &mut own));
+        }
+        let terms = both(&own.into(), outer);
         for k in 0..a.len() {
             if next_word(a, k) == Some("path")
                 && is_punct(a, k + 1, '=')
                 && let Some(Tok::Str(file)) = a.get(k + 2).map(|t| &t.tok)
             {
-                files.push(file.clone());
+                files.push((file.clone(), terms.clone()));
                 always |= k == 0;
             }
         }
@@ -1350,7 +1397,8 @@ fn walk_joined(toks: &[Token]) -> Walked {
                     _ => Cfg::default(),
                 };
                 let last = i > 0 && next_word(toks, i - 1) == Some("else") || i > 2 && next_word(toks, i - 3) == Some("_");
-                scopes.enter(kind, &cfg, last);
+                let terms = if kind == Block::Arm { scopes.arm_terms(toks, i) } else { Terms::default() };
+                scopes.enter(kind, &cfg, last, &terms);
                 i += 1;
                 continue;
             }
@@ -1493,7 +1541,7 @@ fn walk_joined(toks: &[Token]) -> Walked {
                 // `mod k { … }` viết ở cả hai nhánh `cfg`: chỉ đọc được một.
                 let split = is_punct(toks, after, '{') && scopes.modules.contains_key(&path);
                 let wrapped = scopes.wrapped().then(|| scopes.paths[scopes.module()].clone());
-                let target = Target { path: path.clone(), used: false, cfg, gated, crate_too: false, wrapped, split, rooted: false, others: Vec::new(), terms: terms(toks, i) };
+                let target = Target { path: path.clone(), used: false, cfg, gated, crate_too: false, wrapped, split, rooted: false, others: Vec::new(), terms: both(&terms(toks, i), &scopes.terms[scopes.current()]) };
                 let public = is_public(toks, i);
                 let dead = outer.never;
                 if !dead {
@@ -1503,7 +1551,14 @@ fn walk_joined(toks: &[Token]) -> Walked {
                 i = after;
                 // Trong `macro_rules!` thì `mod x { }` chỉ có khi macro được gọi.
                 if !dead && (is_punct(toks, i, ';') || scopes.home() == Home::Module) {
-                    let (files, always) = placed_at(toks, at);
+                    let (files, always) = placed_at(toks, at, &target.terms);
+                    scopes
+                        .mods
+                        .entry(scopes.module())
+                        .or_default()
+                        .entry(name.to_string())
+                        .and_modify(|terms| *terms = shared_terms(terms, &target.terms))
+                        .or_insert_with(|| target.terms.clone());
                     let placed = scopes.placed.entry(scopes.module()).or_default().entry(name.to_string()).or_default();
                     placed.plain |= !always;
                     placed.inline |= is_punct(toks, i, '{');
@@ -1517,7 +1572,7 @@ fn walk_joined(toks: &[Token]) -> Walked {
                     if inline.len() < MAX_MODS {
                         inline.push((name.to_string(), depth));
                     }
-                    scopes.enter(Block::Module, &Cfg::default(), false);
+                    scopes.enter(Block::Module, &Cfg::default(), false, &Terms::default());
                     let at = scopes.current();
                     if scopes.kinds[at] == Block::Module && scopes.paths[at].is_empty() {
                         scopes.paths[at].clone_from(&path);
@@ -1533,7 +1588,7 @@ fn walk_joined(toks: &[Token]) -> Walked {
                 rooted = is_punct(toks, i + 1, ':') && is_punct(toks, i + 2, ':');
                 (cfg, gated) = condition(toks, i);
                 gated = gated.or_else(|| scopes.branch());
-                when = terms(toks, i);
+                when = both(&terms(toks, i), &scopes.terms[scopes.current()]);
                 let head = toks[i + 1..].iter().take(3).find(|t| matches!(t.tok, Tok::Word(_))).map_or(0, |t| t.line);
                 i = tree(toks, i + 1, "", &mut out);
                 // Trong phần khai triển của macro, `use $n::{A, B}` tính theo `$n`.
@@ -1609,7 +1664,7 @@ fn walk_joined(toks: &[Token]) -> Walked {
             }
             if leaf.glob && brings_modules(&leaf.path) {
                 let at = scopes.current();
-                let glob = Glob { path: leaf.path.clone(), public, cfg: cfg.clone() };
+                let glob = Glob { path: leaf.path.clone(), public, cfg: cfg.clone(), terms: when.clone() };
                 if wrapped.is_some() {
                     let at = scopes.module();
                     scopes.globs[at].push(Glob { cfg: hoisted_glob(&outer), ..glob.clone() });
@@ -1669,7 +1724,9 @@ pub fn glue_calls(toks: &[Token], wanted: impl Fn(&str) -> bool) -> Vec<GlueCall
             let Tok::Word(name) = &t.tok else { continue };
             let bare = !name.contains("::") && name.starts_with(|c: char| c.is_lowercase() || c == '_');
             let joined = is_punct(args, k + 1, ':') && is_punct(args, k + 2, ':');
-            if bare && !joined && heads.len() < MAX_HEADS && !heads.contains_key(name) {
+            // `#[serde(…)]`.
+            let attribute = k >= 2 && is_punct(args, k - 1, '[') && is_punct(args, k - 2, '#');
+            if bare && !joined && !attribute && heads.len() < MAX_HEADS && !heads.contains_key(name) {
                 let direct = Direct { path: format!("{name}::{REST}"), line: t.line, rooted: false, scope: call.scope };
                 heads.insert(name.clone(), direct.imports(&scopes));
             }

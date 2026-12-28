@@ -135,6 +135,7 @@ pub struct Glob {
     /// Có `pub`, kể cả `pub(crate)`.
     pub public: bool,
     pub cfg: Cfg,
+    pub terms: Terms,
 }
 
 /// Rust: điều kiện `cfg` của một tên, chỉ giữ phần nói được ở cấu hình kia tên đó
@@ -648,7 +649,7 @@ pub fn rust_bindings(src: &str) -> Vec<(String, String)> {
     rustlang::bindings(&lexer::lex(src, &Lang::Rust.config()))
 }
 
-pub use rustlang::{both as both_terms, GlueCall, REST, Written, MacroCall, MacroRules, Module, ModuleName, ModuleNames, Placed, UNKNOWN_GLOB};
+pub use rustlang::{both as both_terms, shared_terms, GlueCall, REST, Written, MacroCall, MacroRules, Module, ModuleName, ModuleNames, Placed, UNKNOWN_GLOB};
 pub use rustmacro::{is_plain as is_plain_macro, FILE_FUEL as MACRO_FUEL, MacroDef, REPO_FUEL as REPO_MACRO_FUEL};
 
 /// Tên mà một lời gọi macro đưa vào module chứa nó, khi khai triển theo `def`.

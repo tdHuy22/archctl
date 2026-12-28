@@ -1890,7 +1890,78 @@ fn rust_macro_ghep_duong_dan_tu_tham_so() {
     let shared = "#[macro_use] mod mac; mod a; mod net; mod ok;\n";
     let elsewhere = [("src/lib.rs", shared), ("src/mac.rs", CALL), ("src/a.rs", "fn h() { c!(redis); }\n")];
     cases.push(("khai ở file khác", &elsewhere[..], &[1], 0));
+    // Bộ tách từ bỏ hằng ký tự nên lời gọi này không khớp luật nào: có thể là crate
+    // `redis`, và chỉ nó.
+    const E: &str = "macro_rules! e { ($n:ident, $v:expr) => { $n::open($v) } }\n";
+    let unread = [
+        format!("{E}fn h() {{ e!(redis, 'a'); }}\n"),
+        format!("{E}use std::cmp::min;\nfn h() {{ e!(min, 'a'); e!(core, 'a'); e!(other, 'a'); }}\n"),
+    ];
+    let unread: Vec<[(&str, &str); 1]> = unread.iter().map(|a| [("src/a.rs", a.as_str())]).collect();
+    cases.push(("không khai triển được", &unread[0], &[], 1));
+    cases.push(("không khai triển được, không phải gói", &unread[1], &[], 0));
     bay_kieu("rust-macro-ghep", &cases);
+}
+
+/// Một file chỉ thấy nhánh `cfg` mà chính nó thuộc về: `sys/unix.rs` không bao giờ có
+/// cùng `sys/windows.rs`, dù cả hai đều là `crate::sys`.
+#[test]
+fn rust_file_chi_thay_nhanh_cua_no() {
+    let law = "component U at src/u/** @human #accepted\n\
+               component W at src/w/** @human #accepted\n\
+               component Lib at src/lib.rs, src/both.rs @human #accepted\n\
+               deny U -> W @human #accepted\n\
+               deny W -> U @human #accepted\n\
+               deny Lib -> U, W @human #accepted\n";
+    let cargo = ("Cargo.toml", "[package]\nname = \"app\"\nedition = \"2021\"\n");
+    let mut wrong = Vec::new();
+    // `(file gốc, câu trong u/mod.rs, đích mà Lib tới)`.
+    for (name, lib, inside, want) in [
+        (
+            "#[path] theo cờ",
+            "#[cfg_attr(a, path = \"u/mod.rs\")]\n#[cfg_attr(b, path = \"w/mod.rs\")]\nmod sys;\nmod both;\n",
+            "use crate::sys::c::X;\n",
+            vec!["U", "W"],
+        ),
+        (
+            "glob ở hai nhánh",
+            "cfg_if! { if #[cfg(unix)] { mod u; pub use u::*; } else if #[cfg(windows)] { mod w; pub use w::*; } }\nmod both;\n",
+            "use crate::Y;\n",
+            vec!["U", "W"],
+        ),
+        (
+            "nhánh sau của một chuỗi",
+            "cfg_if! { if #[cfg(any(x, y))] { mod u; pub use u::*; } else { mod w; pub use w::*; } }\nmod both;\n",
+            "use crate::Y;\n",
+            vec!["U", "W"],
+        ),
+        (
+            "#[cfg] trên từng câu",
+            "#[cfg(unix)] mod u;\n#[cfg(unix)] pub use u::*;\n#[cfg(not(unix))] mod w;\n#[cfg(not(unix))] pub use w::*;\nmod both;\n",
+            "use crate::Y;\n",
+            vec!["U", "W"],
+        ),
+    ] {
+        let body = format!("mod c;\npub struct Y;\npub struct Z;\n{inside}");
+        let both = inside.replace("Y", "Z");
+        let files = [
+            cargo,
+            ("src/lib.rs", lib),
+            ("src/both.rs", both.as_str()),
+            ("src/u/mod.rs", body.as_str()),
+            ("src/w/mod.rs", body.as_str()),
+            ("src/u/c.rs", inside),
+            ("src/w/c.rs", inside),
+        ];
+        let (found, _) = kiem("rust-nhanh-cua-no", &files, law);
+        let mut got: Vec<_> = found.iter().filter(|(f, _, _)| f == "src/both.rs").map(|(_, to, _)| to.as_str()).collect();
+        got.sort_unstable();
+        let crossed: Vec<_> = found.iter().filter(|(f, _, _)| f.starts_with("src/u/") || f.starts_with("src/w/")).collect();
+        if got != want || !crossed.is_empty() {
+            wrong.push(format!("{name}: {got:?}, chéo {crossed:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// Tên gói viết bằng chuỗi ba nháy.
