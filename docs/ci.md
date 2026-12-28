@@ -165,7 +165,8 @@ Một job đỏ tự nó không ngăn được gì. Nó chặn merge chỉ khi n
 *required status checks*, và CODEOWNERS chỉ bắt buộc khi bật *require review
 from code owners* — cả hai đều là branch protection hoặc ruleset.
 
-Trên GitHub Free, repo **private** không có hai thứ đó. Repo này là một ví dụ:
+Trên GitHub Free, repo **private** không có hai thứ đó. Repo này từng gặp đúng
+vậy khi còn private:
 
 ```
 $ gh api repos/<chủ>/<repo>/branches/main/protection

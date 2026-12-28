@@ -652,7 +652,7 @@ cảnh báo: mọi import tuyệt đối thành gói bên thứ ba.
   `lib.rs` thay vì nơi định nghĩa. `#[path = "…"]` không được đọc.
 - **Rust: tên trung gian.** `use crate::prelude::api; use api::x::Y;` được lần tới
   `api/x.rs`. Chỗ không lần được (module đặt bằng `#[path]`, `include!`, macro sinh
-  ra tên, một tên khai ở hai nhánh `cfg`, hơn 256 module cho một đường dẫn hay 1
+  ra tên, hơn 256 module cho một đường dẫn hay 1
   triệu bước cho cả lần quét) thì tra theo tên từ gốc crate: `api::x` ra
   `src/api/x.rs`. Vì vậy có thể báo nhầm khi `api` ở đó thật ra là module khác,
   như một mock. Không lần: `k::api::x::y()` viết thẳng khi `k` là `mod` viết lồng chỉ
