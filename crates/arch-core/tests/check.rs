@@ -2190,6 +2190,21 @@ fn rust_file_dat_o_nhieu_cho() {
     got.sort_unstable();
     assert_eq!(got, ["P", "Q"]);
 
+    // `crate::` tính từ `lib.rs`, còn điều kiện `unix` là của `main.rs`: không loại nhánh nào.
+    let files = [
+        ("Cargo.toml", TOML),
+        ("src/lib.rs", "mod p; mod q;\n#[cfg(unix)] use p as k;\n#[cfg(windows)] use q as k;\n"),
+        ("src/main.rs", "mod p; mod q;\n#[cfg(unix)] use q as k;\n#[cfg(unix)] #[path = \"s.rs\"] mod s;\nfn main() {}\n"),
+        ("src/s.rs", "pub fn go() { crate::k::f() }\n"),
+        ("src/p.rs", ""),
+        ("src/q.rs", ""),
+        ("src/w.rs", ""),
+    ];
+    let (found, _) = kiem("rust-crate-main", &files, law);
+    let mut got: Vec<_> = found.iter().map(|(_, to, _)| to.as_str()).collect();
+    got.sort_unstable();
+    assert_eq!(got, ["P", "Q"]);
+
     // Đặt ở hai crate: `super` theo thư viện, và không loại nhánh nào.
     let bin = "#[path = \"../p.rs\"] mod p;\n#[path = \"../q.rs\"] mod q;\n#[path = \"../w.rs\"] mod w;\n#[path = \"../s.rs\"] mod s;\n\
                use w as k;\nfn main() {}\n";

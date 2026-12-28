@@ -879,8 +879,14 @@ impl Resolver {
 
     /// Điều kiện chắc chắn đúng ở mọi crate có `file`.
     fn known_terms(&self, file: &str) -> Terms {
-        let terms = self.presence(file).terms.clone();
+        let here = self.presence(file);
+        let terms = here.terms.clone();
         let Some(root) = self.crate_root(file).filter(|_| !terms.is_empty()) else { return terms };
+        // `crate::` tính từ `lib.rs`, mà file do `main.rs` khai: điều kiện ở đó không nói gì
+        // về các nhánh của `lib.rs`.
+        if self.is_root(&here.top) && root.file.as_ref() != Some(&here.top) {
+            return Terms::default();
+        }
         let several = self.package_roots(&self.package_dir(file)).iter().filter(|r| r.dir == root.dir).count() > 1;
         // Thư viện mà binary cùng gói gọi có cùng `feature`, nhưng không có `test`.
         if several { crate::scan::without_test(&terms) } else { terms }
