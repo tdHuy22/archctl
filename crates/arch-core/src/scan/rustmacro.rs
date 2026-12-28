@@ -311,7 +311,7 @@ fn matches(nodes: &[Node], args: &[Token], bound: &mut Bindings, gaps: bool, fue
                     _ => None,
                 };
                 let gap = gaps
-                    && matches!(kind.as_str(), "expr" | "literal" | "tt" | "pat")
+                    && matches!(kind.as_str(), "expr" | "expr_2021" | "literal" | "tt" | "pat")
                     && args.get(at).is_none_or(|t| Some(&t.tok) == until);
                 let len = if gap { 0 } else { fragment(kind, &args[at..], until, fuel).filter(|n| *n <= args.len() - at)? };
                 spend(fuel, len)?;
@@ -428,9 +428,15 @@ fn fragment(kind: &str, args: &[Token], until: Option<&Tok>, fuel: &mut usize) -
                     continue;
                 }
                 // `|a, b| a + b`, không phải `a | b`.
-                if kind == "expr" && punct(i, '|') && opens(args, i) {
-                    let end = (i + 1..args.len()).find(|k| punct(*k, '|') || punct(*k, ';'));
-                    i = end.filter(|k| punct(*k, '|')).unwrap_or(i) + 1;
+                if kind.starts_with("expr") && punct(i, '|') {
+                    // `||` hoặc là phép toán, hoặc là closure không tham số.
+                    if punct(i + 1, '|') {
+                        i += 2;
+                    } else if opens(args, i) {
+                        i = closure(args, i, &mut one)?;
+                    } else {
+                        i += 1;
+                    }
                     continue;
                 }
                 if matches!(kind, "ty" | "path") {
@@ -466,6 +472,19 @@ fn opens(args: &[Token], i: usize) -> bool {
         Some(Tok::Punct(c)) => !matches!(c, ')' | ']' | '}' | '?' | '0'..='9'),
         Some(_) => false,
     }
+}
+
+/// Ngay sau `|a, b: [u8; 2]|` ở `i`. Không đóng thì coi `|` là một phép toán.
+fn closure(args: &[Token], i: usize, one: &mut impl FnMut(usize) -> Option<usize>) -> Option<usize> {
+    let mut at = i + 1;
+    while let Some(t) = args.get(at) {
+        match t.tok {
+            Tok::Punct('|') => return Some(at + 1),
+            Tok::Punct(';') => break,
+            _ => at = one(at)?,
+        }
+    }
+    Some(i + 1)
 }
 
 /// Ngay sau `>` đóng dấu `<` ở `i`.

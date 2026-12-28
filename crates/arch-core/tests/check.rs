@@ -1896,6 +1896,10 @@ fn rust_macro_ghep_duong_dan_tu_tham_so() {
         format!("{E}fn h() {{ e!(redis, 'a'); }}\n"),
         format!("{E}fn h() {{ e!(redis, |a: u8, b: u8| a); }}\n"),
         format!("{E}fn h() {{ e!(redis, Map::<u8, u8>::new()); }}\n"),
+        format!("{E}fn h() {{ e!(redis, |a: [u8; 2], b: u8| a); }}\n"),
+        format!("{E}fn h() {{ e!(redis, || 1); }}\n"),
+        "macro_rules! e { ($n:ident, $x:expr, $y:expr) => { $n::open($x, $y) } }\nfn h() { e!(redis, a || b, b || |x, y| x); }\n".to_string(),
+        "macro_rules! e { ($o:ident . $n:ident) => { $n::open($o) } }\nfn h() { e!(app.redis); }\n".to_string(),
     ];
     let read: Vec<[(&str, &str); 1]> = read.iter().map(|a| [("src/a.rs", a.as_str())]).collect();
     cases.extend(read.iter().map(|files| ("tham số khó đọc", &files[..], &[2][..], 0)));
@@ -2008,7 +2012,13 @@ fn rust_file_dat_o_nhieu_cho() {
     let main = "#[path = \"shared.rs\"] mod wire;\n#[path = \"q.rs\"] mod q;\nuse q as k;\n";
     let it = "#[path = \"../src/shared.rs\"] mod wire;\n";
     type Files<'a> = Vec<(&'a str, &'a str)>;
-    let cases: [(&str, &str, Files, Vec<&str>); 5] = [
+    let sys = "#[cfg_attr(feature = \"t\", path = \"sys/a.rs\")] #[cfg_attr(not(feature = \"t\"), path = \"sys/b.rs\")] mod sys;\nmod p; mod q;\n";
+    let common = "#[path = \"../shared.rs\"] mod shared;\n";
+    let bin = format!("mod shared; mod p; mod q;\n{K}");
+    let by_path = "#[cfg(feature = \"t\")] #[path = \"shared.rs\"] mod wire;\nmod p; mod q;\n";
+    let cases: [(&str, &str, Files, Vec<&str>); 7] = [
+        ("hai file của một mod", sys, vec![("src/sys/a.rs", common), ("src/sys/b.rs", common)], vec!["P", "Q"]),
+        ("lib đặt bằng #[path], bin thường lệ", by_path, vec![("src/main.rs", &bin)], vec!["P", "Q"]),
         ("hai module", two, vec![("src/ra.rs", mount), ("src/rb.rs", mount)], vec!["P", "Q"]),
         ("chỗ thường lệ và #[path]", same, vec![], vec!["P", "Q"]),
         ("lib và bin", plain, vec![("src/main.rs", main)], vec!["P", "Q"]),
@@ -2024,6 +2034,50 @@ fn rust_file_dat_o_nhieu_cho() {
         got.sort_unstable();
         assert_eq!(got, want, "{name}");
     }
+
+    // `mod common;` thường lệ trong hai file của một `mod`.
+    let law = "component S at src/sys/common.rs @human #accepted\n\
+               component P at src/p.rs @human #accepted\n\
+               component Q at src/q.rs @human #accepted\n\
+               component R at src/** @human #accepted\n\
+               deny S -> P, Q @human #accepted\n";
+    let lib = format!("{sys}{K}");
+    let files = [
+        ("Cargo.toml", TOML),
+        ("src/lib.rs", lib.as_str()),
+        ("src/sys/a.rs", "pub mod common;\n"),
+        ("src/sys/b.rs", "pub mod common;\n"),
+        ("src/sys/common.rs", GO),
+        ("src/p.rs", ""),
+        ("src/q.rs", ""),
+    ];
+    let (found, _) = kiem("rust-mod-chung", &files, law);
+    let mut got: Vec<_> = found.iter().map(|(_, to, _)| to.as_str()).collect();
+    got.sort_unstable();
+    assert_eq!(got, ["P", "Q"]);
+
+    // Binary có `cfg(test)` của riêng nó; thư viện mà nó gọi thì không.
+    let law = "component Main at src/main.rs, src/t.rs @human #accepted\n\
+               component Mock at src/n/mock.rs, src/fake.rs @human #accepted\n\
+               component R at src/** @human #accepted\n\
+               deny Main -> Mock @human #accepted\n";
+    let n = "pub mod real; #[cfg(test)] pub mod mock;\n#[cfg(not(test))] pub use real as k; #[cfg(test)] pub use mock as k;\n";
+    let main = "mod n;\nuse n::k;\nfn main() { k::f() }\n#[cfg(test)] mod t;\n";
+    let lib = "#[cfg_attr(test, path = \"fake.rs\")] pub mod real;\n";
+    let files = [
+        ("Cargo.toml", TOML),
+        ("src/lib.rs", lib),
+        ("src/main.rs", main),
+        ("src/n.rs", n),
+        ("src/n/real.rs", ""),
+        ("src/n/mock.rs", ""),
+        ("src/fake.rs", ""),
+        ("src/real.rs", ""),
+        ("src/t.rs", "fn g() { app::real::f() }\n"),
+    ];
+    let (found, _) = kiem("rust-test-cua-bin", &files, law);
+    let got: Vec<_> = found.iter().map(|(from, to, line)| (from.as_str(), to.as_str(), *line)).collect();
+    assert_eq!(got, [("src/main.rs", "Mock", 3)]);
 
     let law = "component A at a/** @human #accepted\n\
                component M at b/src/mock.rs @human #accepted\n\
@@ -2044,6 +2098,39 @@ fn rust_file_dat_o_nhieu_cho() {
     let (found, _) = kiem("rust-mock-crate-khac", &files, law);
     let got: Vec<_> = found.iter().map(|(from, to, _)| (from.as_str(), to.as_str())).collect();
     assert_eq!(got, [("b/src/c.rs", "M")]);
+}
+
+/// Hình thoi nối nhau, mỗi tầng một cờ: 2^8 cách tới tên cuối, không mất nhánh nào.
+#[test]
+fn rust_nhieu_tang_cfg_noi_nhau() {
+    let mut files: Vec<(String, String)> = Vec::new();
+    let mut lib = String::from("mod a; mod p; mod q;\n");
+    for i in 0..12 {
+        let next = i + 1;
+        let arms = format!("#[cfg(feature = \"a{i}\")] pub use crate::n{next}::z as z;\n#[cfg(not(feature = \"a{i}\"))] pub use crate::m{next}::z as z;\n");
+        files.push((format!("src/n{i}.rs"), arms));
+    }
+    files.push(("src/n12.rs".into(), "#[cfg(unix)] pub use crate::p as z;\n#[cfg(windows)] pub use crate::q as z;\n".into()));
+    for i in 0..=12 {
+        files.push((format!("src/m{i}.rs"), format!("pub use crate::n{i}::z;\n")));
+        lib.push_str(&format!("mod n{i}; mod m{i};\n"));
+    }
+    files.push(("src/lib.rs".into(), lib));
+    files.push(("src/a.rs".into(), "use crate::n0::z as k;\nfn g() { k::f() }\n".into()));
+    files.push(("src/p.rs".into(), String::new()));
+    files.push(("src/q.rs".into(), String::new()));
+    files.push(("Cargo.toml".into(), "[package]\nname = \"app\"\nedition = \"2021\"\n".into()));
+    let law = "component A at src/a.rs @human #accepted\n\
+               component P at src/p.rs @human #accepted\n\
+               component Q at src/q.rs @human #accepted\n\
+               component R at src/** @human #accepted\n\
+               deny A -> P, Q @human #accepted\n";
+    let files: Vec<(&str, &str)> = files.iter().map(|(f, t)| (f.as_str(), t.as_str())).collect();
+    let (found, _) = kiem("rust-hinh-thoi", &files, law);
+    let mut got: Vec<_> = found.iter().map(|(_, to, _)| to.as_str()).collect();
+    got.sort_unstable();
+    got.dedup();
+    assert_eq!(got, ["P", "Q"]);
 }
 
 /// Tên gói viết bằng chuỗi ba nháy.

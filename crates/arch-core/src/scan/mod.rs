@@ -649,7 +649,7 @@ pub fn rust_bindings(src: &str) -> Vec<(String, String)> {
     rustlang::bindings(&lexer::lex(src, &Lang::Rust.config()))
 }
 
-pub use rustlang::{both as both_terms, needs_test, shared_terms, GlueCall, Pasted, REST, Written, MacroCall, MacroRules, Module, ModuleName, ModuleNames, Placed, UNKNOWN_GLOB};
+pub use rustlang::{both as both_terms, needs_test, shared_terms, without_test, GlueCall, Pasted, REST, Written, MacroCall, MacroRules, Module, ModuleName, ModuleNames, Placed, UNKNOWN_GLOB};
 pub use rustmacro::{is_plain as is_plain_macro, FILE_FUEL as MACRO_FUEL, MacroDef, REPO_FUEL as REPO_MACRO_FUEL};
 
 /// Tên mà một lời gọi macro đưa vào module chứa nó, khi khai triển theo `def`.

@@ -1028,6 +1028,16 @@ pub fn needs_test(terms: &[Term]) -> bool {
     terms.iter().any(|t| t.key == test && t.yes)
 }
 
+/// Bỏ `test`, và các điều kiện ghép nhắc tới nó.
+pub fn without_test(terms: &[Term]) -> Terms {
+    let test = named("test");
+    terms.iter().filter(|t| t.key != test && t.value != WITH_TEST).copied().collect()
+}
+
+/// `value` của `any(a, b)`, `not(all(a, b))`: có nhắc tới `test` hay không.
+const WITH_TEST: u64 = 1;
+const COMPOSITE: u64 = 2;
+
 fn read_terms(toks: &[Token], yes: bool, depth: usize, out: &mut Vec<Term>) {
     const MAX_DEPTH: usize = 8;
     const SINGLE: &[&str] = &["target_os", "target_arch", "target_env", "target_endian", "target_pointer_width", "target_vendor"];
@@ -1067,7 +1077,8 @@ fn read_terms(toks: &[Token], yes: bool, depth: usize, out: &mut Vec<Term>) {
         _ => {}
     }
     // `any(a, b)` và `not(any(a, b))`.
-    out.push(Term { key: hash_of(&[toks]), value: 1, yes, single: false });
+    let test = toks.iter().any(|t| matches!(&t.tok, Tok::Word(w) if w == "test"));
+    out.push(Term { key: hash_of(&[toks]), value: if test { WITH_TEST } else { COMPOSITE }, yes, single: false });
 }
 
 /// Điều kiện `cfg` này luôn đúng, không bao giờ đúng, hay tùy cấu hình (`None`).
@@ -1707,6 +1718,8 @@ pub struct GlueCall {
     pub long: bool,
     /// Tên đứng một mình → các import của `tên::…`, với [`REST`] ở chỗ phần sau.
     pub heads: HashMap<String, Vec<Import>>,
+    /// Tên trong `heads` chỉ viết như một trường: `self.redis`.
+    pub fields: HashSet<String>,
 }
 
 /// Chỗ của phần sau trong [`GlueCall::heads`].
@@ -1727,6 +1740,7 @@ pub fn glue_calls(toks: &[Token], wanted: impl Fn(&str) -> bool) -> Vec<GlueCall
         outer = outer.max(end);
         let args = toks.get(call.open + 1..end.saturating_sub(1)).unwrap_or_default();
         let mut heads = HashMap::new();
+        let mut fields = HashSet::new();
         for (k, t) in args.iter().enumerate() {
             let Tok::Word(name) = &t.tok else { continue };
             let bare = !name.contains("::") && name.starts_with(|c: char| c.is_lowercase() || c == '_');
@@ -1735,14 +1749,20 @@ pub fn glue_calls(toks: &[Token], wanted: impl Fn(&str) -> bool) -> Vec<GlueCall
             let attribute = k >= 2 && is_punct(args, k - 1, '[') && is_punct(args, k - 2, '#');
             // `self.redis`; `a..redis` thì không phải.
             let field = k >= 1 && is_punct(args, k - 1, '.') && !(k >= 2 && is_punct(args, k - 2, '.'));
-            if bare && !joined && !attribute && !field && heads.len() < MAX_HEADS && !heads.contains_key(name) {
+            if bare && !joined && !attribute && !field {
+                fields.remove(name);
+            }
+            if bare && !joined && !attribute && heads.len() < MAX_HEADS && !heads.contains_key(name) {
                 let direct = Direct { path: format!("{name}::{REST}"), line: t.line, rooted: false, scope: call.scope };
                 heads.insert(name.clone(), direct.imports(&scopes));
+                if field {
+                    fields.insert(name.clone());
+                }
             }
         }
         let long = args.len() > MAX_MACRO_ARGS;
         let args = if long { Vec::new() } else { args.to_vec() };
-        out.push(GlueCall { path: call.path, module: call.module, args, long, heads });
+        out.push(GlueCall { path: call.path, module: call.module, args, long, heads, fields });
     }
     out
 }
