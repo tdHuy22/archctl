@@ -29,6 +29,8 @@ pub struct MacroDef {
     rules: Vec<(Vec<Node>, Vec<Node>)>,
     /// Có thể ghép một tham số thành đầu một đường dẫn, hay một `use`.
     pub glues: bool,
+    /// Thân viết `super::…` hay `self::…`: tính từ chỗ gọi, không phải từ chỗ khai.
+    pub relative: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -104,7 +106,8 @@ fn definition(toks: &[Token]) -> Option<MacroDef> {
         i = body + usize::from(toks.get(body).is_some_and(|t| t.tok == Tok::Punct(';')));
     }
     let glues = rules.iter().any(|(matcher, body)| glues(body, &opaque(matcher)));
-    Some(MacroDef { rules, glues })
+    let relative = rules.iter().any(|(_, body)| relative(body));
+    Some(MacroDef { rules, glues, relative })
 }
 
 fn closing(open: char) -> Option<char> {
@@ -216,6 +219,18 @@ fn glues(nodes: &[Node], opaque: &HashSet<&str>) -> bool {
             let any = r.variables.iter().any(|v| open(v));
             any && (r.separator.contains(&Tok::Punct(':')) || is_punct(nodes.get(i + 1), ':')) || glues(&r.inner, opaque)
         }
+    })
+}
+
+fn relative(nodes: &[Node]) -> bool {
+    nodes.iter().enumerate().any(|(i, node)| match node {
+        Node::Token(Token { tok: Tok::Word(w), .. }) => {
+            let (first, joined) = w.split_once("::").map_or((w.as_str(), false), |(first, _)| (first, true));
+            matches!(first, "super" | "self") && (joined || is_punct(nodes.get(i + 1), ':') && is_punct(nodes.get(i + 2), ':'))
+        }
+        Node::Group(_, inner) => relative(inner),
+        Node::Repeat(r) => relative(&r.inner),
+        _ => false,
     })
 }
 

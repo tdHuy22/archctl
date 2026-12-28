@@ -159,6 +159,8 @@ struct Glued {
     source: Rc<RustFile>,
     /// Vị trí của nó trong [`Pieces::all`], nếu nó khai gì.
     piece: Option<usize>,
+    /// Dòng gọi, khi `super::…` trong thân macro là của chỗ gọi; không thì 0.
+    line: usize,
 }
 
 #[derive(Default)]
@@ -741,7 +743,7 @@ impl Map<'_> {
         while let Some((at, depth)) = todo.pop_front() {
             let Piece { ref source, scope, cond: outer, .. } = out.all[at];
             let source = Rc::clone(source);
-            let glued = out.glued.iter().any(|g| g.piece == Some(at));
+            let glued = out.glued.iter().find(|g| g.piece == Some(at)).map(|g| g.line);
             for (k, call) in source.scopes[scope].calls.iter().enumerate() {
                 let cond = self.s.conds.and(outer, call.cond);
                 let defs = if depth < MAX_NESTED { self.macro_defs(m, &call.path) } else { Rc::default() };
@@ -757,9 +759,11 @@ impl Map<'_> {
                     let s = &made.scopes[0];
                     let empty = s.decls.is_empty() && s.globs.is_empty() && s.calls.is_empty() && !s.open;
                     // Macro gọi trong phần khai triển nhận cả thứ mà macro ngoài đã ghép.
-                    if d.def.glues || glued {
+                    let apart = at == 0 && self.relative_elsewhere(m, d);
+                    if d.def.glues || glued.is_some() || apart {
                         let piece = (!empty).then_some(out.all.len());
-                        out.glued.push(Glued { source: Rc::clone(&made), piece });
+                        let line = if apart { toks.get(call.open).map_or(0, |t| t.line) } else { glued.unwrap_or(0) };
+                        out.glued.push(Glued { source: Rc::clone(&made), piece, line });
                     }
                     if empty {
                         continue;
@@ -792,6 +796,11 @@ impl Map<'_> {
         }
         out.words = Words::of(words);
         out.left = fuel / out.all.iter().skip(1).map(|p| calling(&p.source)).sum::<usize>().max(1);
+    }
+
+    /// Macro khai ở file khác mà thân có `super::…`: đường dẫn ấy là của chỗ gọi, `m`.
+    fn relative_elsewhere(&self, m: ModId, d: &Def) -> bool {
+        d.def.relative && self.s.modules[d.at].file != self.s.modules[m].file
     }
 
     /// Token của một đoạn mã trong file của `m`.
@@ -1691,14 +1700,14 @@ impl Map<'_> {
                     let replaced = made.piece.into_iter().flat_map(|p| pieces.all[p].replaced.keys());
                     let opened = replaced.map(|&k| calls[k].open).collect();
                     let env = Rc::new(Env { source: Rc::clone(&made.source), up: None });
-                    self.glued_in(at, &env, 1, opened, &mut fuel, &mut found);
+                    self.glued_in(at, &env, 1, made.line, opened, &mut fuel, &mut found);
                 }
                 for call in &pieces.unread {
                     self.unread_heads(at, env, call, &mut found);
                 }
             }
             for call in &env.source.calls {
-                self.glued_call(m, env, call, 0, &mut fuel, &mut found);
+                self.glued_call(m, env, call, 0, 0, &mut fuel, &mut found);
             }
             if found.len() > MAX_MADE {
                 break;
@@ -1717,7 +1726,8 @@ impl Map<'_> {
         }
     }
 
-    /// Mọi thứ mà một phần khai triển viết ra từ tham số. `opened`: ngoặc mở của các lời
+    /// Mọi thứ mà một phần khai triển viết ra từ tham số, và nếu `line` khác 0 thì cả
+    /// `super::…` trong thân macro, tính cho lời gọi ở dòng đó. `opened`: ngoặc mở của các lời
     /// gọi trong đó đã được khai triển; thứ viết trong chúng thì lấy ở phần khai triển.
     #[allow(clippy::too_many_arguments)]
     fn glued_in(
@@ -1725,6 +1735,7 @@ impl Map<'_> {
         m: ModId,
         env: &Rc<Env>,
         depth: usize,
+        line: usize,
         mut opened: Vec<usize>,
         fuel: &mut usize,
         out: &mut Vec<(usize, String, Vec<Way>)>,
@@ -1732,44 +1743,53 @@ impl Map<'_> {
         // Sâu hơn thì rustc cũng từ chối (`recursion_limit`).
         const MAX_DEEP: usize = 128;
         for call in env.source.calls.iter().filter(|_| depth < MAX_DEEP) {
-            if self.glued_call(m, env, call, depth, fuel, out) {
+            if self.glued_call(m, env, call, depth, line, fuel, out) {
                 opened.push(call.open);
             }
         }
         let toks = self.tokens(m, &env.source);
         let opened: Vec<_> = opened.into_iter().map(|open| open..group_end(&toks, open).unwrap_or(toks.len())).collect();
-        for r in env.source.refs.iter().filter(|r| r.line > 0 && r.target.path.contains("::")) {
+        let relative = |r: &PathRef| line > 0 && !r.target.rooted && matches!(r.target.path.split("::").next(), Some("super" | "self"));
+        for r in env.source.refs.iter().filter(|r| (r.line > 0 || relative(r)) && r.target.path.contains("::")) {
             if opened.iter().any(|call| call.contains(&r.at)) {
                 continue;
             }
             let ways = self.targets(m, env, r, false);
-            out.push((r.line, shown(env, r), ways));
+            out.push((if r.line > 0 { r.line } else { line }, shown(env, r), ways));
         }
     }
 
     /// Lời gọi đã được khai triển hay không.
-    fn glued_call(&mut self, m: ModId, env: &Rc<Env>, call: &Call, depth: usize, fuel: &mut usize, out: &mut Vec<(usize, String, Vec<Way>)>) -> bool {
+    #[allow(clippy::too_many_arguments)]
+    fn glued_call(&mut self, m: ModId, env: &Rc<Env>, call: &Call, depth: usize, line: usize, fuel: &mut usize, out: &mut Vec<(usize, String, Vec<Way>)>) -> bool {
         let at = self.enclosing(m, env, call.scope);
         let defs = self.defs_at(at, env, call);
-        if !defs.iter().any(|d| depth > 0 || d.def.glues) {
+        let apart = |map: &Self, d: &Def| if depth > 0 { line > 0 } else { map.relative_elsewhere(m, d) };
+        if !defs.iter().any(|d| depth > 0 || d.def.glues || apart(self, d)) {
             return false;
         }
         let toks = self.tokens(m, &env.source);
         let args = arguments(&toks, call.open);
         // Chỉ macro nhận một chữ của lời gọi mới ghép được gì từ nó.
-        if depth > 0 && args.iter().all(|t| t.line == 0) {
+        if depth > 0 && line == 0 && args.iter().all(|t| t.line == 0) {
             return false;
         }
         let mut read = false;
-        for d in defs.iter().filter(|d| depth > 0 || d.def.glues) {
+        for d in defs.iter() {
+            let apart = apart(self, d);
+            if depth == 0 && !d.def.glues && !apart {
+                continue;
+            }
+            let line = if depth == 0 && apart { toks.get(call.open).map_or(0, |t| t.line) } else { line };
             let made = if args.len() > MAX_ARGS { None } else { self.read_expansion(at, d, args, fuel, true) };
             match made {
                 Some(source) => {
                     read = true;
                     let env = Rc::new(Env { source, up: Some((Rc::clone(env), call.scope)) });
-                    self.glued_in(m, &env, depth + 1, Vec::new(), fuel, out);
+                    self.glued_in(m, &env, depth + 1, line, Vec::new(), fuel, out);
                 }
-                None => self.unread_heads(m, env, call, out),
+                None if depth > 0 || d.def.glues => self.unread_heads(m, env, call, out),
+                None => {}
             }
         }
         read

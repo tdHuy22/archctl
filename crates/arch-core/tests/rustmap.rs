@@ -452,6 +452,44 @@ fn f() {
     );
 }
 
+/// `super::`, `self::` trong thân macro tính từ chỗ gọi, nên là phụ thuộc của file gọi.
+#[test]
+fn super_trong_than_macro_la_cua_cho_goi() {
+    kiem(
+        "super-macro",
+        r#"=== Cargo.toml
+[package]
+name = "app"
+edition = "2021"
+=== src/lib.rs
+#[macro_use]
+mod support;
+mod math;
+mod other;
+=== src/support.rs
+macro_rules! select { ($n:ident) => { inner_select!(@ if true { return super::arch::$n(); }) } }
+macro_rules! inner_select { (@ $e:expr) => { $e } }
+macro_rules! item { () => { pub use super::arch::Y; fn it() { self::deep::f() } } }
+=== src/other.rs
+pub fn f() {}
+=== src/math/mod.rs
+pub mod arch;
+pub mod ceil;
+=== src/math/arch.rs
+pub fn ceil() {}
+pub struct Y;
+=== src/math/ceil.rs
+mod deep;
+pub fn ceil() {
+    select!(ceil); // § math/arch
+}
+item!(); // § math/arch math/ceil/deep
+=== src/math/ceil/deep.rs
+pub fn f() {}
+"#,
+    );
+}
+
 /// Đi xuyên qua một module nhập lại thì cả module ấy lẫn đích thật đều là phụ thuộc;
 /// nhập lại ở gốc crate thì chỉ đích thật. Hằng, hàm nhập lại không che module cùng tên.
 #[test]
