@@ -118,6 +118,8 @@ pub struct PathRef {
     pub target: UsePath,
     pub written: Written,
     pub line: usize,
+    /// Vị trí trong dãy token.
+    pub at: usize,
     pub scope: usize,
     pub cond: Cond,
 }
@@ -162,14 +164,17 @@ impl RustFile {
         let mut at = Some(r.scope).filter(|_| !r.target.rooted);
         while let Some(scope) = at {
             let s = &self.scopes[scope];
-            for decl in s.decls.get(first).into_iter().flatten() {
-                match &decl.what {
-                    What::Use(path) => return format!("{}::{rest}", from_file(&path.path, scope)),
-                    What::Inline(_) | What::File { .. } => return format!("{}::{rest}", from_file(&format!("self::{first}"), scope)),
-                    _ => {}
-                }
+            let decls = s.decls.get(first).map_or(&[][..], Vec::as_slice);
+            // `mod b; use b::b;`: `b::x` đi qua module.
+            if decls.iter().any(|d| matches!(d.what, What::Inline(_) | What::File { .. })) {
+                return format!("{}::{rest}", from_file(&format!("self::{first}"), scope));
             }
-            at = s.outer.filter(|_| !s.module);
+            // `use crate::b::{b, self}`: `b::x` đi qua `crate::b`, còn `crate::b::b` là hàm.
+            let used = decls.iter().filter_map(|d| if let What::Use(path) = &d.what { Some(path) } else { None });
+            if let Some(path) = used.min_by_key(|p| p.path.len()) {
+                return format!("{}::{rest}", from_file(&path.path, scope));
+            }
+            at = s.outer.filter(|_| !s.module || s.globs.iter().any(|g| g.target.path == "super"));
         }
         format!("::{written}")
     }
@@ -190,15 +195,22 @@ pub fn uses(toks: &[Token]) -> Vec<(String, String)> {
     out
 }
 
-/// Mọi đường dẫn viết trong một file, khi chưa biết các file khác. Mỗi đường dẫn viết
-/// thẳng ghi một lần, ở dòng đầu tiên gặp.
+/// Mọi đường dẫn viết trong một file, khi chưa biết các file khác. Đường dẫn viết thẳng
+/// thì ghi một lần, ở dòng đầu tiên gặp, và không ghi khi một câu `use` đã nói.
 pub fn imports(toks: &[Token]) -> Vec<Import> {
     let file = read(&join_paths(toks), "", &mut Conds::default(), false);
-    let mut seen = HashSet::new();
+    let bare = |spec: &str| spec.trim_start_matches("::").to_string();
+    let mut seen: HashSet<String> =
+        file.refs.iter().filter(|r| r.written != Written::Direct).map(|r| bare(&file.shown(r))).collect();
+    let types = |r: &PathRef| {
+        let first = r.target.path.split("::").next().unwrap_or("");
+        let own = |s: &Scope| s.decls.get(first).is_some_and(|all| all.iter().all(|d| matches!(d.what, What::Type)));
+        !r.target.rooted && std::iter::successors(Some(r.scope), |s| file.scopes[*s].outer).any(|s| own(&file.scopes[s]))
+    };
     let mut out = Vec::new();
     for r in &file.refs {
         let spec = file.shown(r);
-        if r.written != Written::Direct || seen.insert(spec.clone()) {
+        if r.written != Written::Direct || !types(r) && seen.insert(bare(&spec)) {
             out.push(Import { spec, line: r.line, ..Import::default() });
         }
     }
@@ -484,7 +496,7 @@ impl Reader<'_> {
                         let own = self.condition(i);
                         let cond = self.conds.and(here, own);
                         let target = UsePath { path: name.to_string(), rooted: true, external: true };
-                        self.push(target.clone(), Written::Use, toks[i].line, cond);
+                        self.push(target.clone(), Written::Use, (i, toks[i].line), cond);
                         if let Some(bound) = bound.filter(|b| *b != "_") {
                             self.declare(bound, is_public(toks, i), cond, What::Use(target));
                         }
@@ -501,7 +513,7 @@ impl Reader<'_> {
                         let path = word.strip_prefix('$').unwrap_or(word);
                         let rooted = rooted && !matches!(path.split("::").next(), Some("crate" | "self" | "super"));
                         let target = UsePath { path: path.to_string(), rooted, external: false };
-                        self.push(target, Written::Direct, toks[i].line, cond);
+                        self.push(target, Written::Direct, (i, toks[i].line), cond);
                     }
                     i += 1;
                 }
@@ -509,8 +521,8 @@ impl Reader<'_> {
         }
     }
 
-    fn push(&mut self, target: UsePath, written: Written, line: usize, cond: Cond) {
-        self.out.refs.push(PathRef { target, written, line, scope: self.at(), cond });
+    fn push(&mut self, target: UsePath, written: Written, (at, line): (usize, usize), cond: Cond) {
+        self.out.refs.push(PathRef { target, written, line, at, scope: self.at(), cond });
     }
 
     fn call(&mut self, word: &str, i: usize, here: Cond, macro_end: &mut usize) {
@@ -617,7 +629,7 @@ impl Reader<'_> {
             let path = leaf.path.strip_prefix('$').filter(|p| p.starts_with("crate")).unwrap_or(&leaf.path).to_string();
             let target = UsePath { path, rooted, external: false };
             let written = if leaf.glob { Written::Glob } else { Written::Use };
-            self.push(target.clone(), written, line, cond);
+            self.push(target.clone(), written, (i, line), cond);
             if cond == NEVER {
                 continue;
             }

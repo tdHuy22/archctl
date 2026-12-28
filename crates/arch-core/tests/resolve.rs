@@ -553,9 +553,9 @@ mod goc_crate {
             .write("tests/other.rs", "mod common;\n")
             .write("tests/common/mod.rs", "pub fn helper() {}\nuse crate::Thing;\n");
         assert_eq!(at(&repo, "tests/it.rs", "crate::common::helper"), path("tests/common/mod.rs"));
-        // `tests/common/` dùng chung cho nhiều crate test: không biết gốc nào,
-        // nên không đoán.
-        assert_eq!(at(&repo, "tests/common/mod.rs", "crate::Thing"), Resolved::Internal);
+        // `tests/common/` dùng chung cho nhiều crate test: tính theo từng crate, crate đầu
+        // đứng trước.
+        assert_eq!(at(&repo, "tests/common/mod.rs", "crate::Thing"), path("tests/it.rs"));
     }
 
     #[test]

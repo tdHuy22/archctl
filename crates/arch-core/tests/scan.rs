@@ -479,8 +479,8 @@ fn rust_duong_dan_viet_thang_cung_la_phu_thuoc() {
         // `*` trong ngoặc nhọn cũng là một lá.
         ("use crate::b::{*};", &["crate::b"]),
         // `use` qua tên mà `use` khác, hay `mod`, đã đưa vào phạm vi.
-        ("use crate::net;\nuse net::http;", &["crate::net", "net::http", "crate::net::http"]),
-        ("mod io;\nuse io::X;", &["io::X", "self::io::X"]),
+        ("use crate::net;\nuse net::http;", &["crate::net", "net::http"]),
+        ("mod io;\nuse io::X;", &["io::X"]),
         // Glob của module viết lồng trong chính file này.
         ("use crate::net;\nmod t { use super::*; fn f() { net::http::g(); } }", &["crate::net", "self", "crate::net::http::g"]),
         ("use crate::r#as::X;\nfn f() { crate::r#type::x(); }", &["crate::as::X", "crate::type::x"]),

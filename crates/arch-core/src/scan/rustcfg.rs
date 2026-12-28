@@ -196,8 +196,15 @@ impl Conds {
                         "linux" | "macos" | "ios" | "android" | "freebsd" | "netbsd" | "openbsd" | "dragonfly" => "unix",
                         _ => return self.atom("target_os", os),
                     };
+                    let apple = if matches!(os, "macos" | "ios") { self.atom("target_vendor", "apple") } else { ALWAYS };
                     let (os, family) = (self.atom("target_os", os), self.atom("family", family));
+                    let os = self.and(os, apple);
                     self.and(os, family)
+                }
+                ("target_env", env) if !matches!(env, "" | "sim" | "macabi") => {
+                    let (env, apple) = (self.atom("target_env", env), self.atom("target_vendor", "apple"));
+                    let other = self.not(apple);
+                    self.and(env, other)
                 }
                 ("feature", name) => self.atom("feature", &format!("{package}\0{name}")),
                 (key, value) => self.atom(key, value),

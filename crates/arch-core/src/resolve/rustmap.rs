@@ -14,7 +14,7 @@ use super::{Dependency, Resolved, Resolver, dir_of, join};
 use crate::scan::lexer::{Tok, Token};
 use crate::scan::rustcfg::{ALWAYS, Cond, Conds, NEVER};
 use crate::scan::rustitems::{self, Call, Decl, MAX_ARGS, PathRef, RustFile, UsePath, What, Written};
-use crate::scan::{MACRO_FUEL, MacroDef, join_paths, mentions, names_test, rust_tokens};
+use crate::scan::{MACRO_FUEL, MacroDef, group_end, join_paths, mentions, names_test, rust_tokens};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
@@ -145,12 +145,18 @@ impl Piece {
     }
 }
 
+struct Glued {
+    source: Rc<RustFile>,
+    /// Vị trí của nó trong [`Pieces::all`], nếu nó khai gì.
+    piece: Option<usize>,
+}
+
 #[derive(Default)]
 struct Pieces {
     /// Phần đầu là mã viết sẵn của module.
     all: Vec<Piece>,
     /// Các phần khai triển ghép tham số thành đường dẫn.
-    glued: Vec<Rc<RustFile>>,
+    glued: Vec<Glued>,
     /// Lời gọi không khai triển được.
     unread: Vec<Call>,
     unread_names: HashMap<String, Cond>,
@@ -262,12 +268,12 @@ impl Resolver {
         let mut map = Map { r: self, s: &mut self.rust_map.borrow_mut() };
         let env = Rc::new(Env { source: map.source(file), up: None });
         let target = UsePath { path: spec.trim_start_matches("::").to_string(), rooted: spec.starts_with("::"), external: false };
-        let r = PathRef { target, written: Written::Use, line: 0, scope: 0, cond: ALWAYS };
+        let r = PathRef { target, written: Written::Use, line: 0, at: 0, scope: 0, cond: ALWAYS };
         let mut ways = Vec::new();
         for m in map.modules_of(file) {
             ways.extend(map.targets(m, &env, &r, false));
         }
-        map.settle(ways, file).into_iter().next().unwrap_or(Resolved::Internal)
+        map.settle(ways, "").into_iter().next().unwrap_or(Resolved::Internal)
     }
 }
 
@@ -706,6 +712,7 @@ impl Map<'_> {
         while let Some((at, depth)) = todo.pop_front() {
             let Piece { ref source, scope, cond: outer, .. } = out.all[at];
             let source = Rc::clone(source);
+            let glued = out.glued.iter().any(|g| g.piece == Some(at));
             for (k, call) in source.scopes[scope].calls.iter().enumerate() {
                 let cond = self.s.conds.and(outer, call.cond);
                 let defs = if depth < MAX_NESTED { self.macro_defs(m, &call.path) } else { Rc::default() };
@@ -718,11 +725,14 @@ impl Map<'_> {
                     }
                     let Some(made) = self.read_expansion(m, d, args, &mut fuel, false) else { continue };
                     read = true;
-                    if d.def.glues() {
-                        out.glued.push(Rc::clone(&made));
-                    }
                     let s = &made.scopes[0];
-                    if s.decls.is_empty() && s.globs.is_empty() && s.calls.is_empty() && !s.open {
+                    let empty = s.decls.is_empty() && s.globs.is_empty() && s.calls.is_empty() && !s.open;
+                    // Macro gọi trong phần khai triển nhận cả thứ mà macro ngoài đã ghép.
+                    if d.def.glues() || glued {
+                        let piece = (!empty).then_some(out.all.len());
+                        out.glued.push(Glued { source: Rc::clone(&made), piece });
+                    }
+                    if empty {
                         continue;
                     }
                     let cond = self.s.conds.and(cond, d.cond);
@@ -1387,9 +1397,13 @@ impl Map<'_> {
             }
         } else if covered != NEVER && self.off(rest, name) {
         } else if covered != NEVER {
+            // Không gói nào trong `Cargo.toml` nhắc tới tên này: ở cấu hình còn lại thì mã không
+            // biên dịch được, trừ khi bản có tên chỉ là bản thay.
             let instead = self.stands_in(covered, name);
-            if ask.line || instead {
-                if instead && self.r.near_crate(&file, name) { out.extend(outer) } else { out.push(unsure) }
+            if instead && self.r.near_crate(&file, name) {
+                out.extend(outer);
+            } else if instead || ask.line && self.r.hints_crate(&file, name) {
+                out.push(unsure);
             }
         } else if made && !real {
             out.push(unsure);
@@ -1608,8 +1622,11 @@ impl Map<'_> {
                 let at = self.enclosing(m, env, scope);
                 let pieces = self.pieces(at, false);
                 for made in &pieces.glued {
-                    let env = Rc::new(Env { source: Rc::clone(made), up: None });
-                    self.glued_in(at, &env, 1, &mut fuel, &mut found);
+                    let calls = &made.source.scopes[0].calls;
+                    let replaced = made.piece.into_iter().flat_map(|p| &pieces.all[p].replaced);
+                    let opened = replaced.map(|&k| calls[k].open).collect();
+                    let env = Rc::new(Env { source: Rc::clone(&made.source), up: None });
+                    self.glued_in(at, &env, 1, opened, &mut fuel, &mut found);
                 }
                 for call in &pieces.unread {
                     self.unread_heads(at, env, call, &mut found);
@@ -1635,41 +1652,62 @@ impl Map<'_> {
         }
     }
 
-    /// Mọi thứ mà một phần khai triển viết ra từ tham số.
-    fn glued_in(&mut self, m: ModId, env: &Rc<Env>, depth: usize, fuel: &mut usize, out: &mut Vec<(usize, String, Vec<Way>)>) {
+    /// Mọi thứ mà một phần khai triển viết ra từ tham số. `opened`: ngoặc mở của các lời
+    /// gọi trong đó đã được khai triển; thứ viết trong chúng thì lấy ở phần khai triển.
+    #[allow(clippy::too_many_arguments)]
+    fn glued_in(
+        &mut self,
+        m: ModId,
+        env: &Rc<Env>,
+        depth: usize,
+        mut opened: Vec<usize>,
+        fuel: &mut usize,
+        out: &mut Vec<(usize, String, Vec<Way>)>,
+    ) {
         // Sâu hơn thì rustc cũng từ chối (`recursion_limit`).
         const MAX_DEEP: usize = 128;
+        for call in env.source.calls.iter().filter(|_| depth < MAX_DEEP) {
+            if self.glued_call(m, env, call, depth, fuel, out) {
+                opened.push(call.open);
+            }
+        }
+        let toks = self.tokens(m, &env.source);
+        let opened: Vec<_> = opened.into_iter().map(|open| open..group_end(&toks, open).unwrap_or(toks.len())).collect();
         for r in env.source.refs.iter().filter(|r| r.line > 0 && r.target.path.contains("::")) {
+            if opened.iter().any(|call| call.contains(&r.at)) {
+                continue;
+            }
             let ways = self.targets(m, env, r, false);
             out.push((r.line, shown(env, r), ways));
         }
-        for call in env.source.calls.iter().filter(|_| depth < MAX_DEEP) {
-            self.glued_call(m, env, call, depth, fuel, out);
-        }
     }
 
-    fn glued_call(&mut self, m: ModId, env: &Rc<Env>, call: &Call, depth: usize, fuel: &mut usize, out: &mut Vec<(usize, String, Vec<Way>)>) {
+    /// Lời gọi đã được khai triển hay không.
+    fn glued_call(&mut self, m: ModId, env: &Rc<Env>, call: &Call, depth: usize, fuel: &mut usize, out: &mut Vec<(usize, String, Vec<Way>)>) -> bool {
         let at = self.enclosing(m, env, call.scope);
         let defs = self.defs_at(at, env, call);
         if !defs.iter().any(|d| depth > 0 || d.def.glues()) {
-            return;
+            return false;
         }
         let toks = self.tokens(m, &env.source);
         let args = arguments(&toks, call.open);
         // Chỉ macro nhận một chữ của lời gọi mới ghép được gì từ nó.
         if depth > 0 && args.iter().all(|t| t.line == 0) {
-            return;
+            return false;
         }
+        let mut read = false;
         for d in defs.iter().filter(|d| depth > 0 || d.def.glues()) {
             let made = if args.len() > MAX_ARGS { None } else { self.read_expansion(at, d, args, fuel, true) };
             match made {
                 Some(source) => {
+                    read = true;
                     let env = Rc::new(Env { source, up: Some((Rc::clone(env), call.scope)) });
-                    self.glued_in(m, &env, depth + 1, fuel, out);
+                    self.glued_in(m, &env, depth + 1, Vec::new(), fuel, out);
                 }
                 None => self.unread_heads(m, env, call, out),
             }
         }
+        read
     }
 
     /// Tham số của một lời gọi không khai triển được: chữ nào là crate đã khai thì không
@@ -1698,7 +1736,7 @@ impl Map<'_> {
                 continue;
             }
             let target = UsePath { path: name.to_string(), rooted: false, external: false };
-            let r = PathRef { target, written: Written::Direct, line, scope: call.scope, cond: call.cond };
+            let r = PathRef { target, written: Written::Direct, line, at: 0, scope: call.scope, cond: call.cond };
             if self.targets(m, env, &r, false).iter().any(|w| !w.guess && matches!(w.to, To::Crate(..))) {
                 let unsure = Way { to: To::Unsure(name.into()), cond: ALWAYS, guess: false };
                 out.push((line, format!("::{name}"), vec![unsure]));
@@ -1864,7 +1902,7 @@ fn outward(env: &Rc<Env>, scope: usize) -> Option<(Rc<Env>, usize)> {
 
 /// Phần trong ngoặc mở ở `open`.
 fn arguments(toks: &[Token], open: usize) -> &[Token] {
-    let end = crate::scan::group_end(toks, open).unwrap_or(toks.len());
+    let end = group_end(toks, open).unwrap_or(toks.len());
     toks.get(open + 1..end.saturating_sub(1)).unwrap_or_default()
 }
 

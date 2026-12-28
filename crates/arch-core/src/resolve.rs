@@ -7,7 +7,7 @@
 
 use crate::jsonc;
 use crate::scan::lexer::{Tok, Token};
-use crate::scan::{Import, Lang};
+use crate::scan::{Import, Lang, mentions};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -887,6 +887,15 @@ impl Resolver {
                         || ["_rust", "_rs"].iter().filter_map(|p| dep.strip_suffix(p)).any(|d| flat(d) == wanted)
                 })
             })
+        }
+    }
+
+    /// Có gói nào trong `Cargo.toml` nhắc tới `name` trong tên nó không: thư viện của
+    /// `rustls-webpki` tên `webpki`.
+    fn hints_crate(&self, importer: &str, name: &str) -> bool {
+        self.near_crate(importer, name) || {
+            let deps = self.rust_deps.borrow();
+            deps.get(&self.crate_src(importer)).is_some_and(|all| all.iter().any(|d| mentions(d, name)))
         }
     }
 
