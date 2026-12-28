@@ -20,7 +20,7 @@ mod rustmap;
 #[derive(Debug, Clone)]
 pub struct Dependency {
     pub import: Import,
-    /// Đích của chính câu đó trước, rồi tới module con (Python) hay đích ở nhánh `cfg` khác.
+    /// Đích của chính câu đó trước, rồi tới module con (Python) hay các đích khác của tên đó (Rust).
     pub targets: Vec<Resolved>,
     pub natives: Vec<NativeImport>,
     /// Rust: đi qua một tên mà câu `use` trong file đã nhập, và câu đó đã nói tới các đích này.

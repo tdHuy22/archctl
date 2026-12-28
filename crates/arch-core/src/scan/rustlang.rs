@@ -235,7 +235,10 @@ pub(super) fn item_name<'a>(toks: &'a [Token], i: usize, word: &str) -> Option<&
 
 /// Vị trí của từ khoá đầu tiên trong `const unsafe extern "C" fn`.
 pub(super) fn before_qualifiers(toks: &[Token], mut i: usize) -> usize {
-    while i > 0
+    /// `const async unsafe extern "C"`.
+    const MAX_QUALIFIERS: usize = 8;
+    let first = i.saturating_sub(MAX_QUALIFIERS);
+    while i > first
         && (matches!(next_word(toks, i - 1), Some("const" | "async" | "unsafe" | "safe" | "extern"))
             || matches!(toks[i - 1].tok, Tok::Str(_)) && i > 1 && next_word(toks, i - 2) == Some("extern"))
     {

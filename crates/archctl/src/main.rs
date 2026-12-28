@@ -1421,7 +1421,7 @@ fn cmd_scan(args: &[String]) -> ExitCode {
                     continue;
                 }
                 say!("  {:>5}  {}  → {shown}", import.line, import.spec);
-                let what = if lang == Lang::Rust { "ở nhánh `cfg` khác" } else { "module con" };
+                let what = if lang == Lang::Rust { "đích khác" } else { "module con" };
                 for sub in subs {
                     say!("  {:>5}  {}  → {sub} ({what})", "", import.spec);
                 }

@@ -22,14 +22,63 @@ pub struct RustFile {
     /// Phạm vi 0 là module của chính file.
     pub scopes: Vec<Scope>,
     pub refs: Vec<PathRef>,
-    /// Các khối `{ … }` trong thân hàm có `mod x;`, kèm module chứa nó.
-    pub blocks: Vec<(usize, usize)>,
+    /// Các khối `{ … }` trong thân hàm có `mod x;`, kèm module chứa nó; xếp theo module.
+    blocks: Vec<(usize, usize)>,
     /// Lời gọi macro nằm trong thân hàm hay biểu thức.
     pub calls: Vec<Call>,
     /// Chỉ giữ cho phần khai triển của macro; của file thì đọc lại khi cần.
-    pub toks: Option<Rc<[Token]>>,
+    pub code: Option<Rc<Code>>,
+    /// Số phạm vi có lời gọi macro ở tầng module.
+    pub calling: usize,
+    /// Số token.
+    pub size: usize,
     /// Các crate khai bằng `#[macro_use] extern crate`.
     pub macro_crates: Vec<(String, Cond)>,
+}
+
+impl RustFile {
+    /// Các khối trong thân hàm của module `scope` có `mod x;`.
+    pub fn blocks_in(&self, scope: usize) -> impl Iterator<Item = usize> + '_ {
+        let first = self.blocks.partition_point(|b| b.1 < scope);
+        self.blocks[first..].iter().take_while(move |b| b.1 == scope).map(|b| b.0)
+    }
+}
+
+/// Token của một đoạn mã, và ngoặc nào đóng ở đâu.
+#[derive(Debug)]
+pub struct Code {
+    pub toks: Vec<Token>,
+    /// Ngay sau ngoặc đóng của ngoặc mở ở vị trí đó; không đóng, hay không phải ngoặc mở,
+    /// thì là hết đoạn.
+    ends: Vec<u32>,
+}
+
+impl Code {
+    pub fn new(toks: Vec<Token>) -> Self {
+        let mut ends = vec![toks.len() as u32; toks.len()];
+        let mut open = Vec::new();
+        for (i, t) in toks.iter().enumerate() {
+            match t.tok {
+                Tok::Punct('(' | '[' | '{') => open.push(i),
+                Tok::Punct(')' | ']' | '}') => {
+                    if let Some(at) = open.pop() {
+                        ends[at] = i as u32 + 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Code { toks, ends }
+    }
+
+    pub fn end(&self, open: usize) -> usize {
+        self.ends.get(open).map_or(self.toks.len(), |end| *end as usize)
+    }
+
+    /// Phần trong ngoặc mở ở `open`.
+    pub fn arguments(&self, open: usize) -> &[Token] {
+        self.toks.get(open + 1..self.end(open).saturating_sub(1)).unwrap_or_default()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -38,7 +87,7 @@ pub struct Scope {
     /// Module viết lồng (hay chính file): tên tra ở đây, không ra ngoài nữa.
     pub module: bool,
     /// Các `mod` viết lồng bọc ngoài, từ ngoài vào.
-    pub inline: Vec<String>,
+    pub inline: Rc<Vec<String>>,
     /// Điều kiện để tới được đây, tính từ đầu file.
     pub cond: Cond,
     pub decls: HashMap<String, Vec<Decl>>,
@@ -305,6 +354,9 @@ pub fn read(toks: &[Token], package: &str, conds: &mut Conds, block: bool) -> Ru
         let module = std::iter::successors(Some(at), |s| scopes[*s].outer).find(|s| scopes[*s].module);
         out.blocks.extend(module.map(|m| (at, m)));
     }
+    out.blocks.sort_by_key(|b| b.1);
+    out.size = toks.len();
+    out.calling = out.scopes.iter().filter(|s| !s.calls.is_empty()).count();
     out
 }
 
@@ -335,8 +387,10 @@ impl Reader<'_> {
     fn enter(&mut self, kind: Block, cond: Cond, name: Option<&str>, call: Option<usize>) {
         let mut at = self.at();
         if self.open.len() < MAX_SCOPES {
-            let mut inline = self.out.scopes[at].inline.clone();
-            inline.extend(name.map(str::to_string));
+            let mut inline = Rc::clone(&self.out.scopes[at].inline);
+            if let Some(name) = name {
+                Rc::make_mut(&mut inline).push(name.to_string());
+            }
             self.out.scopes.push(Scope { outer: Some(at), module: name.is_some(), inline, cond, ..Scope::default() });
             at = self.out.scopes.len() - 1;
         }
@@ -357,9 +411,21 @@ impl Reader<'_> {
             if next_word(a, 0) == Some("cfg") && a.len() > 3 {
                 let one = self.conds.read(&a[2..a.len() - 1], self.package);
                 all = self.conds.and(all, one);
+            } else if a.len() == 1 && matches!(next_word(a, 0), Some("test" | "bench")) && self.starts_function(i) {
+                let test = self.conds.atom("test", "");
+                all = self.conds.and(all, test);
             }
         }
         all
+    }
+
+    /// Item bắt đầu ở `i` là một hàm: `pub(crate) async unsafe extern "C" fn f`.
+    fn starts_function(&self, i: usize) -> bool {
+        const MAX_BEFORE: usize = 10;
+        (i..i + MAX_BEFORE)
+            .map_while(|k| self.toks.get(k))
+            .take_while(|t| !matches!(t.tok, Tok::Punct('{' | ';' | '=')))
+            .any(|t| matches!(&t.tok, Tok::Word(w) if w == "fn"))
     }
 
     /// Điều kiện của các `#![cfg(…)]` đứng ngay ở `i`.

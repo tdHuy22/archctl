@@ -501,7 +501,7 @@ pub(crate) fn rust_tokens(src: &str) -> Vec<lexer::Token> {
 }
 
 pub(crate) use rustlang::{join_paths, names_test};
-pub(crate) use rustmacro::{FILE_FUEL as MACRO_FUEL, MacroDef, group_end};
+pub(crate) use rustmacro::{MacroDef, REPO_FUEL as MACRO_FUEL, file_fuel as macro_fuel};
 
 /// Đọc import của một file, nếu phần mở rộng thuộc ngôn ngữ đã hỗ trợ.
 pub fn imports_for(path: &str, src: &str) -> Option<(Lang, Vec<Import>)> {

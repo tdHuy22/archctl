@@ -362,7 +362,8 @@ phải thư viện cùng gói. Đường dẫn khai trong `Cargo.toml` (`[lib]`,
 `[[test]]`…) cũng là gốc: ripgrep đặt binary chính ở `crates/core/main.rs`,
 và gói đó không có `src/` nào. File đặt ở nhiều crate (`tests/common/`, hay `mod x;`
 trong cả `lib.rs` lẫn `main.rs`) thì tính theo từng crate chứa nó, và mọi đích đều là
-phụ thuộc.
+phụ thuộc. File nằm trong thư mục của gói mình mà gói khác cũng đặt bằng `#[path]` thì chỉ
+tính theo gói của nó.
 
 Trước đây cả ba đều trượt im lặng: `crate::X` với `X` ở gốc ra "không có
 cạnh", không cảnh báo. Ở năm repo Rust của bộ đo có khoảng 470 câu `use` như
@@ -395,6 +396,10 @@ chỗ như vậy. Luật đọc:
 | `use r::X;` khi file gốc có `extern crate redis as r;` | crate `redis` |
 | `use net::X;` ở edition 2015 | tên `net` ở gốc crate (`mod`, `use`, glob, macro ở đó); không có thì crate `net` |
 | `pub(in crate::a)`, `u32::MAX`, `#[rustfmt::skip]` | không phải phụ thuộc |
+
+Mã chỉ xét ở nơi nó có mặt: file đặt ở
+hai chỗ, mỗi chỗ một `cfg`, thì mã sau `#[cfg(windows)]` chỉ xét ở chỗ có mặt trên Windows.
+Hàm có `#[test]`, `#[bench]` coi như có `#[cfg(test)]`.
 
 Tên tra theo phạm vi: tên nhập trong `mod tests` hay trong một hàm khác không
 che được crate ở chỗ đang đọc. Mỗi đường dẫn ghi một lần mỗi đích trong một file,
@@ -431,7 +436,7 @@ nào thì lời gọi là của macro khác, và thứ bọc trong nó được 
 không xét thứ tự viết. Khai triển ra `mod redis` thì `redis::f()` là
 module; không ra thì `redis` là crate. Macro không có định nghĩa trong repo
 (macro của gói ngoài, proc macro), lời gọi dài hơn 4.096 token, hay khai triển
-quá trần bước (1 triệu mỗi file), thì:
+quá trần bước (theo cỡ file, nhiều nhất 3 triệu; cả repo 50 triệu), thì:
 
 - `Cargo.toml` khai `redis`, và `redis` đứng ở chỗ của một tên trong lời gọi
   (`ext::gen! { redis }`): `redis::f()` trong thân hàm là `⚠ CHƯA PHÂN GIẢI`, vì có

@@ -2,8 +2,9 @@
 //!
 //! Hai công thức cùng nghĩa là cùng một số, nên "không bao giờ có", "luôn có" và "hai
 //! nhánh loại nhau" chỉ là phép so số: `#[cfg(a)]` cùng `#[cfg(not(a))]` ra
-//! [`NEVER`], còn hoặc ra [`ALWAYS`]. Quá trần thì trả về công thức rộng hơn: tính
-//! thừa một phụ thuộc, không bỏ sót.
+//! [`NEVER`], còn hoặc ra [`ALWAYS`]. Quá trần thì ra [`MAYBE`]: phủ định của nó, hay nó
+//! cùng một điều kiện khác, vẫn là "không biết", nên chỉ tính thừa một phụ thuộc chứ không
+//! bỏ sót.
 
 use super::lexer::{Tok, Token};
 use super::rustmacro::group_end;
@@ -12,10 +13,16 @@ use std::collections::HashMap;
 pub type Cond = u32;
 pub const NEVER: Cond = 0;
 pub const ALWAYS: Cond = 1;
+const MAYBE: Cond = 2;
+/// Số của nút đầu tiên.
+const FIRST: Cond = 3;
 
-/// Mã thật có vài chục điều kiện mỗi crate; quá trần này là mã cố tình.
-const MAX_NODES: usize = 1 << 18;
+/// Cho cả repo. Mã thật nhiều nhất đã đo: `libc`, 42 nghìn.
+const MAX_NODES: usize = 1 << 20;
 const MAX_DEPTH: usize = 32;
+/// Một công thức có nhiều điều kiện đơn hơn thế này thì không đi hết: mỗi cái là một tầng
+/// gọi hàm, và luồng của `archctl serve` chỉ có 2 MB.
+const MAX_ATOMS: usize = 2_000;
 
 /// Khoá chỉ có một giá trị trong một lần dịch: `target_os = "linux"` và `"macos"` loại
 /// trừ nhau.
@@ -28,7 +35,7 @@ type Atom = (u8, u32);
 
 #[derive(Default)]
 pub struct Conds {
-    /// `(điều kiện đơn, khi sai, khi đúng)`; số của nút là vị trí cộng 2.
+    /// `(điều kiện đơn, khi sai, khi đúng)`; số của nút là vị trí cộng [`FIRST`].
     nodes: Vec<(Atom, Cond, Cond)>,
     unique: HashMap<(Atom, Cond, Cond), Cond>,
     ands: HashMap<(Cond, Cond), Cond>,
@@ -41,12 +48,12 @@ pub struct Conds {
 
 impl Conds {
     fn node(&self, c: Cond) -> (Atom, Cond, Cond) {
-        self.nodes[c as usize - 2]
+        self.nodes[(c - FIRST) as usize]
     }
 
     fn make(&mut self, atom: Atom, no: Cond, mut yes: Cond) -> Cond {
         // Đã là giá trị này thì không là giá trị nào khác của khoá đó.
-        while yes > ALWAYS && usize::from(atom.0) < SINGLE.len() && self.node(yes).0.0 == atom.0 {
+        while yes >= FIRST && usize::from(atom.0) < SINGLE.len() && self.node(yes).0.0 == atom.0 {
             yes = self.node(yes).1;
         }
         if no == yes {
@@ -54,7 +61,7 @@ impl Conds {
         }
         *self.unique.entry((atom, no, yes)).or_insert_with(|| {
             self.nodes.push((atom, no, yes));
-            self.nodes.len() as Cond + 1
+            self.nodes.len() as Cond + FIRST - 1
         })
     }
 
@@ -74,22 +81,27 @@ impl Conds {
     }
 
     pub fn and(&mut self, a: Cond, b: Cond) -> Cond {
+        self.and_at(a, b, 0)
+    }
+
+    fn and_at(&mut self, a: Cond, b: Cond, depth: usize) -> Cond {
         match (a.min(b), a.max(b)) {
             (NEVER, _) => NEVER,
             (ALWAYS, other) => other,
             (a, b) if a == b => a,
+            (MAYBE, _) => MAYBE,
             (a, b) => {
                 if let Some(found) = self.ands.get(&(a, b)) {
                     return *found;
                 }
-                if self.nodes.len() > MAX_NODES {
-                    return a;
+                if self.nodes.len() > MAX_NODES || depth > MAX_ATOMS {
+                    return MAYBE;
                 }
                 let ((x, a0, a1), (y, b0, b1)) = (self.node(a), self.node(b));
                 let top = x.min(y);
                 let (a0, a1) = if x == top { (a0, a1) } else { (a, a) };
                 let (b0, b1) = if y == top { (b0, b1) } else { (b, b) };
-                let (no, yes) = (self.and(a0, b0), self.and(a1, b1));
+                let (no, yes) = (self.and_at(a0, b0, depth + 1), self.and_at(a1, b1, depth + 1));
                 let out = self.make(top, no, yes);
                 self.ands.insert((a, b), out);
                 out
@@ -98,17 +110,24 @@ impl Conds {
     }
 
     pub fn not(&mut self, a: Cond) -> Cond {
-        if a <= ALWAYS {
-            return 1 - a;
+        self.not_at(a, 0)
+    }
+
+    fn not_at(&mut self, a: Cond, depth: usize) -> Cond {
+        match a {
+            NEVER => return ALWAYS,
+            ALWAYS => return NEVER,
+            MAYBE => return MAYBE,
+            _ => {}
         }
         if let Some(found) = self.nots.get(&a) {
             return *found;
         }
-        if self.nodes.len() > MAX_NODES {
-            return ALWAYS;
+        if self.nodes.len() > MAX_NODES || depth > MAX_ATOMS {
+            return MAYBE;
         }
         let (atom, no, yes) = self.node(a);
-        let (no, yes) = (self.not(no), self.not(yes));
+        let (no, yes) = (self.not_at(no, depth + 1), self.not_at(yes, depth + 1));
         let out = self.make(atom, no, yes);
         self.nots.insert(a, out);
         out
@@ -125,40 +144,49 @@ impl Conds {
 
     /// `c` khi không thử nghiệm: thư viện mà crate khác dùng không có `cfg(test)`.
     pub fn untested(&mut self, c: Cond) -> Cond {
-        if c <= ALWAYS {
+        if c < FIRST {
             return c;
         }
         let test = self.atom("test", "");
         let test = self.node(test).0;
-        self.when(c, test, false)
+        self.when(c, test, false, 0)
     }
 
     /// `c` khi điều kiện đơn `atom` nhận giá trị `value`.
-    fn when(&mut self, c: Cond, atom: Atom, value: bool) -> Cond {
-        if c <= ALWAYS || self.node(c).0 > atom {
+    fn when(&mut self, c: Cond, atom: Atom, value: bool, depth: usize) -> Cond {
+        if c < FIRST || self.node(c).0 > atom {
             return c;
         }
         if let Some(found) = self.fixed.get(&(c, atom, value)) {
             return *found;
         }
+        if self.nodes.len() > MAX_NODES || depth > MAX_ATOMS {
+            return MAYBE;
+        }
         let (top, no, yes) = self.node(c);
         let out = if top == atom {
             if value { yes } else { no }
         } else {
-            let (no, yes) = (self.when(no, atom, value), self.when(yes, atom, value));
+            let (no, yes) = (self.when(no, atom, value, depth + 1), self.when(yes, atom, value, depth + 1));
             self.make(top, no, yes)
         };
         self.fixed.insert((c, atom, value), out);
         out
     }
 
-    /// `c` khi mỗi điều kiện đơn mà `known(khoá, giá trị)` biết đều nhận giá trị đó.
-    pub fn given(&mut self, c: Cond, known: impl Fn(&str, &str) -> Option<bool>) -> Cond {
+    /// `c` khi mỗi điều kiện đơn mà `known(khoá, giá trị)` biết đều nhận giá trị đó, trừ khi
+    /// `under` đòi giá trị ngược lại.
+    pub fn given(&mut self, c: Cond, under: Cond, known: impl Fn(&str, &str) -> Option<bool>) -> Cond {
+        /// Đi qua nhiều nút hơn thế này thì coi như không biết.
+        const MAX_SEEN: usize = 4096;
         let mut atoms = std::collections::BTreeSet::new();
         let mut todo = vec![c];
         let mut seen = std::collections::HashSet::new();
         while let Some(c) = todo.pop() {
-            if c > ALWAYS && seen.insert(c) {
+            if seen.len() > MAX_SEEN {
+                return MAYBE;
+            }
+            if c >= FIRST && seen.insert(c) {
                 let (atom, no, yes) = self.node(c);
                 atoms.insert(atom);
                 todo.extend([no, yes]);
@@ -167,8 +195,10 @@ impl Conds {
         let mut out = c;
         for atom in atoms {
             let (key, value) = &self.atoms[usize::from(atom.0)][atom.1 as usize];
-            if let Some(value) = known(key, value) {
-                out = self.when(out, atom, value);
+            if let Some(value) = known(key, value)
+                && self.when(under, atom, value, 0) != NEVER
+            {
+                out = self.when(out, atom, value, 0);
             }
         }
         out
@@ -233,27 +263,16 @@ impl Conds {
                 _ => self.atom(word, ""),
             };
         }
-        if group_end(toks, 1) == Some(toks.len()) {
+        if group_end(toks, 1) == Some(toks.len()) && matches!(word, "all" | "any" | "not") {
             let parts = split_commas(&toks[2..toks.len() - 1]);
-            match word {
-                "all" => {
-                    return parts.into_iter().fold(ALWAYS, |all, part| {
-                        let part = self.read_at(part, package, depth + 1);
-                        self.and(all, part)
-                    });
-                }
-                "any" => {
-                    return parts.into_iter().fold(NEVER, |any, part| {
-                        let part = self.read_at(part, package, depth + 1);
-                        self.or(any, part)
-                    });
-                }
-                "not" => {
-                    let inner = parts.first().map_or(NEVER, |part| self.read_at(part, package, depth + 1));
-                    return self.not(inner);
-                }
-                _ => {}
-            }
+            let parts: Vec<Cond> = parts.into_iter().map(|part| self.read_at(part, package, depth + 1)).collect();
+            // Từ cuối lên: điều kiện gặp trước nằm trên trong sơ đồ, nên mỗi bước chỉ
+            // thêm một nút thay vì dựng lại cả chuỗi.
+            return match word {
+                "all" => parts.into_iter().rev().fold(ALWAYS, |all, part| self.and(part, all)),
+                "any" => parts.into_iter().rev().fold(NEVER, |any, part| self.or(part, any)),
+                _ => self.not(parts.first().copied().unwrap_or(NEVER)),
+            };
         }
         // `version("1.80")`, `accessible(…)`: chỉ biết hai chỗ viết y nhau là một.
         self.atom("?", &format!("{:?}", toks.iter().map(|t| &t.tok).collect::<Vec<_>>()))

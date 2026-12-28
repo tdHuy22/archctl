@@ -35,7 +35,9 @@ dòng cảnh báo mới. Cách tắt đúng: viết rõ `use ::tên;` hay `use g
 
 - Không đọc `~/.cargo/registry`: kết quả không được khác nhau giữa các máy.
 - Không thêm dependency; mã đối kháng chạy theo độ dài file. Khai triển macro có
-  trần bước cho mỗi file (`FILE_FUEL`), hết thì coi là không đọc được.
+  trần bước theo cỡ file (`file_fuel`) và cho cả repo (`REPO_FUEL`), hết thì coi là không
+  đọc được.
+- `check` cả repo, `check <file>` và hook phải ra cùng kết quả cho một file.
 - `#[path]` chỉ trỏ tới file trong repo: chuẩn hóa bằng chữ, vượt gốc repo hay đường
   dẫn tuyệt đối thì bỏ. Không đọc nội dung nào khác ngoài mã Rust ở đó.
 - Bỏ một cặp nhánh `cfg` chỉ khi chắc chắn chúng không cùng có, và chỉ trong một

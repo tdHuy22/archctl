@@ -15,7 +15,13 @@ pub const BASELINE_FILE: &str = ".arch/baseline";
 /// Danh tính của một vi phạm. Đổi tên file sẽ làm mục cũ hết hiệu lực, và đó
 /// là hành vi đúng: file được viết lại thì vi phạm trong đó không còn được tha.
 pub fn key(v: &Violation) -> String {
-    format!("{}->{}|{}|{}", v.from, v.to, v.file, v.spec)
+    format!("{}->{}|{}|{}", v.from, v.to, v.file, bare(&v.spec))
+}
+
+/// `self::db::Pool` và `db::Pool` trong Rust là một: bản 0.1.2 trở về trước ghi dạng đầu cho mã
+/// viết dạng sau.
+fn bare(spec: &str) -> &str {
+    spec.strip_prefix("self::").or_else(|| spec.strip_prefix("::")).unwrap_or(spec)
 }
 
 pub fn parse(src: &str) -> BTreeSet<String> {
@@ -23,7 +29,10 @@ pub fn parse(src: &str) -> BTreeSet<String> {
     src.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(str::to_string)
+        .map(|l| match l.rsplit_once('|') {
+            Some((place, spec)) => format!("{place}|{}", bare(spec)),
+            None => l.to_string(),
+        })
         .collect()
 }
 

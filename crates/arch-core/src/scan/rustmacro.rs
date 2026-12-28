@@ -12,10 +12,20 @@ use super::lexer::{Tok, Token};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-/// Số bước cho mọi lời gọi macro trong một file. Mỗi token đọc hay sinh ra là một
-/// bước. File thật nặng nhất đã đo (`portable-atomic/src/lib.rs`) cần 2,7 triệu; trần
-/// này giữ cho mã đối kháng (đệ quy, lặp lồng, nghìn nhánh) không kéo dài việc quét.
-pub const FILE_FUEL: usize = 3_000_000;
+/// Số bước cho mọi lời gọi macro trong một file có `toks` token. Mỗi token đọc hay sinh ra
+/// là một bước. Tính theo cỡ file để kết quả không tùy file nào được đọc trước, mà nghìn
+/// file nhỏ cố tình cũng không kéo dài việc quét.
+///
+/// Đo trên 87 crate: so với cỡ file thì tốn nhất là 1,5 triệu bước cho 3 KB (`libc`). Chỉ
+/// `portable-atomic/src/lib.rs` chạm trần, và thêm bước cũng không ra thêm phụ thuộc nào.
+pub fn file_fuel(toks: usize) -> usize {
+    const MOST: usize = 3_000_000;
+    (20_000 + toks.saturating_mul(2_500)).min(MOST)
+}
+
+/// Cho cả repo; `libc` dùng 22 triệu. Hết thì mọi chữ trong lời gọi macro còn lại được báo
+/// là không chắc.
+pub const REPO_FUEL: usize = 50_000_000;
 /// Số bước tối thiểu của một lời gọi, kể cả phần đọc lại kết quả.
 const CALL_COST: usize = 16;
 /// Ngoặc lồng sâu hơn thế này thì không đọc.

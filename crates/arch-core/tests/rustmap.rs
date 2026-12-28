@@ -9,6 +9,15 @@ use std::collections::BTreeSet;
 /// cuối phải ra đúng các đích đó: file (bỏ `src/` và `.rs`), `@gói`, `?tên không chắc`,
 /// `-` là không có gì. Dòng khác mà ra tên không chắc thì cũng là trượt.
 fn kiem(tag: &str, repo: &str) {
+    xem(tag, repo, true);
+}
+
+/// Như [`kiem`], mà không xét các dòng không có `§`.
+fn kiem_moi(tag: &str, repo: &str) {
+    xem(tag, repo, false);
+}
+
+fn xem(tag: &str, repo: &str, strict: bool) {
     let root = std::env::temp_dir().join(format!("archctl-rustmap-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let files: Vec<(&str, &str)> =
@@ -40,7 +49,7 @@ fn kiem(tag: &str, repo: &str) {
             let got = &got[i + 1];
             let want = line.rsplit_once('§').map(|(_, want)| want.split_whitespace().filter(|w| *w != "-").map(String::from).collect());
             checked += usize::from(want.is_some());
-            if want.map_or_else(|| got.iter().any(|g| g.starts_with('?')), |want: BTreeSet<String>| want != *got) {
+            if want.map_or_else(|| strict && got.iter().any(|g| g.starts_with('?')), |want: BTreeSet<String>| want != *got) {
                 wrong.push(format!("{file}:{}: ra {got:?}: {line}", i + 1));
             }
         }
@@ -1246,4 +1255,216 @@ use crate::m::*; // § m
 fn f() { b::f(); } // § @b
 "#,
     );
+}
+
+/// Trong `mod tests` thì `test` luôn bật: tên khai ở đó không phải là bản thay cho crate nào.
+#[test]
+fn ten_trong_mod_tests_khong_phai_ban_thay() {
+    kiem(
+        "trong-tests",
+        r#"=== Cargo.toml
+[package]
+name = "app"
+edition = "2021"
+[dependencies]
+redis = "1"
+=== src/lib.rs
+macro_rules! field { ($n:ident) => { size_of!(c::$n) } }
+#[cfg(unix)] #[path = "one.rs"] mod sys;
+#[cfg(windows)] #[path = "two.rs"] mod sys;
+mod k; mod fake;
+#[cfg(test)] mod made;
+=== src/one.rs
+pub fn f() {}
+=== src/two.rs
+pub fn f() {}
+=== src/fake.rs
+pub fn open() {}
+=== src/k.rs
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sys as c; // § one two
+    #[cfg(miri)] use crate::fake as redis; // § fake
+    fn t() {
+        c::f(); // § one two
+        redis::open(); // § fake ?redis
+        field!(f); // § one two
+    }
+}
+#[test]
+fn u() { crate::made::it(); } // § made
+=== src/made.rs
+pub fn it() {}
+"#,
+    );
+}
+
+/// Một file đặt ở hai chỗ, mỗi chỗ một điều kiện: mã trong nó chỉ xét ở chỗ nó có mặt.
+#[test]
+fn ma_chi_xet_o_cho_no_co_mat() {
+    kiem(
+        "co-mat",
+        r#"=== Cargo.toml
+[package]
+name = "app"
+edition = "2021"
+=== src/lib.rs
+#[cfg(target_arch = "x86_64")] #[path = "imp.rs"] mod a;
+#[cfg(not(target_arch = "x86_64"))] #[path = "imp.rs"] mod b;
+mod other;
+=== src/other.rs
+pub fn f() {}
+=== src/imp.rs
+include!("m.rs");
+#[cfg(not(target_arch = "x86_64"))] use crate::other as k; // § other
+#[cfg(not(target_arch = "x86_64"))] fn f() { k::f(); } // § other
+"#,
+    );
+}
+
+/// `check` cả repo và `check <file>` phải thấy như nhau: kết quả không tùy file nào được hỏi
+/// trước, kể cả khi các module `use …::*` lẫn nhau và có glob của gói ngoài.
+#[test]
+fn hoi_mot_file_hay_ca_repo_nhu_nhau() {
+    let root = std::env::temp_dir().join(format!("archctl-rustmap-thu-tu-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let files = [
+        ("Cargo.toml", "[package]\nname = \"app\"\nedition = \"2021\"\n[dependencies]\nanyhow = \"1\"\n"),
+        ("src/lib.rs", "mod c;\nmod d;\nmod x;\n"),
+        ("src/c.rs", "pub use anyhow::*;\npub use crate::d::*;\npub use net as n;\n"),
+        ("src/d.rs", "pub mod net;\n"),
+        ("src/d/net.rs", "pub fn g() {}\n"),
+        ("src/x.rs", "use crate::c::n;\nfn f() { crate::c::n::g(); }\n"),
+    ];
+    for (file, body) in files {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+    let ask = |order: &[&str]| {
+        let resolver = Resolver::new(&root);
+        let mut out = Vec::new();
+        for file in order {
+            for dep in resolver.dependencies(Lang::Rust, file, Vec::new()) {
+                out.push((file.to_string(), dep.import.line, dep.targets.iter().map(|t| format!("{t:?}")).collect::<Vec<_>>()));
+            }
+        }
+        out.sort();
+        out
+    };
+    let forward = ask(&["src/c.rs", "src/d.rs", "src/x.rs"]);
+    let backward = ask(&["src/x.rs", "src/d.rs", "src/c.rs"]);
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(forward, backward);
+    let x: Vec<_> = forward.iter().filter(|(file, ..)| file == "src/x.rs").collect();
+    assert!(x.iter().all(|(.., to)| to.iter().any(|t| t.contains("src/c.rs"))), "{x:?}");
+}
+
+/// Quá nhiều điều kiện `cfg` thì tính thừa, chứ không được coi mọi mã sau đó là không có.
+#[test]
+fn qua_nhieu_cfg_van_thay_ma_sau_do() {
+    let bomb: Vec<String> = (0..3000).map(|i| format!("c{i}")).collect();
+    let back: Vec<String> = bomb.iter().rev().cloned().collect();
+    let repo = format!(
+        r#"=== Cargo.toml
+[package]
+name = "app"
+edition = "2021"
+=== src/lib.rs
+mod a; mod b; mod facade; mod user;
+=== src/a.rs
+cfg_x! {{ any({}) => {{}} not(all({})) => {{}} }}
+=== src/b.rs
+pub fn f() {{}}
+=== src/facade.rs
+#[cfg(any(unix, windows))] pub use crate::b; // § b
+=== src/user.rs
+use crate::facade::b::f; // § b facade
+"#,
+        bomb.join(", "),
+        back.join(", ")
+    );
+    kiem("nhieu-cfg", &repo);
+}
+
+/// `#[macro_use]` ở hai nhánh, mỗi nhánh một `sys!`: chạy bao nhiêu lần cũng ghi một đường dẫn,
+/// không thì `.arch/baseline` lúc khớp lúc không.
+#[test]
+fn macro_hai_nhanh_lan_nao_cung_nhu_nhau() {
+    let root = std::env::temp_dir().join(format!("archctl-rustmap-hai-macro-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    let mods: String = (0..6).map(|i| format!("#[cfg(c{i})] #[macro_use] mod m{i};\n")).collect();
+    std::fs::write(root.join("src/lib.rs"), format!("{mods}mod net;\n")).unwrap();
+    for i in 0..6 {
+        let body = format!("macro_rules! sys {{ ($c:ident) => {{ use $c::call_{i}; }} }}\n");
+        std::fs::write(root.join(format!("src/m{i}.rs")), body).unwrap();
+    }
+    std::fs::write(root.join("src/net.rs"), "sys!(libc);\n").unwrap();
+    let toml = "[package]\nname = \"app\"\nedition = \"2021\"\n[dependencies]\nlibc = \"1\"\n";
+    std::fs::write(root.join("Cargo.toml"), toml).unwrap();
+    let seen: BTreeSet<Vec<String>> = (0..20)
+        .map(|_| {
+            let deps = Resolver::new(&root).dependencies(Lang::Rust, "src/net.rs", Vec::new());
+            deps.iter().map(|d| d.import.spec.clone()).collect()
+        })
+        .collect();
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(seen.iter().all(|specs| !specs.is_empty()));
+}
+
+/// File quá cỡ hay symlink mà `mod` trỏ tới: không đọc, như phần còn lại của bộ quét.
+#[test]
+#[cfg(unix)]
+fn khong_doc_symlink_va_file_qua_co() {
+    let root = std::env::temp_dir().join(format!("archctl-rustmap-symlink-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    let put = |file: &str, body: &str| std::fs::write(root.join(file), body).unwrap();
+    put("Cargo.toml", "[package]\nname = \"app\"\nedition = \"2021\"\n");
+    put("src/lib.rs", "mod a;\nmod b;\nmod x;\nmod big;\nmod x2;\npub use x::*;\npub use big::*;\n");
+    put("src/a.rs", "use crate::Secret;\nuse crate::Large;\n");
+    put("src/b.rs", "pub struct Secret;\npub struct Large;\n");
+    put("outside.txt", "pub use crate::b::Secret;\n");
+    put("src/big.rs", &format!("pub use crate::b::Large;\n{}", "// đệm\n".repeat(600_000)));
+    std::os::unix::fs::symlink("../outside.txt", root.join("src/x.rs")).unwrap();
+    std::os::unix::fs::symlink(".", root.join("src/x2")).unwrap();
+    let resolver = Resolver::new(&root);
+    let deps = resolver.dependencies(Lang::Rust, "src/a.rs", Vec::new());
+    let _ = std::fs::remove_dir_all(&root);
+    let to = |line: usize| {
+        let of_line = deps.iter().filter(|d| d.import.line == line);
+        of_line.flat_map(|d| d.targets.clone()).collect::<Vec<_>>()
+    };
+    let b = Resolved::Path("src/b.rs".into());
+    assert!(!to(1).contains(&b) && !to(2).contains(&b), "{:?} {:?}", to(1), to(2));
+}
+
+/// Mã cố tình: mỗi ca từng mất từ vài giây tới vô hạn.
+#[test]
+fn ma_co_tinh_khong_lam_treo() {
+    let globs = |n: usize| {
+        let open: String = (0..n).map(|i| format!("{{ use m0::q{i}::*; use m1::q{i}::*; use m2::q{i}::*;\n")).collect();
+        format!("fn f() {{\n{open}zz::q::r();\n{}}}\n", "}".repeat(n))
+    };
+    let boom = "macro_rules! g { ($($t:tt)*) => { g! { $($t)* $($t)* } g! { x $($t)* } } }\ng! { a b c d }\n";
+    let calls = format!("macro_rules! g {{ ($n:ident) => {{ $n::open() }} }}\nfn f() {{ {}redis{} }}\n", "g!(".repeat(20_000), ")".repeat(20_000));
+    let mounts: String = (0..7)
+        .map(|i| format!("=== src/f{i}.rs\n#[cfg(x{i})] #[path = \"f{}.rs\"] mod p;\n#[cfg(y{i})] #[path = \"f{}.rs\"] mod q;\n", i + 1, i + 1))
+        .collect();
+    let many: String = (0..8).map(|i| format!("=== src/m{i}.rs\n{boom}")).collect();
+    let mods: String = (0..8).map(|i| format!("mod m{i};\n")).collect();
+    let repo = format!(
+        "=== Cargo.toml\n[package]\nname = \"app\"\nedition = \"2021\"\n[dependencies]\nredis = \"1\"\n\
+         === src/lib.rs\nmod a; mod globs; mod calls; mod words;\n#[path = \"f0.rs\"] mod f;\n{mods}\
+         === src/a.rs\nuse redis::X; // § @redis\n\
+         === src/globs.rs\n{}=== src/words.rs\n{}\n=== src/calls.rs\n{calls}{mounts}=== src/f7.rs\n{boom}{many}",
+        globs(14),
+        "const ".repeat(100_000),
+    );
+    let start = std::time::Instant::now();
+    kiem_moi("co-tinh", &repo);
+    assert!(start.elapsed().as_secs() < 60, "mất {:?}", start.elapsed());
 }
