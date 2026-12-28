@@ -2441,6 +2441,12 @@ impl Resolver {
     }
 
     fn rust_at(&self, importer: &str, spec: &str, depth: usize) -> Resolved {
+        self.rust_seen(importer, importer, spec, depth)
+    }
+
+    /// `spec` viết trong `importer`, nhìn từ `viewer`: `lib.rs` có `pub use sys::Conn;` mà
+    /// `sys` đặt ở hai file theo `cfg`, thì file nằm trong một nhánh chỉ thấy nhánh đó.
+    fn rust_seen(&self, viewer: &str, importer: &str, spec: &str, depth: usize) -> Resolved {
         // `::a::b` chỉ có thể là crate `a`. Bộ quét ghi mọi đường dẫn viết
         // thẳng `a::b()` theo dạng này, dù `a` có thể tới từ `use super::*`:
         // không phải crate mà `Cargo.toml` khai thì không có cạnh, và không
@@ -2453,7 +2459,7 @@ impl Resolver {
                     return match self.crate_root(importer) {
                         Some(r) if self.edition_2015(importer) => {
                             let parts: Vec<&str> = rest.split("::").collect();
-                            self.rust_module(importer, &r.dir, &parts, None, depth, at(r.file.as_deref())).unwrap_or(Resolved::Internal)
+                            self.rust_module(viewer, &r.dir, &parts, None, depth, at(r.file.as_deref())).unwrap_or(Resolved::Internal)
                         }
                         _ => Resolved::Internal,
                     };
@@ -2522,7 +2528,7 @@ impl Resolver {
                     let src = c.src.clone();
                     parts.remove(0);
                     let lib = self.package_roots(dir_of(&src)).iter().find(|r| r.lib && r.dir == src).map(|r| r.file.clone());
-                    return match self.rust_module(importer, &src, &parts, None, depth, at(lib.as_deref())) {
+                    return match self.rust_module(viewer, &src, &parts, None, depth, at(lib.as_deref())) {
                         Some(found) => found,
                         // Crate anh em có thật nhưng không lần ra module: đích
                         // vẫn là crate đó, lấy chính thư mục src của nó.
@@ -2543,14 +2549,14 @@ impl Resolver {
                     path.is_some_and(|p| p.strip_prefix("self::") == Some(other))
                 };
                 return self
-                    .rust_module(importer, &base, &parts, None, depth, at(file.as_deref()))
+                    .rust_module(viewer, &base, &parts, None, depth, at(file.as_deref()))
                     .filter(|_| self.edition_2015(importer) || !self.near_crate(importer, other) || child())
                     .unwrap_or_else(|| Resolved::Package(other.to_string()));
             }
         };
         // Không ra file nào nghĩa là `mod` viết lồng trong một file không phải
         // gốc crate — không có cạnh để vẽ.
-        self.rust_module(importer, &base, &parts, root.as_ref(), depth, from).unwrap_or(Resolved::Internal)
+        self.rust_module(viewer, &base, &parts, root.as_ref(), depth, from).unwrap_or(Resolved::Internal)
     }
 
     /// Đoạn cuối của `use` thường là tên item chứ không phải module, và không
@@ -2857,7 +2863,7 @@ impl Resolver {
         {
             let bindings = self.bindings_of(root_file);
             if let Some((_, spec)) = bindings.iter().find(|(bound, _)| bound == name) {
-                let found = self.rust_at(root_file, &join_path(self.bare_crate(root_file, spec), &rest.join("::")), depth + 1);
+                let found = self.rust_seen(importer, root_file, &join_path(self.bare_crate(root_file, spec), &rest.join("::")), depth + 1);
                 if matches!(found, Resolved::Path(_) | Resolved::Package(_)) {
                     return found;
                 }
@@ -3014,7 +3020,7 @@ impl Resolver {
         let rest = parts[up + 1..].join("::");
         let here = self.presence(importer);
         let arms = found.arms.iter().zip(&found.arm_terms).filter(|(_, t)| !crate::scan::exclusive(t, &here.terms));
-        out.extend(arms.filter_map(|(arm, _)| self.rust_at(&root, &join_path(arm, &rest), 1).path()));
+        out.extend(arms.filter_map(|(arm, _)| self.rust_seen(importer, &root, &join_path(arm, &rest), 1).path()));
     }
 
     fn bindings_of(&self, file: &str) -> Bindings {

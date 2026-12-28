@@ -1930,6 +1930,12 @@ fn rust_file_chi_thay_nhanh_cua_no() {
             vec!["U", "W"],
         ),
         (
+            "re-export có tên ở file gốc",
+            "#[cfg_attr(a, path = \"u/mod.rs\")]\n#[cfg_attr(b, path = \"w/mod.rs\")]\nmod sys;\npub use sys::{Y, Z};\nmod both;\n",
+            "use crate::Y;\n",
+            vec!["U", "W"],
+        ),
+        (
             "nhánh sau của một chuỗi",
             "cfg_if! { if #[cfg(any(x, y))] { mod u; pub use u::*; } else { mod w; pub use w::*; } }\nmod both;\n",
             "use crate::Y;\n",
