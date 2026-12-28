@@ -200,9 +200,16 @@ impl Conds {
                         let (unix, windows) = (self.not(unix), self.not(windows));
                         if NEITHER.contains(&os) { self.and(unix, windows) } else { windows }
                     };
-                    let apple = if APPLE.contains(&os) { self.atom("target_vendor", "apple") } else { ALWAYS };
+                    let apple = self.atom("target_vendor", "apple");
+                    let vendor = if APPLE.contains(&os) {
+                        apple
+                    } else if os == "windows" || UNIX.contains(&os) || NEITHER.contains(&os) {
+                        self.not(apple)
+                    } else {
+                        ALWAYS
+                    };
                     let os = self.atom("target_os", os);
-                    let os = self.and(os, apple);
+                    let os = self.and(os, vendor);
                     self.and(os, family)
                 }
                 ("target_vendor", "apple") => {

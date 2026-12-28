@@ -90,6 +90,8 @@ struct Table {
     /// `(ô được dùng, ô dùng nó)`.
     edges: HashSet<(usize, usize)>,
     queue: VecDeque<usize>,
+    /// Số câu hỏi đã hết lượt mà chưa giải xong.
+    unsolved: usize,
 }
 
 struct Entry {
@@ -260,10 +262,14 @@ struct Asking<'a> {
 
 const OUTSIDE: Asking = Asking { line: false, own: None, user: None, plain: false, from: 0, through: false };
 
-/// Số đích giữ cho một tên.
-const MAX_WAYS: usize = 64;
+/// Số đích giữ cho một tên. Mã thật nhiều nhất vài chục, mỗi hệ điều hành một module.
+const MAX_WAYS: usize = 256;
 /// Số lượt tính cho một câu hỏi. Mã thật dùng vài trăm.
 const MAX_TURNS: usize = 200_000;
+/// Số câu hỏi được phép hết lượt; sau đó mỗi câu chỉ còn [`FEW_TURNS`]. Hàng trăm module
+/// `pub use` lẫn nhau thì câu nào cũng hết lượt khi chưa biết tên nào ở module nào.
+const MAX_UNSOLVED: usize = 2;
+const FEW_TURNS: usize = 5_000;
 /// Macro gọi macro sâu hơn thế này ở tầng module thì coi như không đọc được, như rustc.
 const MAX_NESTED: usize = 128;
 
@@ -598,6 +604,8 @@ impl Map<'_> {
         }
         let any = self.spread(wild, plain);
         self.s.carriers[usize::from(plain)].any = any;
+        // Từ đây mỗi tên chỉ hỏi những module có thể có nó.
+        self.s.tables[usize::from(plain)].unsolved = 0;
         all
     }
 
@@ -1047,11 +1055,17 @@ impl Map<'_> {
                 let table = &mut self.s.tables[usize::from(ask.plain)];
                 let found = table.entries[at].found.clone();
                 if !whole {
-                    // Chưa giải xong thì không giữ, để câu hỏi sau không tùy câu này.
-                    for e in table.entries.drain(first..) {
+                    // Chưa giải xong thì không giữ, để câu hỏi sau không tùy câu này. Trừ danh
+                    // sách `use …::*`: mọi tên đều cần nó, và luôn hỏi theo cùng một thứ tự.
+                    let kept = first + usize::from(name == GLOBS);
+                    if let Some(asked) = table.entries[first..kept].first_mut() {
+                        asked.users.clear();
+                        asked.waiting = false;
+                    }
+                    for e in table.entries.drain(kept..) {
                         table.keys.remove(&(e.module, e.name, e.outside));
                     }
-                    table.edges.retain(|(a, b)| *a < first && *b < first);
+                    table.edges.retain(|(a, b)| *a < kept && *b < kept);
                     table.queue.clear();
                 }
                 found
@@ -1061,24 +1075,23 @@ impl Map<'_> {
 
     fn solve(&mut self, plain: bool) -> bool {
         let t = usize::from(plain);
-        let mut turns = 0;
+        let mut left = if self.s.tables[t].unsolved > MAX_UNSOLVED { FEW_TURNS } else { MAX_TURNS };
         while let Some(at) = self.s.tables[t].queue.pop_front() {
-            turns += 1;
-            if turns > MAX_TURNS {
+            left -= 1;
+            if left == 0 {
+                self.s.tables[t].unsolved += 1;
                 return false;
             }
             let entry = &mut self.s.tables[t].entries[at];
             entry.waiting = false;
             let (module, name, outside, old) = (entry.module, Rc::clone(&entry.name), entry.outside, entry.found.clone());
             let ask = Asking { line: true, own: None, user: Some(at), plain, from: module, through: false };
-            let new = if &*name == GLOBS { self.globs(module, ask) } else { self.names(module, &name, outside, ask) };
             let mut found = old.clone();
             if &*name == GLOBS {
+                let new = self.globs(module, ask);
                 self.merge_globs(&mut found, new);
             } else {
-                for b in new {
-                    self.merge(&mut found, b);
-                }
+                self.names(module, &name, outside, ask, &mut found);
             }
             if found == old {
                 continue;
@@ -1124,10 +1137,9 @@ impl Map<'_> {
     }
 
     /// Một lượt tính: `name` trong `m` là gì, theo giá trị hiện có của các ô khác.
-    fn names(&mut self, m: ModId, name: &str, outside: bool, ask: Asking) -> Vec<Binding> {
+    fn names(&mut self, m: ModId, name: &str, outside: bool, ask: Asking, out: &mut Vec<Binding>) {
         let base = self.s.modules[m].cond;
         let pieces = self.pieces(m, ask.plain);
-        let mut out = Vec::new();
         // Tên khai tại chỗ che tên từ glob; hàm không che module.
         let (mut types, mut values) = (NEVER, NEVER);
         let mut made = NEVER;
@@ -1164,7 +1176,7 @@ impl Map<'_> {
                     }
                 };
                 for Way { to, cond, guess } in ways {
-                    self.merge(&mut out, Binding { to, cond, seen_by, glob: false, guess });
+                    self.merge(out, Binding { to, cond, seen_by, glob: false, guess });
                 }
             }
         }
@@ -1183,19 +1195,23 @@ impl Map<'_> {
                         continue;
                     }
                     for b in self.value(t, name, beyond, ask) {
-                        if !self.sees(m, b.seen_by) {
+                        // Đã có đích này ở điều kiện rộng bằng thế thì khỏi tính: nhiều module
+                        // `pub use crate::*` thì câu nào cũng dẫn về cùng một chỗ.
+                        let seen_by = glob.seen_by.or(b.seen_by);
+                        let guess = b.guess || glob.guess;
+                        let known = |o: &Binding| o.cond == b.cond && o.glob && o.to == b.to && o.seen_by == seen_by && o.guess == guess;
+                        if !self.sees(m, b.seen_by) || out.iter().any(known) {
                             continue;
                         }
                         let cond = self.s.conds.and(glob.cond, b.cond);
                         let free = if matches!(b.to, To::Item(_, true)) { values } else { types };
                         let cond = self.s.conds.and(cond, free);
-                        let seen_by = glob.seen_by.or(b.seen_by);
-                        self.merge(&mut out, Binding { cond, seen_by, glob: true, guess: b.guess || glob.guess, ..b });
+                        self.merge(out, Binding { cond, seen_by, glob: true, guess, ..b });
                     }
                 }
                 To::Open => {
                     let cond = self.s.conds.and(glob.cond, types);
-                    self.merge(&mut out, Binding { to: To::Open, cond, ..glob });
+                    self.merge(out, Binding { to: To::Open, cond, ..glob });
                 }
                 _ => {}
             }
@@ -1206,30 +1222,29 @@ impl Map<'_> {
         let made = self.s.conds.and(made, types);
         let vague = |to: To, cond: Cond| Binding { to, cond, seen_by: None, glob: false, guess: true };
         if made != NEVER {
-            self.merge(&mut out, vague(To::Made(true), made));
+            self.merge(out, vague(To::Made(true), made));
         } else if pieces.words.may_make(name) {
-            self.merge(&mut out, vague(To::Made(false), base));
+            self.merge(out, vague(To::Made(false), base));
         }
         if open {
-            self.merge(&mut out, vague(To::Open, base));
+            self.merge(out, vague(To::Open, base));
         }
         // Tên không rõ từ đâu ra thì thường là module cùng tên ở gốc crate.
         if made != NEVER || open {
             let root = self.s.modules[m].root;
             if root == m {
                 if let Some(to) = self.unlisted(m, name, ask.plain) {
-                    self.merge(&mut out, vague(To::Module(to), base));
+                    self.merge(out, vague(To::Module(to), base));
                 }
             } else {
                 for b in self.value(root, name, false, ask) {
                     if matches!(b.to, To::Module(_)) {
                         let cond = self.s.conds.and(base, b.cond);
-                        self.merge(&mut out, vague(b.to, cond));
+                        self.merge(out, vague(b.to, cond));
                     }
                 }
             }
         }
-        out
     }
 
     fn merge(&mut self, out: &mut Vec<Binding>, new: Binding) {

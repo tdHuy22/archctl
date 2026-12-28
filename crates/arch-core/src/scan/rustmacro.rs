@@ -404,6 +404,24 @@ fn fragment(kind: &str, args: &[Token], until: Option<&Tok>, fuel: &mut usize) -
             }
         }
         "ty" | "path" if punct(0, '#') || punct(0, '@') => return None,
+        // `a::b`, `a::b(…)`, `a::b = "x"`.
+        "meta" => {
+            let mut i = word(0).map(|_| 1)?;
+            while punct(i, ':') && punct(i + 1, ':') && word(i + 2).is_some() {
+                i += 3;
+            }
+            if punct(i, '(') || punct(i, '[') || punct(i, '{') {
+                one(i)?
+            } else if punct(i, '=') && !punct(i + 1, '>') {
+                i += 1;
+                while args.get(i).is_some() && !(punct(i, ',') || punct(i, ';') || punct(i, '=') && punct(i + 1, '>')) {
+                    i = one(i)?;
+                }
+                i
+            } else {
+                i
+            }
+        }
         _ => {
             let mut i = 0;
             // `Map<A, B>`; trong biểu thức thì `<` là so sánh.
