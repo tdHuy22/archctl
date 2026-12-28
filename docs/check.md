@@ -425,17 +425,22 @@ module; không ra thì `redis` là crate. Macro không có định nghĩa trong 
 (macro của gói ngoài, proc macro), lời gọi dài hơn 4.096 token, hay khai triển
 quá trần bước (1 triệu mỗi file, 10 triệu mỗi lần quét), thì:
 
-- `Cargo.toml` khai `redis`: tính là crate. Macro đó có thể đã sinh ra module
-  trùng tên, nhưng báo nhầm thấy được, bỏ sót thì không.
+- `Cargo.toml` khai `redis`, và `redis` đứng ở chỗ của một tên trong lời gọi
+  (`ext::gen! { redis }`): `redis::f()` trong thân hàm là `⚠ CHƯA PHÂN GIẢI`, vì có
+  thể là `mod redis` do macro sinh ra. `use redis::X;` và `::redis::f()` vẫn là crate.
+- `Cargo.toml` khai `redis`, chữ đó chỉ ghép được từ tham số: tính là crate.
 - Không khai, mà lời gọi có viết tên đó hay một phần của nó: `⚠ CHƯA PHÂN GIẢI`,
   khi có luật cấm `external` trùng tên.
 
 Trần của cả lần quét chỉ mã cố tình mới chạm tới; chạm rồi thì các file quét sau
 cũng tính theo hai cách trên.
 
-Hai thứ bộ quét không đọc từ phần khai triển: đường dẫn crate mà macro ghép từ
-tham số (`gen! { redis }` sinh `redis::open()`), và `mod` do macro sinh ra nhưng
-file khác gọi tới bằng `crate::…`.
+Đường dẫn mà macro ghép từ tham số cũng được đọc, ở tầng module lẫn trong thân
+hàm: `gen!(redis)` với `$n::open()` trong thân `gen!` là phụ thuộc tới `redis`, tính ở
+dòng viết chữ `redis`. Có định nghĩa mà không khai triển được lời gọi đó thì
+`⚠ CHƯA PHÂN GIẢI` cho tên gói đã khai. Macro của gói ngoài thì không biết nó ghép gì,
+và không báo. Cũng không đọc: `mod` do macro sinh ra nhưng file khác gọi tới bằng
+`crate::…`.
 
 Viết rõ `use ::redis;` (crate) hay `use gói::redis;` thì hết cảnh báo.
 
@@ -646,24 +651,26 @@ cảnh báo: mọi import tuyệt đối thành gói bên thứ ba.
 - **Bộ quét không phải parser đầy đủ.** Nhận regex bằng suy đoán theo token
   đứng trước, như các bộ minify. Nếu độ chính xác không đủ, thay `scan/` bằng
   tree-sitter — ranh giới module đã được đặt sẵn cho việc đó.
-- **Rust: vài đường đi qua gốc crate vẫn dừng ở file gốc.** Re-export kiểu
-  `pub use self::types::*` không cho biết tên nào đi qua, và macro
-  `#[macro_export]` luôn nằm ở gốc dù được định nghĩa ở đâu: cả hai trỏ về
-  `lib.rs` thay vì nơi định nghĩa. `#[path = "…"]` không được đọc.
+- **Rust: vài đường đi qua gốc crate vẫn dừng ở file gốc.** `pub use
+  self::types::*` ở `lib.rs` được lần tới file khai tên đó. Còn trỏ về `lib.rs`:
+  macro `#[macro_export]`, và tên do macro sinh ra (`s! { pub struct Y { … } }`).
+- **Rust: `#[path = "…"]`** được đọc, cả trong `cfg_attr`; đường dẫn tuyệt đối hay ra
+  ngoài repo thì bỏ. Một file đặt ở hai nơi thì `super` tính theo nơi đầu. Hai hàm
+  trong một file cùng khai `mod t` bằng hai `#[path]` khác nhau thì tính cả hai.
 - **Rust: tên trung gian.** `use crate::prelude::api; use api::x::Y;` được lần tới
-  `api/x.rs`. Chỗ không lần được (module đặt bằng `#[path]`, `include!`, macro sinh
-  ra tên, hơn 256 module cho một đường dẫn hay 1
-  triệu bước cho cả lần quét) thì tra theo tên từ gốc crate: `api::x` ra
+  `api/x.rs`. Chỗ không lần được (`include!`, macro sinh ra tên,
+  hơn 256 module cho một đường dẫn hay 1 triệu bước cho cả lần quét) thì tra theo tên từ gốc crate: `api::x` ra
   `src/api/x.rs`. Vì vậy có thể báo nhầm khi `api` ở đó thật ra là module khác,
-  như một mock. Không lần: `k::api::x::y()` viết thẳng khi `k` là `mod` viết lồng chỉ
-  re-export `api`. Tên khai trong một nhánh của `cfg_if!` cũng được dùng cho nhánh
+  như một mock. Tên khai trong một nhánh của `cfg_if!` cũng được dùng cho nhánh
   khác của cùng macro.
 - **Rust: một tên trỏ nhiều nơi theo `cfg` thì tính hết.** Với `#[cfg(unix)] use
   crate::sys as k; #[cfg(windows)] use ::winapi as k;`, `k::x::f()` là phụ thuộc tới cả
   `sys/x.rs` lẫn crate `winapi`, kể cả khi `k` khai ở file khác rồi được re-export.
-  archctl không đánh giá điều kiện: hai tên cùng chia theo một `cfg` cho ra cả tổ hợp
-  không bao giờ biên dịch cùng nhau (`#[cfg(a)] use crate::p::k;` với `k` trong `p` cũng
-  chia theo `a`), và nhánh `#[cfg(any())]` vẫn được tính. Giữ tối đa 33 nhánh cho một tên
+  Tổ hợp chắc chắn không bao giờ cùng biên dịch thì bỏ: `any()`, `a` với `not(a)`,
+  `unix` với `windows`, hai giá trị khác nhau của `target_os`, nhánh trước với nhánh sau
+  của một `cfg_if!`. Điều kiện của `mod` dẫn tới file cũng kể: file trong `sys/unix/`
+  không bao giờ thấy `sys/windows/`. Ngoài ra archctl không suy luận, nên hai cờ tự đặt
+  (`libc`, `linux_raw`) coi như có thể cùng bật. Giữ tối đa 33 nhánh cho một tên
   và 64 đường dẫn cho một chỗ dùng, và dừng đi theo nhánh khác khi một file đã tốn
   200.000 bước tra (cỡ nghìn câu `use` tên như thế, qua module gom hàng chục glob); quá số
   đó thì phần thừa không được báo.

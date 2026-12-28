@@ -217,6 +217,8 @@ pub struct Resolver {
     /// `(file gốc, đường dẫn từ gốc)` → đích, xem [`Self::root_inside`].
     root_items: RefCell<RootItems>,
     presence: RefCell<HashMap<String, Rc<Presence>>>,
+    is_file: RefCell<HashMap<String, bool>>,
+    is_dir: RefCell<HashMap<String, bool>>,
     file_mods: RefCell<HashMap<String, Rc<FileMods>>>,
     placements: RefCell<HashMap<String, Placements>>,
     /// Theo thư mục gốc của crate: các file mà `#[path]` ở đó chỉ tới.
@@ -227,6 +229,10 @@ pub struct Resolver {
     /// Đã gặp một đường dẫn có nhiều đích như thế.
     has_others: Cell<bool>,
 }
+
+/// `(đường dẫn, có `::` dẫn đầu, thứ tự của đoạn đầu trong tham số tính từ 1)`, và đã
+/// đọc hết chưa. Xem [`Resolver::glued`].
+type Glued = (Vec<(String, bool, usize)>, bool);
 
 /// Xem [`Resolver::root_items`].
 type RootItems = HashMap<(String, String), Rc<Vec<(Resolved, Terms)>>>;
@@ -532,6 +538,8 @@ impl Resolver {
             root_bindings: RefCell::new(HashMap::new()),
             root_items: RefCell::new(HashMap::new()),
             presence: RefCell::new(HashMap::new()),
+            is_file: RefCell::new(HashMap::new()),
+            is_dir: RefCell::new(HashMap::new()),
             file_mods: RefCell::new(HashMap::new()),
             placements: RefCell::new(HashMap::new()),
             mounts: RefCell::new(HashMap::new()),
@@ -586,11 +594,26 @@ impl Resolver {
     }
 
     fn exists(&self, rel: &str) -> bool {
-        self.root.join(rel).is_file() && self.exact(rel)
+        self.known(&self.is_file, rel, |r| r.root.join(rel).is_file() && r.exact(rel))
     }
 
     fn dir_exists(&self, rel: &str) -> bool {
-        self.root.join(rel).is_dir() && self.exact(rel)
+        self.known(&self.is_dir, rel, |r| r.root.join(rel).is_dir() && r.exact(rel))
+    }
+
+    /// Mỗi import hỏi vài đường dẫn, và nhiều import hỏi cùng một đường.
+    fn known(&self, cache: &RefCell<HashMap<String, bool>>, rel: &str, ask: impl FnOnce(&Self) -> bool) -> bool {
+        const MAX_KNOWN: usize = 1 << 17;
+
+        if let Some(found) = cache.borrow().get(rel) {
+            return *found;
+        }
+        let found = ask(self);
+        let mut cache = cache.borrow_mut();
+        if cache.len() < MAX_KNOWN {
+            cache.insert(rel.to_string(), found);
+        }
+        found
     }
 
     fn exact(&self, rel: &str) -> bool {
@@ -803,8 +826,21 @@ impl Resolver {
                     self.every_arm(importer, importer, via, rest, &import.terms, &mut out);
                 }
             }
+            out.retain(|target| self.may_coexist(importer, target));
             out
         })
+    }
+
+    /// Có cấu hình nào mà cả hai file cùng có mặt trong một crate không. Khác crate thì
+    /// coi như có.
+    fn may_coexist(&self, importer: &str, target: &str) -> bool {
+        let root = |f: &str| self.crate_root(f).and_then(|r| r.file);
+        if !target.ends_with(".rs") || root(importer) != root(target) {
+            return true;
+        }
+        let there = self.presence(target);
+        !crate::scan::exclusive(&there.terms, &there.terms)
+            && !crate::scan::exclusive(&there.terms, &self.presence(importer).terms)
     }
 
     /// Các file khác mà `import` tới được khi trên đường đi có một `mod` đặt bằng
@@ -1556,20 +1592,27 @@ impl Resolver {
         let start = crate::scan::MACRO_FUEL.min(left);
         let mut fuel = start;
         let mut out: Vec<Import> = Vec::new();
+        // Nhiều lời gọi viết y hệt nhau: `g!(redis)` ở mỗi hàm.
+        let mut seen: HashMap<String, Glued> = HashMap::new();
         for call in crate::scan::rust_glue_calls(src, |path| wanted.contains(path.rsplit("::").next().unwrap_or(path))) {
-            let (paths, whole) = self.glued(file, &call, &mut fuel);
-            for (path, rooted, line) in paths {
+            let key = format!("{} {} {:?}", call.module, call.path, call.args.iter().map(|t| &t.tok).collect::<Vec<_>>());
+            let (paths, whole) = match seen.entry(key) {
+                Entry::Occupied(found) => found.into_mut(),
+                Entry::Vacant(slot) => slot.insert(self.glued(file, &call, &mut fuel)),
+            };
+            for (path, rooted, at) in paths.iter() {
+                let Some(line) = call.args.get(at - 1).map(|t| t.line) else { continue };
                 let Some((first, rest)) = path.split_once("::") else { continue };
                 let Some(imports) = call.heads.get(first) else { continue };
-                if rooted {
-                    out.push(Import { rooted, other_arm: true, ..Import::local(format!("::{path}"), line) });
+                if *rooted {
+                    out.push(Import { rooted: true, other_arm: true, ..Import::local(format!("::{path}"), line) });
                     continue;
                 }
                 out.extend(imports.iter().map(|i| {
                     Import { spec: i.spec.replace(crate::scan::REST, rest), line, other_arm: true, ..i.clone() }
                 }));
             }
-            if !whole {
+            if !*whole {
                 let unsure = |(_, imports): (&String, &Vec<Import>)| {
                     let spec = |i: &Import| i.spec.replace(&format!("::{}", crate::scan::REST), "");
                     imports.iter().map(|i| Import { spec: spec(i), other_arm: true, unsure: true, ..i.clone() }).collect::<Vec<_>>()
@@ -1614,12 +1657,15 @@ impl Resolver {
 
     /// Đường dẫn mà một lời gọi macro viết ra, kể cả qua macro khác. `false` khi có
     /// phần không đọc được dù định nghĩa ở trong repo.
-    fn glued(&self, file: &str, call: &GlueCall, fuel: &mut usize) -> (Vec<(String, bool, usize)>, bool) {
+    fn glued(&self, file: &str, call: &GlueCall, fuel: &mut usize) -> Glued {
         const MAX_NESTED: usize = 128;
 
         let mut out = Vec::new();
         let mut whole = true;
-        let mut todo = VecDeque::from([(call.path.clone(), call.args.clone(), 0)]);
+        // Dòng của mỗi token là số thứ tự của nó, để kết quả dùng lại được cho lời gọi
+        // giống hệt ở dòng khác.
+        let args: Vec<Token> = call.args.iter().enumerate().map(|(i, t)| Token { tok: t.tok.clone(), line: i + 1 }).collect();
+        let mut todo = VecDeque::from([(call.path.clone(), args, 0)]);
         while let Some((path, args, depth)) = todo.pop_front() {
             let defs = self.macro_defs(file, &call.module, &path, fuel);
             let defs = defs.iter().filter(|(d, _)| depth > 0 || d.glues());
@@ -2579,14 +2625,10 @@ impl Resolver {
                     places.extend(placement.files.iter().filter(|(f, _)| self.exists(f)).map(|(f, _)| f.clone()));
                     // Nơi viết đường dẫn chỉ có mặt cùng một trong các file đó.
                     if places.len() > 1 {
-                        let apart = |f: &String| {
-                            placement.files.iter().any(|(file, _)| file == f)
-                                && placement.files.iter().filter(|(file, _)| file == f).all(|(_, t)| crate::scan::exclusive(t, &here.terms))
-                        };
                         if let Some(own) = places.iter().find(|f| here.chain.contains(*f)).cloned() {
                             places = vec![own];
-                        } else if places.iter().any(|f| !apart(f)) {
-                            places.retain(|f| !apart(f));
+                        } else if places.iter().any(|f| self.may_coexist(importer, f)) {
+                            places.retain(|f| self.may_coexist(importer, f));
                         }
                     }
                     let mut places = places.into_iter();
@@ -2826,7 +2868,10 @@ impl Resolver {
                 // Không còn đích nào thì tên đó khai ở một chỗ không đọc được.
                 if !found.is_empty() && self.crate_root(importer).and_then(|r| r.file).as_deref() == Some(root_file) {
                     let here = self.presence(importer);
-                    found.retain(|(_, terms)| !crate::scan::exclusive(terms, &here.terms));
+                    found.retain(|(found, terms)| {
+                        let present = |target: &str| target == importer || self.may_coexist(importer, target);
+                        !crate::scan::exclusive(terms, &here.terms) && found.clone().path().is_none_or(|p| present(&p))
+                    });
                 }
                 let found: Vec<Resolved> = found.into_iter().map(|(found, _)| found).collect();
                 // Chỉ file mới gom được là đích khác, nên crate đứng trước.
@@ -2908,7 +2953,11 @@ impl Resolver {
             } else {
                 for glob in module.globs.iter().filter(|g| g.public || private).take(MAX_GLOB_STEPS) {
                     if let Some((file, inner)) = self.glob_place(&file, &glob.path) {
-                        todo.push_back((file, inner, at, false, crate::scan::both_terms(&terms, &glob.terms)));
+                        let terms = crate::scan::both_terms(&terms, &glob.terms);
+                        for other in self.alternatives(&file) {
+                            todo.push_back((other, inner.clone(), at, false, terms.clone()));
+                        }
+                        todo.push_back((file, inner, at, false, terms));
                     }
                 }
             }
@@ -2917,6 +2966,21 @@ impl Resolver {
         if whole {
             self.root_items.borrow_mut().insert(key, Rc::clone(&out));
         }
+        out
+    }
+
+    /// Các file khác mà cùng một `mod` đặt bằng `#[path]`: `sys/windows.rs` khi `file` là
+    /// `sys/unix.rs`.
+    fn alternatives(&self, file: &str) -> Vec<String> {
+        let Some(mount) = self.mounted(file).filter(|m| m.by_path) else { return Vec::new() };
+        let placements = self.placements_of(&mount.file);
+        let same = |(name, p): &(&String, &Placement)| {
+            name.rsplit_once("::").is_some_and(|(inner, _)| inner == mount.inner) && p.files.iter().any(|(f, _)| f == file)
+        };
+        let mut out: Vec<String> = placements.iter().filter(same).flat_map(|(_, p)| p.files.iter().map(|(f, _)| f.clone())).collect();
+        out.retain(|f| f != file && self.exists(f));
+        out.sort_unstable();
+        out.dedup();
         out
     }
 
