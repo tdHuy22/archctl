@@ -11,15 +11,10 @@ Cập nhật 2026-12-28. `main` = `origin/main` = `867bdf2` (đã push), số b�
 
 Xếp theo thứ tự nên làm. Chưa mục nào được duyệt để làm.
 
-1. **Bộ quét Rust còn 5 kiểu bỏ sót không báo và 2 kiểu báo nhầm** (dựng lại trên `867bdf2`, 28/12/2026; luật `deny A -> N, Redis`):
-   - Bỏ sót: `pub use self::net::x::*;` ở `lib.rs` rồi `use crate::Y;` (dừng ở `lib.rs`; `resolve.rs` `root_item`); module đặt bằng `#[path = "…"]`; `crate::k::net::x::f()` với `mod k { pub use crate::net; }`; macro nhận `redis` rồi sinh `redis::open()`; `package = """redis"""` trong `Cargo.toml`.
-   - Báo nhầm: `cfg` không bao giờ đúng hay loại trừ nhau (`any()`, `a` với `not(a)`); module do macro của gói ngoài sinh ra, trùng tên gói trong `Cargo.toml`.
-   - Độ gặp trên 82 gói Rust ở máy (đếm bằng regex): `#[path]` có trong 16 gói; glob ở gốc có trong 8, dùng thật qua `crate::Tên` ở 2 (`libc`, `bitflags`).
-   - Xong khi: mỗi kiểu có test trong `crates/arch-core/tests/check.rs` từng trượt trên `867bdf2`; so bản cũ với bản mới trên các gói ở máy không mất vi phạm nào.
+1. **CI chưa chạy đủ bộ đối chiếu với các bản vá Rust:** lần chạy 52197908894 (`867bdf2`) đỏ ở bước "bộ đo đổ được", do `bench/sabotage.py` phá nhầm một đường dẫn viết thẳng mà `oracle.py` không đòi, nên bước `oracle.py` sau đó bị bỏ qua. Đã sửa script; cần push để CI chạy lại. Xong khi: job "repo thật" xanh.
 2. **Cài bản mới:** `archctl` trong `PATH` còn là bản 21/12 (`290b58b`), nên hook để lọt `crate::b::g()`. Chờ bạn bảo.
 3. **Phát hành:** v0.1.2 là Latest và chưa có bản vá nào từ 26/12. Chờ bạn bảo.
-4. **`867bdf2` (ngân sách nhánh `cfg` theo từng file) chưa được soát ngữ cảnh mới;** test và bộ đo đã đạt.
-5. **Bảo vệ nhánh `main`:** repo công khai nên bật được, hiện chưa bật; CI đỏ không chặn được push. Bạn quyết.
+4. **Bảo vệ nhánh `main`:** repo công khai nên bật được, hiện chưa bật; CI đỏ không chặn được push. Bạn quyết.
 
 Ý tưởng, chưa có kế hoạch: `describe` (mô tả bằng AI; thử tay ở `../archctl-describe-trial/RESULTS.md`), ghép lời gọi HTTP với endpoint, gợi ý gom component.
 
@@ -30,6 +25,8 @@ Xếp theo thứ tự nên làm. Chưa mục nào được duyệt để làm.
 - Hook agent-stack đọc nhầm `cargo test -p archctl --test serve` thành `archctl serve` (`pretool_guard.py` `check_arch_argv`); dùng `cargo test --workspace` thay.
 
 ### Đã xong, có bằng chứng
+
+- **Vá bảy kiểu Rust còn bỏ sót hay báo nhầm (28/12/2026):** glob ở gốc crate, `#[path]`, `mod k { pub use …; }`, macro trong repo ghép tên crate, `"""` trong `Cargo.toml`, nhánh `cfg` không bao giờ có hay loại trừ nhau, module do macro gói ngoài sinh ra. Test: `crates/arch-core/tests/check.rs`; giới hạn còn lại: [docs/check.md](docs/check.md). So với `rustc` trên 190 crate sinh ngẫu nhiên (13.980 chỗ dùng): bản `867bdf2` sót 71, bản này sót 7, báo nhầm 3 (bản cũ 5). Đổi hành vi: `ext::gen! { redis }` rồi `redis::f()` giờ là `⚠` (thoát 0 khi không có `--strict`), không còn là vi phạm.
 
 - **Rust: tên trỏ nhiều nơi theo `cfg` (27/12/2026, bạn bảo "Sửa nốt cfg").** `#[cfg(unix)] use crate::api as k; #[cfg(windows)] use ::winapi as k; k::x::f();` trước chỉ tính câu viết sau; nay mọi nhánh đều là phụ thuộc, kể cả qua file khác. `scan/rustlang.rs` (`Target.others`, `Chain::arms`), `resolve.rs` (`arm_targets`, `fork`, `root_arms`), `check.rs` (`Pass`: báo hết đích chính của file rồi mới tới nhánh khác). Chỉ thêm đích, không đổi đích cũ; nhánh khác có ngân sách riêng (`on_arm`). Soát hai lượt ra 5 lỗi chặn (treo, mất vi phạm ở file khác, báo trùng, nuốt vi phạm), đã sửa kèm test. Test `rust_mot_ten_hai_nhanh_cfg` (trượt trên `aa8cf2b`), `rust_nhanh_cfg_khac_khong_dung_toi_dich_chinh`. Giới hạn ở `docs/check.md`.
 
