@@ -146,6 +146,10 @@ struct Piece {
 }
 
 impl Piece {
+    fn plain(source: &Rc<RustFile>, scope: usize) -> Piece {
+        Piece { source: Rc::clone(source), scope, cond: ALWAYS, replaced: HashSet::new(), doubtful: HashSet::new() }
+    }
+
     /// Thứ bọc trong lời gọi `call` có đúng như đã viết không.
     fn keeps(&self, call: Option<usize>) -> bool {
         call.is_none_or(|c| !self.replaced.contains(&c) && !self.doubtful.contains(&c))
@@ -180,6 +184,8 @@ struct Def {
     def: Rc<MacroDef>,
     /// Gốc của crate khai nó.
     root: ModId,
+    /// Module khai nó.
+    at: ModId,
     cond: Cond,
 }
 
@@ -253,8 +259,8 @@ const OUTSIDE: Asking = Asking { line: false, own: None, user: None, plain: fals
 const MAX_WAYS: usize = 64;
 /// Số lượt tính cho một câu hỏi. Mã thật dùng vài trăm.
 const MAX_TURNS: usize = 200_000;
-/// Macro gọi macro sâu hơn thế này ở tầng module thì coi như không đọc được.
-const MAX_NESTED: usize = 16;
+/// Macro gọi macro sâu hơn thế này ở tầng module thì coi như không đọc được, như rustc.
+const MAX_NESTED: usize = 128;
 
 impl Resolver {
     /// Mọi phụ thuộc mà file Rust này viết ra.
@@ -487,7 +493,11 @@ impl Map<'_> {
     fn kids(&mut self, m: ModId, plain: bool) -> Vec<ModId> {
         let pieces = self.pieces(m, plain);
         let mut out = Vec::new();
-        for piece in &pieces.all {
+        let Module { scope, ref source, .. } = self.s.modules[m];
+        let source = Rc::clone(source);
+        let blocks = source.blocks.iter().filter(|b| b.1 == scope).map(|b| Piece::plain(&source, b.0));
+        let blocks: Vec<Piece> = blocks.collect();
+        for piece in blocks.iter().chain(&pieces.all) {
             let decls = &piece.source.scopes[piece.scope].decls;
             let mut found: Vec<_> = decls
                 .iter()
@@ -684,14 +694,7 @@ impl Map<'_> {
         if let Some(found) = self.s.pieces.get(&(m, plain)) {
             return Rc::clone(found);
         }
-        let own = Piece {
-            source: Rc::clone(source),
-            scope,
-            cond: ALWAYS,
-            replaced: HashSet::new(),
-            doubtful: HashSet::new(),
-        };
-        let mut out = Pieces { all: vec![own], ..Pieces::default() };
+        let mut out = Pieces { all: vec![Piece::plain(source, scope)], ..Pieces::default() };
         if !plain {
             self.expand(m, &mut out);
         }
@@ -730,7 +733,7 @@ impl Map<'_> {
                         continue;
                     }
                     let cond = self.s.conds.and(cond, d.cond);
-                    out.all.push(Piece { source: made, scope: 0, cond, replaced: HashSet::new(), doubtful: HashSet::new() });
+                    out.all.push(Piece { cond, ..Piece::plain(&made, 0) });
                     todo.push_back((out.all.len() - 1, depth + 1));
                 }
                 if read {
@@ -814,7 +817,7 @@ impl Map<'_> {
             }
         }
         for (name, all) in &source.scopes[scope].macros {
-            out.insert(name.clone(), all.iter().map(|d| Def { def: Rc::clone(&d.def), root, cond: d.cond }).collect());
+            out.insert(name.clone(), all.iter().map(|d| Def { def: Rc::clone(&d.def), root, at: m, cond: d.cond }).collect());
         }
         let out = Rc::new(out);
         self.s.macros.insert(m, Rc::clone(&out));
@@ -836,7 +839,7 @@ impl Map<'_> {
             let Module { scope, ref source, .. } = self.s.modules[m];
             for (name, all) in &source.scopes[scope].macros {
                 for d in all.iter().filter(|d| d.exported) {
-                    out.entry(name.clone()).or_default().push(Def { def: Rc::clone(&d.def), root, cond: d.cond });
+                    out.entry(name.clone()).or_default().push(Def { def: Rc::clone(&d.def), root, at: m, cond: d.cond });
                 }
             }
             todo.extend(self.kids(m, true));
@@ -956,7 +959,7 @@ impl Map<'_> {
                 }
                 let root = self.s.modules[m].root;
                 if let Some(all) = s.macros.get(&call.path) {
-                    return Rc::new(all.iter().map(|d| Def { def: Rc::clone(&d.def), root, cond: d.cond }).collect());
+                    return Rc::new(all.iter().map(|d| Def { def: Rc::clone(&d.def), root, at: m, cond: d.cond }).collect());
                 }
                 if let Some(found) = self.macro_used(m, &env.source, scope, &call.path, &mut 64) {
                     return Rc::new(found);
@@ -1486,6 +1489,17 @@ impl Map<'_> {
                 next.push(new);
             }
         }
+        // `foo::gen!` với `#[macro_export] macro_rules! gen` ở một file khác của `foo`.
+        if !found && last && m == root && ask.user.is_none() {
+            for d in self.exported(root).get(segment).into_iter().flatten() {
+                let when = self.when(d.at, d.cond);
+                let cond = self.s.conds.and(way.cond, when);
+                if cond != NEVER {
+                    found = true;
+                    next.push(Way { to: To::Item(d.at, false), cond, guess: way.guess });
+                }
+            }
+        }
         // Không thấy thì đích là module đã tới được. Khi đang giải thì luôn kèm nó làm phỏng
         // đoán, để giá trị của các ô chỉ thêm chứ không bớt.
         let to = self.unlisted(m, segment, ask.plain).map_or(To::Item(m, false), To::Module);
@@ -1605,8 +1619,18 @@ impl Map<'_> {
             }
         }
         let mut at: HashMap<(usize, String), usize> = HashMap::new();
+        let mut written: HashMap<(usize, String), Vec<Resolved>> = HashMap::new();
+        for d in out.iter() {
+            written.entry((d.line, d.spec.clone())).or_default().extend(d.targets.iter().cloned());
+        }
         for (line, spec, ways) in found {
-            let targets = self.settle(ways, file);
+            let mut targets = self.settle(ways, file);
+            if let Some(known) = written.get(&(line, spec.clone())) {
+                targets.retain(|t| !known.contains(t));
+                if targets.is_empty() {
+                    continue;
+                }
+            }
             let k = *at.entry((line, spec.clone())).or_insert_with(|| {
                 out.push(RustDep { line, spec, targets: Vec::new(), made: true });
                 out.len() - 1
@@ -1762,6 +1786,12 @@ impl Map<'_> {
                     What::Inline(scope) => {
                         let to = self.inline(m, &env.source, *scope, ALWAYS);
                         out.push(Way { to: To::Module(to), cond: when, guess: false });
+                    }
+                    What::File { .. } => {
+                        for (to, cond) in self.declared(m, first, &Piece::plain(&env.source, scope), decl) {
+                            let cond = self.s.conds.and(when, cond);
+                            out.push(Way { to: To::Module(to), cond, guess: false });
+                        }
                     }
                     _ => out.push(Way { to: To::Item(m, false), cond: when, guess: false }),
                 }

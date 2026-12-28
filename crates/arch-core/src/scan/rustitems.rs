@@ -21,6 +21,8 @@ pub struct RustFile {
     /// Phạm vi 0 là module của chính file.
     pub scopes: Vec<Scope>,
     pub refs: Vec<PathRef>,
+    /// Các khối `{ … }` trong thân hàm có `mod x;`, kèm module chứa nó.
+    pub blocks: Vec<(usize, usize)>,
     /// Lời gọi macro nằm trong thân hàm hay biểu thức.
     pub calls: Vec<Call>,
     /// Chỉ giữ cho phần khai triển của macro; của file thì đọc lại khi cần.
@@ -153,7 +155,17 @@ pub fn read(toks: &[Token], package: &str, conds: &mut Conds, block: bool) -> Ru
     let mut reader =
         Reader { toks, conds, package, out, open: vec![(0, kind, None)], passed: HashMap::new() };
     reader.walk();
-    reader.out
+    let mut out = reader.out;
+    for at in 0..out.scopes.len() {
+        let scopes = &out.scopes;
+        let file = |d: &Decl| matches!(d.what, What::File { .. });
+        if scopes[at].module || !scopes[at].decls.values().flatten().any(file) {
+            continue;
+        }
+        let module = std::iter::successors(Some(at), |s| scopes[*s].outer).find(|s| scopes[*s].module);
+        out.blocks.extend(module.map(|m| (at, m)));
+    }
+    out
 }
 
 impl Reader<'_> {
