@@ -191,15 +191,23 @@ impl Conds {
             return match (word, value.as_str()) {
                 ("target_family", family @ ("unix" | "windows")) => self.atom("family", family),
                 ("target_os", os) => {
-                    let family = match os {
-                        "windows" => "windows",
-                        "linux" | "macos" | "ios" | "android" | "freebsd" | "netbsd" | "openbsd" | "dragonfly" => "unix",
-                        _ => return self.atom("target_os", os),
+                    let (unix, windows) = (self.atom("family", "unix"), self.atom("family", "windows"));
+                    let family = if os == "windows" {
+                        windows
+                    } else if UNIX.contains(&os) || APPLE.contains(&os) {
+                        unix
+                    } else {
+                        let (unix, windows) = (self.not(unix), self.not(windows));
+                        if NEITHER.contains(&os) { self.and(unix, windows) } else { windows }
                     };
-                    let apple = if matches!(os, "macos" | "ios") { self.atom("target_vendor", "apple") } else { ALWAYS };
-                    let (os, family) = (self.atom("target_os", os), self.atom("family", family));
+                    let apple = if APPLE.contains(&os) { self.atom("target_vendor", "apple") } else { ALWAYS };
+                    let os = self.atom("target_os", os);
                     let os = self.and(os, apple);
                     self.and(os, family)
+                }
+                ("target_vendor", "apple") => {
+                    let (apple, unix) = (self.atom("target_vendor", "apple"), self.atom("family", "unix"));
+                    self.and(apple, unix)
                 }
                 ("target_env", env) if !matches!(env, "" | "sim" | "macabi") => {
                     let (env, apple) = (self.atom("target_env", env), self.atom("target_vendor", "apple"));
@@ -244,6 +252,19 @@ impl Conds {
         self.atom("?", &format!("{:?}", toks.iter().map(|t| &t.tok).collect::<Vec<_>>()))
     }
 }
+
+// Lấy từ `rustc --print cfg --target …` của mọi đích có sẵn trong rustc 1.101. HĐH không
+// có ở đây thì chỉ biết là không phải Windows.
+const APPLE: [&str; 5] = ["macos", "ios", "tvos", "visionos", "watchos"];
+const UNIX: [&str; 26] = [
+    "aix", "android", "cygwin", "dragonfly", "emscripten", "espidf", "freebsd", "fuchsia", "haiku", "hurd", "illumos",
+    "l4re", "linux", "lynxos178", "managarm", "netbsd", "nto", "nuttx", "openbsd", "qnx", "qurt", "redox", "rtems",
+    "solaris", "vita", "vxworks",
+];
+const NEITHER: [&str; 17] = [
+    "amdhsa", "cuda", "helenos", "hermit", "hyperlight", "motor", "none", "psp", "psx", "solid_asp3", "teeos", "trusty",
+    "uefi", "vexos", "wasi", "xous", "zkvm",
+];
 
 /// Các phần cách nhau bằng dấu phẩy ở tầng ngoài cùng.
 pub fn split_commas(toks: &[Token]) -> Vec<&[Token]> {
