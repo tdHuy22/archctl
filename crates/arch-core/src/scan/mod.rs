@@ -38,7 +38,6 @@ pub mod yaml;
 
 use lexer::{Backtick, CharLit, LexConfig, Tok, Token};
 use std::collections::HashSet;
-use std::rc::Rc;
 
 /// Tập tên cần tìm. Dựng một lần rồi dùng cho mọi file: số tên tăng theo số
 /// khai báo `flow`, `contract` và `invariant`, nên quét tuyến tính từng tên
@@ -73,152 +72,6 @@ pub struct Import {
     /// đã thêm vào đường tìm module, tính tĩnh từ `__file__`. Chỉ Python điền.
     /// Thứ tự là thứ tự Python tìm: mục `insert` mới nhất trước.
     pub py_path: Vec<PyPath>,
-    /// Rust: `use` đã đưa đoạn đầu của đường dẫn này vào phạm vi. `net::http::f()`
-    /// sau `use crate::net` có `spec` là `crate::net::http::f`, `via` là
-    /// `crate::net`: chỉ là phụ thuộc mới khi tới một đích khác `via`.
-    pub via: Option<String>,
-    /// Rust: các module mà `use …::*` đưa mọi tên vào phạm vi của đường dẫn
-    /// này. Chỉ điền khi đoạn đầu không tra được trong file: nó tới từ một
-    /// trong các module đó, hoặc là một crate.
-    pub globs: Vec<Glob>,
-    /// Rust: các module trong file (`self`, `self::a`) mà tên này thuộc về và có
-    /// gọi macro: macro đó có thể đã sinh ra tên này.
-    pub macros_in: Vec<String>,
-    /// Rust: đoạn đầu trùng một tên khác trong phạm vi.
-    pub shadow: Shadow,
-    /// Rust, khi `shadow` là một tên có đường dẫn: đường dẫn đó. Nó có thể là một
-    /// hàm: `use crate::s::redis;` không che crate `redis` trong `use redis::X`.
-    ///
-    /// Là tên cuối khi nhiều câu `use` nối nhau: `use crate::net; use net::http; use
-    /// http::x;` cho `crate::net::http`.
-    pub shadowed_by: Option<String>,
-    /// Rust: các tên ở giữa của `shadowed_by`, theo thứ tự: `net::http`.
-    pub passes: Vec<String>,
-    /// Rust: tên đó có hai đường dẫn ở hai nhánh `cfg`; `shadowed_by` là một.
-    pub split: bool,
-    /// Rust: đi theo một nhánh `cfg` khác của một tên trỏ nhiều nơi. Import không có
-    /// cờ này đi theo nhánh kia, nên đích trùng nhau trên một dòng chỉ báo một lần.
-    pub other_arm: bool,
-    /// Rust: `extern crate a;`, nên `a` là crate dù có module nào trùng tên.
-    pub external: bool,
-    /// Rust: `use ::a::b`. Từ edition 2018, `a` cũng chắc chắn là crate.
-    pub rooted: bool,
-    /// Rust: đường dẫn này chỉ là một khả năng, vì macro sinh ra nó không khai triển
-    /// được. Là crate thì nói không chắc; là gì khác thì thôi.
-    pub unsure: bool,
-    /// Rust: điều kiện `cfg` của tên mà đường dẫn này đi qua, để không ghép nó với một
-    /// nhánh không bao giờ cùng có.
-    pub terms: Terms,
-}
-
-/// Rust: đoạn đầu của đường dẫn có trùng một tên không phải crate không. Trùng thì
-/// nó chỉ là crate khi `Cargo.toml` khai crate đó.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub enum Shadow {
-    #[default]
-    None,
-    /// Tên kia luôn có: không khai thì chắc chắn không phải crate.
-    Always,
-    /// Tên kia chỉ có ở một cấu hình: không khai thì không biết.
-    Sometimes,
-    /// Tên kia nằm sau `#[cfg(not(feature = "x"))]`: crate khai rồi thì không biết
-    /// ở cấu hình kia nó có phải crate không.
-    Perhaps,
-    /// Tên kia khai trong một lời gọi macro ở module `macros_in`: chỉ định nghĩa
-    /// của macro nói được nó luôn có, hay chỉ có khi thử nghiệm.
-    Wrapped,
-}
-
-/// Rust: một câu `use …::*`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub struct Glob {
-    /// Module đứng trước `::*`.
-    pub path: String,
-    /// Có `pub`, kể cả `pub(crate)`.
-    pub public: bool,
-    pub cfg: Cfg,
-    pub terms: Terms,
-}
-
-/// Rust: điều kiện `cfg` của một tên, chỉ giữ phần nói được ở cấu hình kia tên đó
-/// có là crate không.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub struct Cfg {
-    /// `#[cfg(test)]`, `#[cfg(feature = "mock")]`.
-    pub test: bool,
-    /// `#[cfg(not(feature = "x"))]`: `["x"]`. Tên quá dài thì cắt: mỗi tên khai
-    /// sau điều kiện đó giữ một bản.
-    pub without: Vec<String>,
-    /// Trong bao nhiêu nhánh `cfg_if!` lồng nhau.
-    pub branches: u8,
-    /// Không cấu hình nào có: `#[cfg(any())]`.
-    pub never: bool,
-}
-
-/// Một điều kiện `cfg` đơn, đủ để biết hai điều kiện có loại nhau không.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Term {
-    /// `target_os` trong `target_os = "linux"`, hay cả điều kiện khi nó không có giá trị.
-    pub key: u64,
-    pub value: u64,
-    /// `false` trong `not(…)`.
-    pub yes: bool,
-    /// `key` chỉ có một giá trị mỗi lần biên dịch: `target_os`, không phải `feature`.
-    pub single: bool,
-}
-
-/// Các điều kiện cùng phải đúng. Thiếu vài điều kiện thì chỉ kém chính xác, không sai.
-pub type Terms = Rc<[Term]>;
-
-/// Không cấu hình nào có cả hai.
-pub fn exclusive(a: &[Term], b: &[Term]) -> bool {
-    a.iter().any(|a| {
-        b.iter().any(|b| {
-            a.key == b.key && if a.value == b.value { a.yes != b.yes } else { a.single && a.yes && b.yes }
-        })
-    })
-}
-
-/// Một tên trùng tên crate có ở những cấu hình nào.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub enum When {
-    /// Luôn có, hay chỗ dùng cũng nằm sau cùng điều kiện.
-    #[default]
-    Always,
-    /// Không biết ở cấu hình kia tên đó có phải crate không.
-    Perhaps,
-    /// Ở cấu hình kia, tên đó là crate: `redis` chỉ có khi `cfg(test)`.
-    Elsewhere,
-}
-
-impl Cfg {
-    /// Số feature giữ lại.
-    const MAX_FEATURES: usize = 4;
-
-    pub fn when(&self, name: &str) -> When {
-        // `not(feature = "use-redis")` là chỗ thay cho `redis`; `not(feature =
-        // "std")` thì không nói gì về nó.
-        if self.test || self.without.iter().any(|f| mentions(f, name)) {
-            When::Elsewhere
-        } else if self.branches > 0 || !self.without.is_empty() {
-            When::Perhaps
-        } else {
-            When::Always
-        }
-    }
-
-    pub fn and(&self, other: &Cfg) -> Cfg {
-        let mut out = self.clone();
-        out.test |= other.test;
-        out.never |= other.never;
-        out.branches = out.branches.saturating_add(other.branches);
-        for f in &other.without {
-            if out.without.len() < Self::MAX_FEATURES && !out.without.contains(f) {
-                out.without.push(f.clone());
-            }
-        }
-        out
-    }
 }
 
 /// Tên feature có nhắc tới crate `name`, so theo từ: `use-redis`, `md-5` cho
@@ -371,7 +224,7 @@ impl Lang {
     }
 
     pub fn imports(self, src: &str) -> Vec<Import> {
-        self.scan(src, &[]).imports
+        if self == Lang::Rust { rustitems::imports(&self.tokens(src)) } else { self.scan(src, &[]).imports }
     }
 
     pub fn scan(self, src: &str, needles: &[&str]) -> FileScan {
@@ -413,7 +266,7 @@ impl Lang {
             Lang::TypeScript => (ts::extract(&toks), Vec::new()),
             Lang::Python => (python::extract(&toks), Vec::new()),
             Lang::C => (clang::extract(&toks), Vec::new()),
-            Lang::Rust => (rustlang::extract(&toks), Vec::new()),
+            Lang::Rust => (Vec::new(), Vec::new()),
             Lang::Go => (golang::extract(&toks), Vec::new()),
             Lang::Java => {
                 let (imports, refs, cut) = java::extract(&toks);
@@ -460,6 +313,7 @@ pub struct SymbolHit {
 
 #[derive(Debug, Clone, Default)]
 pub struct FileScan {
+    /// Rỗng với Rust: xem [`crate::resolve::Resolver::dependencies`].
     pub imports: Vec<Import>,
     /// Java: lớp dùng không qua `import` (tên đầy đủ trong mã, tên trần cùng
     /// package hay của `import p.*`). Chỉ thành cạnh khi phân giải ra file
@@ -640,54 +494,20 @@ fn last_segment(word: &str) -> Option<&str> {
     word.get(at..).filter(|s| !s.is_empty())
 }
 
-/// Đọc import của một file, nếu phần mở rộng thuộc ngôn ngữ đã hỗ trợ.
-/// Tên mà các câu `use` của một file Rust đưa vào phạm vi, kèm đường dẫn mỗi
-/// tên trỏ tới: `pub use error::Error as Failure` cho `("Failure",
-/// "error::Error")`. `*` và `as _` không đưa tên nào vào.
-///
-/// Bộ phân giải đọc chúng ở file gốc crate, để biết `crate::Error` thật ra là
-/// `crate::error::Error`.
-pub fn rust_bindings(src: &str) -> Vec<(String, String)> {
-    rustlang::bindings(&lexer::lex(src, &Lang::Rust.config()))
-}
-
-pub use rustlang::{both as both_terms, needs_test, shared_terms, without_test, GlueCall, Pasted, REST, Written, MacroCall, MacroRules, Module, ModuleName, ModuleNames, Placed, UNKNOWN_GLOB};
-pub use rustmacro::{is_plain as is_plain_macro, FILE_FUEL as MACRO_FUEL, MacroDef, REPO_FUEL as REPO_MACRO_FUEL};
-
-/// Tên mà một lời gọi macro đưa vào module chứa nó, khi khai triển theo `def`.
-/// `None`: không khai triển được, hay hết `fuel` ([`MACRO_FUEL`] cho mỗi file).
-pub fn rust_expand(def: &MacroDef, args: &[Token], own: &str, fuel: &mut usize) -> Option<ModuleNames> {
-    Some(rustlang::module_names(&def.expand(args, own, fuel)?))
-}
-
-/// Đường dẫn và lời gọi macro mà một lời gọi viết ra, khi khai triển theo `def`.
-pub fn rust_written(def: &MacroDef, args: &[Token], own: &str, fuel: &mut usize) -> Option<Written> {
-    Some(rustlang::written(&def.expand(args, own, fuel)?))
-}
-
-/// Các lời gọi macro mà `wanted` nhận trong một file Rust.
-pub fn rust_glue_calls(src: &str, wanted: impl Fn(&str) -> bool) -> Vec<GlueCall> {
-    rustlang::glue_calls(&lexer::lex(src, &Lang::Rust.config()), wanted)
-}
-
-/// Mọi tên ở tầng ngoài cùng của một file Rust mà `use …::*` từ nơi khác có
-/// thể lấy: module con, tên nhập bằng `use`, và glob của chính nó.
-pub fn rust_module_names(src: &str) -> ModuleNames {
-    rustlang::module_names(&lexer::lex(src, &Lang::Rust.config()))
-}
-
 /// Token của một file Rust, đường dẫn viết rời thì đã ghép.
 pub(crate) fn rust_tokens(src: &str) -> Vec<lexer::Token> {
     rustlang::join_paths(&lexer::lex(src, &Lang::Rust.config())).into_owned()
 }
 
-pub(crate) use rustlang::join_paths;
-pub(crate) use rustmacro::group_end;
-pub(crate) use rustlang::{from_file_module, names_test};
+pub(crate) use rustlang::{join_paths, names_test};
+pub(crate) use rustmacro::{FILE_FUEL as MACRO_FUEL, MacroDef, group_end};
 
+/// Đọc import của một file, nếu phần mở rộng thuộc ngôn ngữ đã hỗ trợ.
 pub fn imports_for(path: &str, src: &str) -> Option<(Lang, Vec<Import>)> {
     let lang = Lang::for_path(path)?;
-    Some((lang, lang.scan_file(path, &source_view(path, src), &Needles::new(), &[]).imports))
+    let view = source_view(path, src);
+    let imports = if lang == Lang::Rust { lang.imports(&view) } else { lang.scan_file(path, &view, &Needles::new(), &[]).imports };
+    Some((lang, imports))
 }
 
 /// Bước dịch đầu tiên của javac (JLS 3.3): `\uXXXX` (một hay nhiều `u`) đứng

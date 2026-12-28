@@ -412,35 +412,6 @@ fn rust_ngoac_o_dau_va_hai_cham_dan_dau() {
     assert_eq!(specs(Lang::Rust, "use ::std::io;\n"), ["std::io"]);
 }
 
-/// Tên mà mỗi câu `use` đưa vào phạm vi. Bộ phân giải đọc chúng ở file gốc
-/// crate để biết `crate::Error` thật ra là `crate::error::Error`.
-#[test]
-fn rust_ten_duoc_dua_vao_pham_vi() {
-    let src = "\
-use crate::Error;
-pub use self::error::{Error as Failure, Code};
-pub use libsqlite3_sys as ffi;
-use crate::a::{b::{C, D as Dd}, self};
-pub use crate::model::*;
-use crate::x as _;
-extern crate serde;
-";
-    let got = arch_core::scan::rust_bindings(src);
-    assert_eq!(
-        got,
-        [
-            ("Error".to_string(), "crate::Error".to_string()),
-            ("Failure".into(), "self::error::Error".into()),
-            ("Code".into(), "self::error::Code".into()),
-            ("ffi".into(), "libsqlite3_sys".into()),
-            ("C".into(), "crate::a::b::C".into()),
-            ("Dd".into(), "crate::a::b::D".into()),
-            ("a".into(), "crate::a".into()),
-            ("serde".into(), "serde".into()),
-        ]
-    );
-}
-
 /// Trong `mod tests { ... }` viết lồng, `super` là module của chính file, không
 /// phải module cha của nó. Không biết điều đó thì `#[cfg(test)] mod tests { use
 /// super::*; }` — có ở gần như mọi file Rust — thành một cạnh tới module cha,
@@ -463,14 +434,6 @@ fn rust_mod_long_doi_super_va_self_ve_module_cua_file() {
     for (src, want) in cases {
         assert_eq!(specs(Lang::Rust, src), want, "{src}");
     }
-}
-
-/// Chỉ `use` ở tầng ngoài cùng của file mới đưa tên vào phạm vi của file — tức
-/// vào `crate::` khi đó là file gốc crate.
-#[test]
-fn rust_ten_trong_ham_hay_mod_long_khong_vao_pham_vi_file() {
-    let src = "mod inner { pub use crate::x::Y; }\nfn f() { use a::B; }\npub use c::D;\n";
-    assert_eq!(arch_core::scan::rust_bindings(src), [("D".to_string(), "c::D".to_string())]);
 }
 
 /// Đường dẫn viết thẳng trong thân mã phụ thuộc y như `use`: trình biên dịch

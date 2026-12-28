@@ -636,15 +636,10 @@ fn scan_files(root: &Path, files: &[String], wanted: impl Fn(&str) -> bool) -> V
             pipeline: scan.pipeline,
             hosts: if crate::scan::hosts::skipped_path(file) { Vec::new() } else { scan.hosts.hosts },
         };
-        for import in scan.imports.iter().chain(&resolver.macro_imports(lang, file, &src)) {
-            // Cùng các đích như `check` thấy.
-            let base = resolver.resolve(lang, file, import);
-            let (targets, natives) = resolver.import_targets(lang, file, import, &base);
-            s.targets.extend(targets);
-            if let Resolved::Path(target) = base {
-                s.targets.push(target);
-            }
-            s.natives.extend(natives);
+        // Cùng các đích như `check` thấy.
+        for dep in resolver.dependencies(lang, file, scan.imports) {
+            s.targets.extend(dep.files().map(str::to_string));
+            s.natives.extend(dep.natives);
         }
         // Java: lớp dùng không qua `import`, như `check` (TM-71).
         for r in &scan.refs {

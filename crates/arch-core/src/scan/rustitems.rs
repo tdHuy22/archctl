@@ -3,6 +3,7 @@
 //!
 //! Ở đây chưa biết tên nào trỏ đi đâu: việc đó cần cả crate, xem `rustmap.rs`.
 
+use super::Import;
 use super::lexer::{Tok, Token};
 use super::rustcfg::{ALWAYS, Cond, Conds, NEVER, split_commas};
 use super::rustlang::*;
@@ -115,8 +116,6 @@ pub enum Written {
 #[derive(Debug, Clone)]
 pub struct PathRef {
     pub target: UsePath,
-    /// Tên mà câu `use` này đặt.
-    pub name: Option<String>,
     pub written: Written,
     pub line: usize,
     pub scope: usize,
@@ -145,6 +144,65 @@ struct Reader<'a> {
     open: Vec<(usize, Block, Option<usize>)>,
     /// Điều kiện của các nhánh trước trong cùng chuỗi `if … else if …`, theo phạm vi.
     passed: HashMap<usize, Cond>,
+}
+
+impl RustFile {
+    /// Đường dẫn để in ra: tên nhập bằng `use` trong cùng file thì thay bằng đường dẫn đã
+    /// nhập, tên không khai trong file thì có `::` dẫn đầu.
+    pub fn shown(&self, r: &PathRef) -> String {
+        let from_file = |path: &str, scope: usize| {
+            let inline: Vec<&str> = self.scopes[scope].inline.iter().map(String::as_str).collect();
+            from_file_module(path, &inline)
+        };
+        let written = from_file(&r.target.path, r.scope);
+        let (first, rest) = written.split_once("::").unwrap_or((&written, ""));
+        if r.written != Written::Direct || matches!(first, "crate" | "self" | "super") {
+            return written;
+        }
+        let mut at = Some(r.scope).filter(|_| !r.target.rooted);
+        while let Some(scope) = at {
+            let s = &self.scopes[scope];
+            for decl in s.decls.get(first).into_iter().flatten() {
+                match &decl.what {
+                    What::Use(path) => return format!("{}::{rest}", from_file(&path.path, scope)),
+                    What::Inline(_) | What::File { .. } => return format!("{}::{rest}", from_file(&format!("self::{first}"), scope)),
+                    _ => {}
+                }
+            }
+            at = s.outer.filter(|_| !s.module);
+        }
+        format!("::{written}")
+    }
+}
+
+/// `(tên, đường dẫn)` cho mọi tên mà một câu `use` trong file nhập, sau khi bung ngoặc
+/// nhọn, kể cả trong thân hàm hay `mod` lồng.
+pub fn uses(toks: &[Token]) -> Vec<(String, String)> {
+    let file = read(&join_paths(toks), "", &mut Conds::default(), false);
+    let mut out = Vec::new();
+    for (name, decls) in file.scopes.into_iter().flat_map(|s| s.decls) {
+        for decl in decls {
+            if let What::Use(target) = decl.what {
+                out.push((name.clone(), target.path));
+            }
+        }
+    }
+    out
+}
+
+/// Mọi đường dẫn viết trong một file, khi chưa biết các file khác. Mỗi đường dẫn viết
+/// thẳng ghi một lần, ở dòng đầu tiên gặp.
+pub fn imports(toks: &[Token]) -> Vec<Import> {
+    let file = read(&join_paths(toks), "", &mut Conds::default(), false);
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for r in &file.refs {
+        let spec = file.shown(r);
+        if r.written != Written::Direct || seen.insert(spec.clone()) {
+            out.push(Import { spec, line: r.line, ..Import::default() });
+        }
+    }
+    out
 }
 
 /// `block`: đoạn mã đứng trong thân hàm, không phải ở tầng module.
@@ -426,7 +484,7 @@ impl Reader<'_> {
                         let own = self.condition(i);
                         let cond = self.conds.and(here, own);
                         let target = UsePath { path: name.to_string(), rooted: true, external: true };
-                        self.push(target.clone(), None, Written::Use, toks[i].line, cond);
+                        self.push(target.clone(), Written::Use, toks[i].line, cond);
                         if let Some(bound) = bound.filter(|b| *b != "_") {
                             self.declare(bound, is_public(toks, i), cond, What::Use(target));
                         }
@@ -443,7 +501,7 @@ impl Reader<'_> {
                         let path = word.strip_prefix('$').unwrap_or(word);
                         let rooted = rooted && !matches!(path.split("::").next(), Some("crate" | "self" | "super"));
                         let target = UsePath { path: path.to_string(), rooted, external: false };
-                        self.push(target, None, Written::Direct, toks[i].line, cond);
+                        self.push(target, Written::Direct, toks[i].line, cond);
                     }
                     i += 1;
                 }
@@ -451,8 +509,8 @@ impl Reader<'_> {
         }
     }
 
-    fn push(&mut self, target: UsePath, name: Option<String>, written: Written, line: usize, cond: Cond) {
-        self.out.refs.push(PathRef { target, name, written, line, scope: self.at(), cond });
+    fn push(&mut self, target: UsePath, written: Written, line: usize, cond: Cond) {
+        self.out.refs.push(PathRef { target, written, line, scope: self.at(), cond });
     }
 
     fn call(&mut self, word: &str, i: usize, here: Cond, macro_end: &mut usize) {
@@ -559,7 +617,7 @@ impl Reader<'_> {
             let path = leaf.path.strip_prefix('$').filter(|p| p.starts_with("crate")).unwrap_or(&leaf.path).to_string();
             let target = UsePath { path, rooted, external: false };
             let written = if leaf.glob { Written::Glob } else { Written::Use };
-            self.push(target.clone(), leaf.name.clone(), written, line, cond);
+            self.push(target.clone(), written, line, cond);
             if cond == NEVER {
                 continue;
             }
@@ -583,4 +641,59 @@ fn uses_macros(toks: &[Token], i: usize) -> bool {
         Some("cfg_attr") => a.iter().any(|t| matches!(&t.tok, Tok::Word(w) if w == "macro_use")),
         _ => false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scan::rust_tokens;
+
+    /// Tên mà mỗi câu `use` ở tầng ngoài cùng đưa vào module của file, theo thứ tự chữ.
+    fn names(src: &str) -> Vec<(String, String)> {
+        let file = read(&rust_tokens(src), "", &mut Conds::default(), false);
+        let mut out = Vec::new();
+        for (name, decls) in &file.scopes[0].decls {
+            out.extend(decls.iter().filter_map(|d| match &d.what {
+                What::Use(p) => Some((name.clone(), p.path.clone())),
+                _ => None,
+            }));
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn ten_duoc_dua_vao_pham_vi() {
+        let src = "\
+use crate::Error;
+pub use self::error::{Error as Failure, Code};
+pub use libsqlite3_sys as ffi;
+use crate::a::{b::{C, D as Dd}, self};
+pub use crate::model::*;
+use crate::x as _;
+extern crate serde;
+";
+        let want = [
+            ("C", "crate::a::b::C"),
+            ("Code", "self::error::Code"),
+            ("Dd", "crate::a::b::D"),
+            ("Error", "crate::Error"),
+            ("Failure", "self::error::Error"),
+            ("a", "crate::a"),
+            ("ffi", "libsqlite3_sys"),
+            ("serde", "serde"),
+        ];
+        assert_eq!(names(src), want.map(|(n, p)| (n.to_string(), p.to_string())));
+        let mut all = uses(&rust_tokens(src));
+        all.sort();
+        assert_eq!(all, names(src));
+    }
+
+    /// Chỉ `use` ở tầng ngoài cùng của file mới đưa tên vào module của file.
+    #[test]
+    fn ten_trong_ham_hay_mod_long_khong_vao_pham_vi_file() {
+        let src = "mod inner { pub use crate::x::Y; }\nfn f() { use a::B; }\npub use c::D;\n";
+        assert_eq!(names(src), [("D".to_string(), "c::D".to_string())]);
+        assert_eq!(uses(&rust_tokens(src)).len(), 3);
+    }
 }

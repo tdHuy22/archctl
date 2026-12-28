@@ -16,8 +16,6 @@ use std::rc::Rc;
 /// bước. Macro thật dùng vài trăm bước mỗi lời gọi; trần này giữ cho mã đối kháng
 /// (đệ quy, lặp lồng, nghìn nhánh) không kéo dài việc quét.
 pub const FILE_FUEL: usize = 1_000_000;
-/// Số bước cho cả một lần quét.
-pub const REPO_FUEL: usize = 10_000_000;
 /// Số bước tối thiểu của một lời gọi, kể cả phần đọc lại kết quả.
 const CALL_COST: usize = 16;
 /// Ngoặc lồng sâu hơn thế này thì không đọc.

@@ -1389,59 +1389,41 @@ fn cmd_scan(args: &[String]) -> ExitCode {
             say!("{file} ({})", lang.name());
         }
         let mut items: Vec<String> = Vec::new();
-        if lang == Lang::Rust && std::env::var_os("ARCHCTL_RUST").is_some() {
-            for dep in resolver.rust_deps_of(file) {
-                for (i, t) in dep.targets.iter().enumerate() {
-                    if as_json && i > 0 { continue; }
-                    let (kind, target) = match t {
-                        Resolved::Path(p) => ("path", Some(p.as_str())),
-                        Resolved::Package(p) => ("package", Some(p.as_str())),
-                        Resolved::Uncertain(name) => ("uncertain", Some(name.as_str())),
-                        _ => ("internal", None),
-                    };
-                    if as_json {
-                        items.push(format!(r#"{{"line":{},"spec":{},"system":false,"names":[],"resolved":{},"target":{},"submodules":[]}}"#, dep.line, json::string(&dep.spec), json::string(kind), target.map_or_else(|| "null".to_string(), json::string)));
-                    } else {
-                        say!("  {:>5}  {}  → {kind} {}", dep.line, dep.spec, target.unwrap_or(""));
+        for dep in resolver.dependencies(lang, file, scanned.imports) {
+            let import = &dep.import;
+            let base = dep.targets.first().unwrap_or(&Resolved::Internal);
+            let subs: Vec<&str> = dep.files().skip(usize::from(matches!(base, Resolved::Path(_)))).collect();
+            // Rust: một tên có thể là gói này ở một hệ điều hành, gói kia ở hệ khác.
+            let others = dep.targets.iter().skip(1).filter(|t| !matches!(t, Resolved::Path(_) | Resolved::Internal));
+            for (i, target) in std::iter::once(base).chain(others).enumerate() {
+                let subs = if i == 0 { subs.as_slice() } else { &[] };
+                let (kind, target, shown) = match target {
+                    Resolved::Path(p) => ("path", Some(p), p.clone()),
+                    Resolved::Package(p) => ("package", Some(p), format!("gói ngoài {p}")),
+                    Resolved::Alias => ("alias", None, "alias chưa đọc được cấu hình".to_string()),
+                    Resolved::Internal => ("internal", None, "bên trong chính crate".to_string()),
+                    Resolved::Missing => ("missing", None, "không tìm thấy".to_string()),
+                    Resolved::Uncertain(name) => {
+                        ("uncertain", Some(name), format!("không rõ là gói ngoài {name} hay tên từ `use …::*`, macro"))
                     }
-                }
-            }
-        }
-        let skip = lang == Lang::Rust && std::env::var_os("ARCHCTL_RUST").is_some();
-        for import in scanned.imports.iter().filter(|_| !skip).chain(&resolver.macro_imports(lang, file, &view)) {
-            let base = resolver.resolve(lang, file, import);
-            let subs = resolver.submodules(lang, file, import, &base);
-            let (kind, target) = match &base {
-                Resolved::Path(p) => ("path", Some(p.as_str())),
-                Resolved::Package(p) => ("package", Some(p.as_str())),
-                Resolved::Alias => ("alias", None),
-                Resolved::Internal => ("internal", None),
-                Resolved::Missing => ("missing", None),
-                Resolved::Uncertain(name) => ("uncertain", Some(name.as_str())),
-            };
-            if as_json {
-                items.push(format!(
-                    r#"{{"line":{},"spec":{},"system":{},"names":{},"resolved":{},"target":{},"submodules":{}}}"#,
-                    import.line,
-                    json::string(&import.spec),
-                    import.system,
-                    json::strings(import.names.iter().map(String::as_str)),
-                    json::string(kind),
-                    target.map_or_else(|| "null".to_string(), json::string),
-                    json::strings(subs.iter().map(String::as_str)),
-                ));
-            } else {
-                let shown = match &base {
-                    Resolved::Path(p) => p.clone(),
-                    Resolved::Package(p) => format!("gói ngoài {p}"),
-                    Resolved::Alias => "alias chưa đọc được cấu hình".to_string(),
-                    Resolved::Internal => "bên trong chính crate".to_string(),
-                    Resolved::Missing => "không tìm thấy".to_string(),
-                    Resolved::Uncertain(name) => format!("không rõ là gói ngoài {name} hay tên từ `use …::*`, macro"),
                 };
+                if as_json {
+                    items.push(format!(
+                        r#"{{"line":{},"spec":{},"system":{},"names":{},"resolved":{},"target":{},"submodules":{}}}"#,
+                        import.line,
+                        json::string(&import.spec),
+                        import.system,
+                        json::strings(import.names.iter().map(String::as_str)),
+                        json::string(kind),
+                        target.map_or_else(|| "null".to_string(), |t| json::string(t)),
+                        json::strings(subs.iter().copied()),
+                    ));
+                    continue;
+                }
                 say!("  {:>5}  {}  → {shown}", import.line, import.spec);
-                for sub in &subs {
-                    say!("  {:>5}  {}  → {sub} (module con)", "", import.spec);
+                let what = if lang == Lang::Rust { "ở nhánh `cfg` khác" } else { "module con" };
+                for sub in subs {
+                    say!("  {:>5}  {}  → {sub} ({what})", "", import.spec);
                 }
             }
         }

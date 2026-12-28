@@ -389,36 +389,13 @@ fn check_with(
         symbol_scanned += 1;
         let src = scan::source_view(path, &src);
         let scan = lang.scan_file(path, &src, &needle_set, &as_refs(&table_needles));
-        let mut told = Told::default();
         let place = Place { lang, path, from, owners: &known };
-        let mapped = lang == Lang::Rust && std::env::var_os("ARCHCTL_RUST").is_some();
-        if mapped {
-            let deps = resolver.rust_deps_of(path);
-            if std::env::var("ARCHCTL_RUST").is_ok_and(|v| v == "debug") {
-                eprintln!("{path}: {deps:#?}");
-            }
-            for pass in [Pass::Own, Pass::Arms] {
-                for dep in &deps {
-                    let import = scan::Import { spec: dep.spec.clone(), line: dep.line, ..Default::default() };
-                    let own = usize::from(!dep.made);
-                    let (skip, take) = if pass == Pass::Arms { (own, usize::MAX) } else { (0, own) };
-                    for target in dep.targets.iter().skip(skip).take(take) {
-                        report_targets(&resolver, doc, &place, &import, (target.clone(), Vec::new()), pass, &mut told, &mut report);
-                    }
-                }
-            }
-        }
-        for import in scan.imports.iter().filter(|i| !i.other_arm && !mapped) {
+        for dep in resolver.dependencies(lang, path, scan.imports) {
             // Module không có mã Python nào trong repo có thể là module mở
             // rộng viết bằng Rust hay C++: một đầu của cạnh liên ngôn ngữ.
-            for native in inspect(&resolver, doc, &place, import, Pass::Own, &mut told, &mut report) {
-                natives.push((from.clone(), path.clone(), import.line, native));
-            }
-        }
-        // Sau cả file, để đích của nhánh `cfg` khác không chen trước đích chính.
-        if lang == Lang::Rust && !mapped {
-            for import in scan.imports.iter().chain(&resolver.macro_imports(lang, path, &src)) {
-                inspect(&resolver, doc, &place, import, Pass::Arms, &mut told, &mut report);
+            natives.extend(dep.natives.into_iter().map(|native| (from.clone(), path.clone(), dep.import.line, native)));
+            if !dep.told {
+                report_targets(&resolver, doc, &place, &dep.import, dep.targets, &mut report);
             }
         }
         // Java dùng được lớp khác không qua `import` (tên đầy đủ, tên trần
@@ -427,7 +404,9 @@ fn check_with(
         for r in &scan.refs {
             let Some(spec) = resolver.java_ref(path, r) else { continue };
             let before = report.violations.len();
-            inspect(&resolver, doc, &place, &r.import(&spec), Pass::Own, &mut Told::default(), &mut report);
+            let import = r.import(&spec);
+            let target = resolver.resolve(lang, path, &import);
+            report_targets(&resolver, doc, &place, &import, vec![target], &mut report);
             // Dòng này không có câu import nào: nói rõ để người sửa không đi tìm.
             for v in &mut report.violations[before..] {
                 v.spec.push_str(" (không qua import)");
@@ -2241,181 +2220,74 @@ impl Owners {
     }
 }
 
-/// Rust: những gì đã báo trong file đang đọc.
-#[derive(Default)]
-struct Told {
-    /// Đường dẫn viết thẳng → các đích. Cùng một đường dẫn ở hai module có thể ra
-    /// hai đích, nên bộ quét đưa cả hai.
-    direct: HashMap<String, Vec<(Resolved, Vec<String>)>>,
-    /// `(dòng, component đích)` đã xét. Hai nhánh `cfg` của một tên có thể cùng dẫn
-    /// tới một chỗ.
-    lines: HashSet<(usize, String)>,
-    /// `(đường dẫn viết thẳng, component đích)` đã xét, ở bất kỳ dòng nào.
-    specs: HashSet<(String, String)>,
-}
-
-/// Đích nào của import được xét ở lượt này.
-#[derive(Clone, Copy, PartialEq)]
-enum Pass {
-    /// Đích của chính import.
-    Own,
-    /// Rust: đích chỉ tới được qua một nhánh `cfg` khác. Chỉ báo khi dòng đó chưa
-    /// nói tới component ấy.
-    Arms,
-}
-
-///
-/// Trả về những module mà import này nạp nhưng repo không có mã Python nào
-/// cho chúng — ứng viên module mở rộng, xem
-/// [`Resolver::import_targets`].
-fn inspect(
-    resolver: &Resolver,
-    doc: &Document,
-    &Place { lang, path, from, owners }: &Place,
-    import: &scan::Import,
-    pass: Pass,
-    told: &mut Told,
-    report: &mut Report,
-) -> Vec<NativeImport> {
-    // Đích chính của import này đã báo ở lượt trước.
-    let mut base = if pass == Pass::Arms && !import.other_arm {
-        Resolved::Internal
-    } else {
-        resolver.resolve(lang, path, import)
-    };
-    // Java: lớp có ở nhiều chỗ nhưng cùng một component (biến thể `src/debug`,
-    // `src/release` của Android) thì đích vẫn rõ.
-    if lang == Lang::Java && base == Resolved::Missing {
-        let candidates = resolver.java_candidates(path, &import.spec);
-        let found: BTreeSet<Option<String>> = candidates.iter().map(|c| owners_of(doc, c).first().cloned()).collect();
-        if let ([first, ..], [Some(_)]) = (candidates.as_slice(), found.iter().cloned().collect::<Vec<_>>().as_slice()) {
-            base = Resolved::Path(first.clone());
-        }
-    }
-    let (submodules, natives) = match pass {
-        Pass::Own => resolver.own_targets(lang, path, import, &base),
-        Pass::Arms if import.other_arm => resolver.import_targets(lang, path, import, &base),
-        Pass::Arms => (resolver.arm_targets(path, import), Vec::new()),
-    };
-    if report_targets(resolver, doc, &Place { lang, path, from, owners }, import, (base, submodules), pass, told, report) { natives } else { Vec::new() }
-}
-
-#[allow(clippy::too_many_arguments)]
+/// Báo các đích của một câu import. Mỗi component đích báo một lần, kể cả khi module và
+/// module con của nó cùng nằm ở đó.
 fn report_targets(
     resolver: &Resolver,
     doc: &Document,
     &Place { lang, path, from, owners }: &Place,
     import: &scan::Import,
-    (base, submodules): (Resolved, Vec<String>),
-    pass: Pass,
-    told: &mut Told,
+    found: Vec<Resolved>,
     report: &mut Report,
-) -> bool {
-    let natives = true;
-    let direct = lang == Lang::Rust && import.spec.starts_with("::");
-    if direct && pass == Pass::Own {
-        let seen = told.direct.entry(import.spec.clone()).or_default();
-        let found = (base.clone(), submodules.clone());
-        if seen.contains(&found) {
-            return natives;
-        }
-        seen.push(found);
-    }
-    let mut unresolved = |reason| {
-        const MAX_ARMS_SEEN: usize = 64;
-
-        // Mỗi nhánh `cfg` là một import riêng: cùng một câu thì nói một lần.
-        let same = |u: &Unresolved| u.file == path && u.line == import.line && u.spec == import.spec && u.reason == reason;
-        if pass == Pass::Arms && report.unresolved.iter().rev().take(MAX_ARMS_SEEN).any(same) {
-            return;
-        }
-        report.unresolved.push(Unresolved {
-            file: path.to_string(),
-            line: import.line,
-            spec: import.spec.clone(),
-            lang,
-            reason,
-        });
-    };
-
-    // Mỗi component đích báo một lần cho một câu import, kể cả khi module và
-    // module con của nó cùng nằm ở đó.
+) {
+    let (line, spec) = (import.line, import.spec.as_str());
     let mut targets: Vec<String> = Vec::new();
-    match &base {
-        Resolved::Path(target) => targets.extend(owners.of(doc, target)),
-        // Thư viện không được khai báo `external` thì không tham gia luật. Bắt
-        // khai báo mọi gói npm hay mọi header hệ thống sẽ khiến file luật dài
-        // vô ích.
-        Resolved::Package(pkg) if lang == Lang::Java => targets.extend(external_java(doc, pkg)),
-        Resolved::Package(pkg) => {
-            targets.extend(if lang == Lang::Rust { external_crate(doc, pkg) } else { external_named(doc, pkg) });
-            // `crossterm_0_29 = { package = "crossterm" }`: luật viết tên nào cũng được.
-            if lang == Lang::Rust {
-                for to in resolver.rust_packages(path, pkg).iter().filter_map(|real| external_crate(doc, real)) {
-                    if !targets.contains(&to) {
-                        targets.push(to);
-                    }
+    let mut reasons: Vec<UnresolvedReason> = Vec::new();
+    // `crossterm_0_29 = { package = "crossterm" }`: luật viết tên nào cũng được.
+    let crates = |name: &str| -> Vec<String> {
+        let real = resolver.rust_packages(path, name);
+        std::iter::once(name).chain(real.iter().map(String::as_str)).filter_map(|n| external_crate(doc, n)).collect()
+    };
+    for target in found {
+        match target {
+            Resolved::Path(target) => targets.extend(owners.of(doc, &target)),
+            // Thư viện không được khai báo `external` thì không tham gia luật. Bắt
+            // khai báo mọi gói npm hay mọi header hệ thống sẽ khiến file luật dài
+            // vô ích.
+            Resolved::Package(pkg) => match lang {
+                Lang::Java => targets.extend(external_java(doc, &pkg)),
+                Lang::Rust => targets.extend(crates(&pkg)),
+                _ => targets.extend(external_named(doc, &pkg)),
+            },
+            Resolved::Alias => reasons.push(UnresolvedReason::Alias),
+            // Java: lớp có ở nhiều chỗ nhưng cùng một component (biến thể `src/debug`,
+            // `src/release` của Android) thì đích vẫn rõ.
+            Resolved::Missing => {
+                let candidates = if lang == Lang::Java { resolver.java_candidates(path, spec) } else { Vec::new() };
+                let found: BTreeSet<_> = candidates.iter().map(|c| owners.of(doc, c)).collect();
+                match found.into_iter().collect::<Vec<_>>().as_slice() {
+                    [Some(one)] => targets.push(one.clone()),
+                    _ => reasons.push(UnresolvedReason::Missing),
                 }
             }
-        }
-        Resolved::Alias => {
-            unresolved(UnresolvedReason::Alias);
-            return natives;
-        }
-        Resolved::Missing => {
-            unresolved(UnresolvedReason::Missing);
-            return natives;
-        }
-        // Chỉ nói khi nó đáng kể: có luật nhắc tới tên đó, và luật đó cấm.
-        Resolved::Uncertain(name) => {
-            let named = external_crate(doc, name);
-            let real = resolver.rust_packages(path, name);
-            let real = real.iter().filter_map(|real| external_crate(doc, real));
-            if named.into_iter().chain(real).any(|to| to != from && judge(doc, from, &to).is_some()) {
-                unresolved(UnresolvedReason::Uncertain);
+            // Chỉ nói khi nó đáng kể: có luật nhắc tới tên đó, và luật đó cấm.
+            Resolved::Uncertain(name) => {
+                if crates(&name).iter().any(|to| to != from && judge(doc, from, to).is_some()) {
+                    reasons.push(UnresolvedReason::Uncertain);
+                }
             }
-        }
-        // Trỏ vào `mod` viết lồng trong file: không có file đích, không có
-        // cạnh, và không có gì để báo.
-        Resolved::Internal if submodules.is_empty() => return natives,
-        Resolved::Internal => {}
-    }
-    for sub in submodules {
-        if let Some(name) = owners.of(doc, &sub)
-            && !targets.contains(&name)
-        {
-            targets.push(name);
+            // Trỏ vào `mod` viết lồng trong file: không có file đích, không có
+            // cạnh, và không có gì để báo.
+            Resolved::Internal => {}
         }
     }
-
+    reasons.dedup();
+    for reason in reasons {
+        report.unresolved.push(Unresolved { file: path.to_string(), line, spec: spec.to_string(), lang, reason });
+    }
+    let mut told = HashSet::new();
     for to in targets {
-        if to == from {
+        if to == from || !told.insert(to.clone()) {
             continue;
         }
-        if lang == Lang::Rust {
-            let seen = !told.lines.insert((import.line, to.clone()));
-            let seen = direct && !told.specs.insert((import.spec.clone(), to.clone())) || seen;
-            if seen && pass == Pass::Arms {
-                continue;
-            }
-        }
-        pulled_in(
-            doc,
-            from,
-            &to,
-            path,
-            import.line,
-            &import.spec,
-            Via::Import,
-            report,
-        );
+        pulled_in(doc, from, &to, path, line, spec, Via::Import, report);
         if let Some((reason, rule, status)) = judge(doc, from, &to) {
             report.violations.push(Violation {
                 from: from.to_string(),
                 to: to.clone(),
                 file: path.to_string(),
-                line: import.line,
-                spec: import.spec.clone(),
+                line,
+                spec: spec.to_string(),
                 via: Via::Import,
                 count: 1,
                 reason,
@@ -2425,7 +2297,6 @@ fn report_targets(
             });
         }
     }
-    natives
 }
 
 /// Mỗi cặp (file, ký hiệu) báo một lần, ở lần gặp đầu tiên, kèm số lần gặp.
@@ -3587,16 +3458,8 @@ pub(crate) fn direct_targets(root: &Path, resolver: &Resolver, file: &str) -> Ta
     let src = scan::source_view(file, &src);
     let scanned = lang.scan_file(file, &src, &Default::default(), &[]);
     let mut out = Vec::new();
-    for import in scanned.imports.iter().chain(&resolver.macro_imports(lang, file, &src)) {
-        let base = resolver.resolve(lang, file, import);
-        let (subs, _) = resolver.import_targets(lang, file, import, &base);
-        if let Resolved::Path(p) = base {
-            out.push((p, import.line, import.spec.clone()));
-        }
-        out.extend(
-            subs.into_iter()
-                .map(|p| (p, import.line, import.spec.clone())),
-        );
+    for dep in resolver.dependencies(lang, file, scanned.imports).iter().filter(|d| !d.told) {
+        out.extend(dep.files().map(|p| (p.to_string(), dep.import.line, dep.import.spec.clone())));
     }
     for r in &scanned.refs {
         if let Some(spec) = resolver.java_ref(file, r)

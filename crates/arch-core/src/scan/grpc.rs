@@ -397,7 +397,7 @@ fn rust(toks: &[Token]) -> Rpc {
         None
     };
     let mut imported: HashMap<String, (Role, String)> = HashMap::new();
-    for (name, path) in super::rustlang::uses(toks) {
+    for (name, path) in super::rustitems::uses(toks) {
         let parts: Vec<&str> = path.split("::").collect();
         if let [.., module, item] = parts.as_slice()
             && let Some(found) = classify(module, item)
