@@ -20,7 +20,7 @@ Dòng mã, không tính dòng trống, chú thích, test.
 | Bản | Dòng mã | So với `c6518b6` |
 | --- | --- | --- |
 | `c6518b6`, trước bản đồ module Rust | 43.926 | |
-| Nhánh `feat/rust-crate-map` | @@CUR@@ | @@CURP@@ |
+| Nhánh `feat/rust-crate-map` | 43.531 | −0,9% |
 | `proto/core-only` | 13.493 | −69% |
 | Mốc 80% | 8.785 | −80% |
 
@@ -56,7 +56,10 @@ của tính năng đã bỏ).
 | Cỡ file chạy | 5,4 MB | 1,4 MB |
 | Vi phạm trên 87 gói Rust | 54.696 | 54.689, thiếu 7 đều là cạnh FFI |
 | Import đọc được ở cây lớn nhất trên máy | 262.938 | 262.938, không lệch |
-@@SPEED@@
+| Giờ CPU cho 87 gói Rust | 11,2 giây (bản nhánh `feat/rust-crate-map`) | 8,7 giây |
+| `check` cả repo archctl | 0,25 giây | 0,17 giây |
+
+Số giờ đo khi máy còn việc khác, chỉ để so tương đối.
 
 Mất hẳn: luật `service`, `link` (thành lỗi cú pháp), cạnh gRPC, hàng đợi, pipeline, FFI, notebook, tên hàm
 trong báo cáo, giao diện `serve`, `init --from-code`.

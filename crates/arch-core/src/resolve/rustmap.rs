@@ -2417,8 +2417,9 @@ impl Map<'_> {
 
 fn rank(target: &Resolved) -> (u8, &str) {
     match target {
-        Resolved::Path(p) => (0, p),
-        Resolved::Package(p) => (1, p),
+        // `scan --json` ghi một gói và mọi file của một câu `use` thành một mục.
+        Resolved::Package(p) => (0, p),
+        Resolved::Path(p) => (1, p),
         Resolved::Uncertain(p) => (2, p),
         _ => (3, ""),
     }

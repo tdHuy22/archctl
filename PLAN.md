@@ -12,8 +12,13 @@ Cập nhật 2026-12-28. `origin/main` = `c6518b6`. Số bản 0.1.2.
 Mục tiêu đang làm (bạn đặt 28/12/2026): vá hết giới hạn của phần Rust, và nghĩ cách cắt 80% mã mà chính xác, nhanh hơn.
 
 1. **CI đỏ ở `c6518b6`** (lần chạy 52260503360): 4/5 job xanh, "repo thật" đỏ ở một chỗ trong vllm, do `syn` trả về token thô chứ không phải archctl đọc sai. Đã sửa `bench/oracle.py` (`994ba3c`). Xong khi: push rồi job đó xanh; push chờ bạn bảo.
-2. **Giới hạn của phần Rust:** đã vá hết trừ hai chỗ không quyết định được, xem mục đầu của "Đã xong" và [docs/check.md](docs/check.md).
-3. **Phương án cắt mã:** [.agent/plan/cut-codebase.md](.agent/plan/cut-codebase.md). Bỏ tính năng nào là bạn quyết.
+2. **Phần Rust theo bản đồ crate: đang dở ở nhánh `feat/rust-crate-map`, chưa gộp vào `main`** (dừng 28/12/2026 để chuyển sang cloud). Mã đã viết xong. Còn lại, theo thứ tự:
+   - Commit cuối đổi thứ tự đích (gói trước, file sau) để `scan --json` ghi một mục mỗi `use`. Mới chạy lại test `rustmap` và `check` (đạt); chưa chạy lại cả bộ, clippy và phép so với `syn` (trước đó lệch 1 trong 51.231 import, ở `rustix/src/backend/libc/mod.rs:98`).
+   - Soát ngữ cảnh mới cho `ccad7e7..HEAD`: đã bắt đầu rồi dừng, chưa có kết quả nào. Chú ý bộ giải hai lượt, bộ lọc `may_have` và `echoes`, `live`, `MAYBE`, khoá của `.arch/baseline`.
+   - Nên xem: `check <file>` ở gói lớn chậm hơn bản cũ (số ở dưới).
+   - Rồi `cargo test --workspace`, clippy, `cargo +1.88 check`, `archctl verify`, `check --strict`; gộp vào `main`, kiểm lại.
+   - Script đo ở nhánh `wip/rust-gate`, thư mục `bench/rust-gate/` (đọc `README.md` ở đó).
+3. **Phương án cắt mã:** [.agent/plan/cut-codebase.md](.agent/plan/cut-codebase.md), đã có số đo; bản thử ở nhánh `proto/core-only`, không để gộp. Bỏ tính năng nào là bạn quyết.
 4. **Cài bản mới:** `archctl` trong `PATH` còn là bản 21/12 (`290b58b`), nên hook để lọt `crate::b::g()`. Chờ bạn bảo.
 5. **Phát hành:** v0.1.2 là Latest và chưa có bản vá nào từ 26/12. Chờ bạn bảo.
 6. **Bảo vệ nhánh `main`:** repo công khai nên bật được, hiện chưa bật; CI đỏ không chặn được push. Bạn quyết.
@@ -26,10 +31,13 @@ Mục tiêu đang làm (bạn đặt 28/12/2026): vá hết giới hạn của p
 - Test `grpc_java_addservice_doi_khang_khong_treo` (arch-core, đo dưới 5 giây) trượt một lần trong `archctl verify` khi máy vừa build release, chạy lại thì đạt: test đo giờ dễ chập chờn khi máy tải nặng.
 - Hook agent-stack đọc nhầm `cargo test -p archctl --test serve` thành `archctl serve` (`pretool_guard.py` `check_arch_argv`); dùng `cargo test --workspace` thay.
 
-### Đã xong, có bằng chứng
+### Đã làm, mới kiểm một phần
 
-- **Phần Rust đọc theo bản đồ module của từng crate (28/12/2026, bạn đặt mục tiêu "vá hết").** Bỏ cách tra từng file; mỗi crate một cây module sau khi khai triển macro, mỗi tên một tập đích kèm điều kiện `cfg`. `resolve/rustmap.rs`, `scan/rustitems.rs`, `scan/rustcfg.rs`. Test: `crates/arch-core/tests/rustmap.rs` (@@OLD@@). Đã vá: file dùng chung nhiều crate, đường dẫn về chính file rồi qua glob, trần 20.000 file, `'x'` và lifetime trong macro, `mod` và `super::` do macro ở file khác sinh ra, `#[macro_use]` trong `cfg_attr`, ghép nhầm nhánh `cfg`, quét chậm. Không quyết định được: macro của gói ngoài (`⚠`), và hai cờ tự đặt có loại trừ nhau hay không.
-@@NUM@@
+- **Phần Rust đọc theo bản đồ module của từng crate (28/12/2026, bạn đặt mục tiêu "vá hết").** Bỏ cách tra từng file; mỗi crate một cây module sau khi khai triển macro, mỗi tên một tập đích kèm điều kiện `cfg`. `resolve/rustmap.rs`, `scan/rustitems.rs`, `scan/rustcfg.rs`. Test: `crates/arch-core/tests/rustmap.rs` (44 test; trong 19 test chạy lại được trên bản `c6518b6` thì 13 trượt). Đã vá: file dùng chung nhiều crate, đường dẫn về chính file rồi qua glob, trần 20.000 file, `'x'` và lifetime trong macro, `mod` và `super::` do macro ở file khác sinh ra, `#[macro_use]` trong `cfg_attr`, ghép nhầm nhánh `cfg`, quét chậm. Không quyết định được: macro của gói ngoài (`⚠`), và hai cờ tự đặt có loại trừ nhau hay không.
+
+  Đo ở `fc2f448`, chuẩn là `rustc` trên mã sinh ngẫu nhiên: 316 crate, 23.306 chỗ dùng: bản cũ sót 8, nhầm 4, bản này sót 1, nhầm 0; 400 gói có file dùng chung, 7.022 chỗ dùng: bản cũ sót 2.532, nhầm 423, bản này 0 và 0. 45.000 file bị làm hỏng: không sập, không treo. Giờ CPU cho 87 gói thật: 12,5 giây còn 11,2 giây. **Chậm hơn:** `check <file>` ở gói lớn (`syn/src/expr.rs` 0,07 lên 0,46 giây, `libc/build.rs` 0,22 lên 1,28 giây) và vài ca cố tình (nặng nhất 11 giây, bản cũ 4 giây).
+
+### Đã xong, có bằng chứng
 
 - **Vá bảy kiểu Rust còn bỏ sót hay báo nhầm (28/12/2026):** glob ở gốc crate, `#[path]`, `mod k { pub use …; }`, macro trong repo ghép tên crate, `"""` trong `Cargo.toml`, nhánh `cfg` không bao giờ có hay loại trừ nhau, module do macro gói ngoài sinh ra. Test: `crates/arch-core/tests/check.rs`; giới hạn còn lại: [docs/check.md](docs/check.md). So với `rustc` trên 190 crate sinh ngẫu nhiên (13.980 chỗ dùng): bản `867bdf2` sót 71, bản này sót 7, báo nhầm 3 (bản cũ 5); 5 trong 7 chỗ sót đó bản cũ có báo, nhờ tra nhầm file mẹ: đường dẫn trỏ về chính file đang viết rồi qua glob. 300 gói sinh có nhiều crate dùng chung file: sót mới 1, ở file ba crate cùng đặt. Bốn lượt soát ngữ cảnh mới tìm ra 13 lỗi chặn trong chính bản vá, đã sửa kèm test. Quét chậm hơn ở gói nhiều `cfg` (`libc` khoảng 1,6 lần, repo 2.000 file khoảng 1,2 lần). Đổi hành vi: `ext::gen! { redis }` rồi `redis::f()` giờ là `⚠` (thoát 0 khi không có `--strict`), không còn là vi phạm.
 
