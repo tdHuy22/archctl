@@ -5,7 +5,7 @@ Mô tả sản phẩm ở [README.md](README.md); file này chỉ ghi trạng th
 
 ## §0 Đang ở đâu, việc tiếp theo
 
-Cập nhật 2026-12-28. `main` = `origin/main` = `867bdf2` (đã push), số bản 0.1.2.
+Cập nhật 2026-12-28. `origin/main` = `867bdf2`; bản vá bảy kiểu Rust ở `main` tại máy, chưa push. Số bản 0.1.2.
 
 ### Việc mở
 
@@ -26,7 +26,7 @@ Xếp theo thứ tự nên làm. Chưa mục nào được duyệt để làm.
 
 ### Đã xong, có bằng chứng
 
-- **Vá bảy kiểu Rust còn bỏ sót hay báo nhầm (28/12/2026):** glob ở gốc crate, `#[path]`, `mod k { pub use …; }`, macro trong repo ghép tên crate, `"""` trong `Cargo.toml`, nhánh `cfg` không bao giờ có hay loại trừ nhau, module do macro gói ngoài sinh ra. Test: `crates/arch-core/tests/check.rs`; giới hạn còn lại: [docs/check.md](docs/check.md). So với `rustc` trên 190 crate sinh ngẫu nhiên (13.980 chỗ dùng): bản `867bdf2` sót 71, bản này sót 7, báo nhầm 3 (bản cũ 5). Bốn lượt soát ngữ cảnh mới tìm ra 13 lỗi chặn trong chính bản vá, đã sửa kèm test. Quét chậm hơn ở gói nhiều `cfg` (`libc` khoảng 1,9 lần, repo 2.000 file khoảng 1,2 lần). Đổi hành vi: `ext::gen! { redis }` rồi `redis::f()` giờ là `⚠` (thoát 0 khi không có `--strict`), không còn là vi phạm.
+- **Vá bảy kiểu Rust còn bỏ sót hay báo nhầm (28/12/2026):** glob ở gốc crate, `#[path]`, `mod k { pub use …; }`, macro trong repo ghép tên crate, `"""` trong `Cargo.toml`, nhánh `cfg` không bao giờ có hay loại trừ nhau, module do macro gói ngoài sinh ra. Test: `crates/arch-core/tests/check.rs`; giới hạn còn lại: [docs/check.md](docs/check.md). So với `rustc` trên 190 crate sinh ngẫu nhiên (13.980 chỗ dùng): bản `867bdf2` sót 71, bản này sót 7, báo nhầm 3 (bản cũ 5); 5 trong 7 chỗ sót đó bản cũ có báo, nhờ tra nhầm file mẹ: đường dẫn trỏ về chính file đang viết rồi qua glob. 300 gói sinh có nhiều crate dùng chung file: sót mới 1, ở file ba crate cùng đặt. Bốn lượt soát ngữ cảnh mới tìm ra 13 lỗi chặn trong chính bản vá, đã sửa kèm test. Quét chậm hơn ở gói nhiều `cfg` (`libc` khoảng 1,6 lần, repo 2.000 file khoảng 1,2 lần). Đổi hành vi: `ext::gen! { redis }` rồi `redis::f()` giờ là `⚠` (thoát 0 khi không có `--strict`), không còn là vi phạm.
 
 - **Rust: tên trỏ nhiều nơi theo `cfg` (27/12/2026, bạn bảo "Sửa nốt cfg").** `#[cfg(unix)] use crate::api as k; #[cfg(windows)] use ::winapi as k; k::x::f();` trước chỉ tính câu viết sau; nay mọi nhánh đều là phụ thuộc, kể cả qua file khác. `scan/rustlang.rs` (`Target.others`, `Chain::arms`), `resolve.rs` (`arm_targets`, `fork`, `root_arms`), `check.rs` (`Pass`: báo hết đích chính của file rồi mới tới nhánh khác). Chỉ thêm đích, không đổi đích cũ; nhánh khác có ngân sách riêng (`on_arm`). Soát hai lượt ra 5 lỗi chặn (treo, mất vi phạm ở file khác, báo trùng, nuốt vi phạm), đã sửa kèm test. Test `rust_mot_ten_hai_nhanh_cfg` (trượt trên `aa8cf2b`), `rust_nhanh_cfg_khac_khong_dung_toi_dich_chinh`. Giới hạn ở `docs/check.md`.
 
