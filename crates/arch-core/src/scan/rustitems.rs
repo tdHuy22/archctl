@@ -14,6 +14,7 @@ use std::rc::Rc;
 const MAX_SCOPES: usize = 64;
 /// Lời gọi macro dài hơn thế này thì không khai triển.
 pub const MAX_ARGS: usize = 4096;
+const MAX_MACRO_DEFS: usize = 16;
 
 #[derive(Debug, Default)]
 pub struct RustFile {
@@ -22,6 +23,8 @@ pub struct RustFile {
     pub refs: Vec<PathRef>,
     /// Lời gọi macro nằm trong thân hàm hay biểu thức.
     pub calls: Vec<Call>,
+    /// Chỉ giữ cho phần khai triển của macro; của file thì đọc lại khi cần.
+    pub toks: Option<Rc<[Token]>>,
 }
 
 #[derive(Debug, Default)]
@@ -36,7 +39,9 @@ pub struct Scope {
     pub decls: HashMap<String, Vec<Decl>>,
     pub globs: Vec<Glob>,
     pub calls: Vec<Call>,
-    pub macros: Vec<Macro>,
+    pub macros: HashMap<String, Vec<Macro>>,
+    /// `#[macro_use] mod x { … }`.
+    pub uses_macros: bool,
     /// Có `include!`: tên ở đây không biết hết.
     pub open: bool,
 }
@@ -93,8 +98,8 @@ pub struct Call {
 
 #[derive(Debug, Clone)]
 pub struct Macro {
-    pub name: String,
     pub exported: bool,
+    pub cond: Cond,
     pub def: Rc<MacroDef>,
 }
 
@@ -140,11 +145,13 @@ struct Reader<'a> {
     passed: HashMap<usize, Cond>,
 }
 
-pub fn read(toks: &[Token], package: &str, conds: &mut Conds) -> RustFile {
-    let root = Scope { module: true, cond: ALWAYS, ..Scope::default() };
+/// `block`: đoạn mã đứng trong thân hàm, không phải ở tầng module.
+pub fn read(toks: &[Token], package: &str, conds: &mut Conds, block: bool) -> RustFile {
+    let root = Scope { module: !block, cond: ALWAYS, ..Scope::default() };
     let out = RustFile { scopes: vec![root], ..RustFile::default() };
+    let kind = if block { Block::Function } else { Block::Module };
     let mut reader =
-        Reader { toks, conds, package, out, open: vec![(0, Block::Module, None)], passed: HashMap::new() };
+        Reader { toks, conds, package, out, open: vec![(0, kind, None)], passed: HashMap::new() };
     reader.walk();
     reader.out
 }
@@ -365,7 +372,17 @@ impl Reader<'_> {
                 if let Some(body) = toks.get(i + 4..rules_end - 1) {
                     let def = Rc::new(rustmacro::read(body));
                     let at = self.home().0.unwrap_or_else(|| self.at());
-                    self.out.scopes[at].macros.push(Macro { name: name.to_string(), exported, def });
+                    let own = self.condition(i);
+                    let cond = self.conds.and(here, own);
+                    let scope = &mut self.out.scopes[at];
+                    let all = scope.macros.entry(name.to_string()).or_default();
+                    // Bản khai sau thay bản trước, trừ khi nó chỉ có ở một cấu hình.
+                    if cond == scope.cond {
+                        all.clear();
+                    }
+                    if all.len() < MAX_MACRO_DEFS {
+                        all.push(Macro { exported, cond, def });
+                    }
                 }
             }
             if is_punct(toks, i + 1, '!') && matches!(toks.get(i + 2).map(|t| &t.tok), Some(Tok::Punct('(' | '[' | '{'))) {
@@ -468,6 +485,7 @@ impl Reader<'_> {
             let outer = self.at();
             self.enter(Block::Module, cond, Some(&name), None);
             let inside = self.at();
+            self.out.scopes[inside].uses_macros |= inside != outer && uses_macros(toks, i);
             if inside != outer && cond != NEVER {
                 let at = home.0.unwrap_or(outer);
                 let decl = Decl { public, cond, call: home.1, what: What::Inline(inside) };
@@ -477,7 +495,7 @@ impl Reader<'_> {
         }
         if is_punct(toks, after, ';') {
             let (files, usual) = self.places(i);
-            let uses_macros = has_attribute(toks, i, "macro_use");
+            let uses_macros = uses_macros(toks, i);
             // `mod x;` không khai được trong thân hàm: khối ở đây là macro bọc ngoài.
             self.declare(&name, public, cond, What::File { files, usual, uses_macros });
         }
@@ -544,4 +562,12 @@ impl Reader<'_> {
         }
         end
     }
+}
+
+fn uses_macros(toks: &[Token], i: usize) -> bool {
+    attributes(toks, i).iter().any(|a| match next_word(a, 0) {
+        Some("macro_use") => true,
+        Some("cfg_attr") => a.iter().any(|t| matches!(&t.tok, Tok::Word(w) if w == "macro_use")),
+        _ => false,
+    })
 }

@@ -31,7 +31,7 @@ pub struct Conds {
     unique: HashMap<(u32, Cond, Cond), Cond>,
     ands: HashMap<(Cond, Cond), Cond>,
     nots: HashMap<Cond, Cond>,
-    untested: HashMap<Cond, Cond>,
+    fixed: HashMap<(Cond, u32, bool), Cond>,
     atoms: Vec<Atom>,
     named: HashMap<(String, String), u32>,
 }
@@ -127,19 +127,56 @@ impl Conds {
         if c <= ALWAYS {
             return c;
         }
-        if let Some(found) = self.untested.get(&c) {
+        let test = self.atom("test", "");
+        let test = self.node(test).0;
+        self.when(c, test, false)
+    }
+
+    /// `c` khi điều kiện đơn `atom` nhận giá trị `value`.
+    fn when(&mut self, c: Cond, atom: u32, value: bool) -> Cond {
+        if c <= ALWAYS || self.node(c).0 > atom {
+            return c;
+        }
+        if let Some(found) = self.fixed.get(&(c, atom, value)) {
             return *found;
         }
-        let (atom, no, yes) = self.node(c);
-        let no = self.untested(no);
-        let out = if self.atoms[atom as usize].key == "test" {
-            no
+        let (top, no, yes) = self.node(c);
+        let out = if top == atom {
+            if value { yes } else { no }
         } else {
-            let yes = self.untested(yes);
-            self.make(atom, no, yes)
+            let (no, yes) = (self.when(no, atom, value), self.when(yes, atom, value));
+            self.make(top, no, yes)
         };
-        self.untested.insert(c, out);
+        self.fixed.insert((c, atom, value), out);
         out
+    }
+
+    /// `a` đúng thì `b` cũng đúng.
+    pub fn implies(&mut self, a: Cond, b: Cond) -> bool {
+        let not = self.not(b);
+        self.and(a, not) == NEVER
+    }
+
+    /// Có điều kiện đơn nào mà `wanted(khoá, giá trị)` nhận, và `c` chỉ đúng thêm chứ
+    /// không bớt khi nó chuyển sang `value`.
+    pub fn leans(&mut self, c: Cond, value: bool, wanted: impl Fn(&str, &str) -> bool) -> bool {
+        let mut atoms = std::collections::BTreeSet::new();
+        let mut todo = vec![c];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(c) = todo.pop() {
+            if c > ALWAYS && seen.insert(c) {
+                let (atom, no, yes) = self.node(c);
+                atoms.insert(atom);
+                todo.extend([no, yes]);
+            }
+        }
+        atoms.into_iter().any(|atom| {
+            let known = &self.atoms[atom as usize];
+            wanted(&known.key, &known.value) && {
+                let (with, without) = (self.when(c, atom, value), self.when(c, atom, !value));
+                with != without && self.implies(without, with)
+            }
+        })
     }
 
     /// Còn cấu hình nào đúng không, khi mỗi nhóm loại trừ chỉ có một giá trị.
@@ -170,21 +207,10 @@ impl Conds {
         false
     }
 
-    /// Có điều kiện đơn nào trong `c` mà `wanted(khoá, giá trị)` nhận không.
-    pub fn mentions(&self, c: Cond, wanted: impl Fn(&str, &str) -> bool) -> bool {
-        let mut todo = vec![c];
-        let mut seen = std::collections::HashSet::new();
-        while let Some(c) = todo.pop() {
-            if c > ALWAYS && seen.insert(c) {
-                let (atom, no, yes) = self.node(c);
-                let atom = &self.atoms[atom as usize];
-                if wanted(&atom.key, &atom.value) {
-                    return true;
-                }
-                todo.extend([no, yes]);
-            }
-        }
-        false
+    /// `c` đòi một điều kiện đơn mà `wanted` nhận phải sai.
+    pub fn without(&mut self, c: Cond, wanted: impl Fn(&str, &str) -> bool) -> bool {
+        let found: Vec<u32> = (0..self.atoms.len() as u32).filter(|a| wanted(&self.atoms[*a as usize].key, &self.atoms[*a as usize].value)).collect();
+        found.into_iter().any(|atom| self.when(c, atom, true) == NEVER)
     }
 
     /// Đọc một điều kiện: `all(unix, not(feature = "x"))`. `package` phân biệt feature

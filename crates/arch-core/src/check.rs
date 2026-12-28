@@ -396,8 +396,8 @@ fn check_with(
             for pass in [Pass::Own, Pass::Arms] {
                 for dep in &deps {
                     let import = scan::Import { spec: dep.spec.clone(), line: dep.line, ..Default::default() };
-                    let skip = usize::from(pass == Pass::Arms);
-                    let take = if pass == Pass::Arms { usize::MAX } else { 1 };
+                    let own = usize::from(!dep.made);
+                    let (skip, take) = if pass == Pass::Arms { (own, usize::MAX) } else { (0, own) };
                     for target in dep.targets.iter().skip(skip).take(take) {
                         report_targets(&resolver, doc, &place, &import, (target.clone(), Vec::new()), pass, &mut told, &mut report);
                     }

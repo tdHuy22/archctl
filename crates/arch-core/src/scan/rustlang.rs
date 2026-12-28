@@ -884,7 +884,7 @@ pub(super) fn brings_modules(glob: &str) -> bool {
 
 /// Gộp đường dẫn viết rời: `crate :: b`, `crate::/* c */b`. Lexer chỉ gộp khi
 /// các ký tự liền nhau.
-pub(super) fn join_paths(toks: &[Token]) -> Cow<'_, [Token]> {
+pub(crate) fn join_paths(toks: &[Token]) -> Cow<'_, [Token]> {
     /// Từ khoá đứng trước được một đường dẫn mở đầu bằng `::`.
     const BEFORE_PATH: &[&str] = &[
         "as", "async", "await", "box", "break", "const", "dyn", "else", "extern", "for", "if", "impl", "in", "let",

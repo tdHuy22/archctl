@@ -11,8 +11,10 @@
 //! file nào được kiểm trước.
 
 use super::{Resolved, Resolver, dir_of, join};
+use crate::scan::lexer::{Tok, Token};
 use crate::scan::rustcfg::{ALWAYS, Cond, Conds, NEVER};
-use crate::scan::rustitems::{Decl, PathRef, RustFile, UsePath, What, Written};
+use crate::scan::rustitems::{self, Call, Decl, MAX_ARGS, PathRef, RustFile, UsePath, What, Written};
+use crate::scan::{MACRO_FUEL, MacroDef, from_file_module, join_paths, names_test, rust_tokens};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
@@ -26,6 +28,8 @@ pub struct RustDep {
     /// Đường dẫn để in ra.
     pub spec: String,
     pub targets: Vec<Resolved>,
+    /// Do một macro ghép ra, không viết sẵn trong file.
+    pub made: bool,
 }
 
 struct Module {
@@ -45,7 +49,7 @@ struct Module {
     outside: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Part {
     /// Chính crate đó.
     Whole,
@@ -64,6 +68,15 @@ enum To {
     Unsure(Name),
     /// Tên này có thể tới từ một chỗ không đọc được: `use serde::*`.
     Open,
+    /// Có thể do một macro không đọc được sinh ra. `true`: tên này đứng ở chỗ của một tên
+    /// module; `false`: chỉ ghép được từ chữ trong đó.
+    Made(bool),
+}
+
+impl To {
+    fn is_vague(&self) -> bool {
+        matches!(self, To::Open | To::Made(_))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -78,6 +91,16 @@ struct Binding {
     guess: bool,
 }
 
+/// Các phương trình đã lập, và nghiệm của chúng.
+#[derive(Default)]
+struct Table {
+    entries: Vec<Entry>,
+    keys: HashMap<(ModId, Name), usize>,
+    /// `(ô được dùng, ô dùng nó)`.
+    edges: HashSet<(usize, usize)>,
+    queue: VecDeque<usize>,
+}
+
 struct Entry {
     module: ModId,
     name: Name,
@@ -87,41 +110,173 @@ struct Entry {
     waiting: bool,
 }
 
+/// Tên của ô gom mọi `use …::*` của một module.
+const GLOBS: &str = "*";
+
+/// Một phần mã của module: chính nó, hay phần khai triển của một lời gọi macro.
+struct Piece {
+    source: Rc<RustFile>,
+    scope: usize,
+    /// Điều kiện của lời gọi, tính trong file.
+    cond: Cond,
+    /// Lời gọi đã khai triển được: tên bọc trong nó thì lấy ở phần khai triển.
+    replaced: HashSet<usize>,
+    /// Lời gọi biết định nghĩa mà không khai triển được: tên bọc trong nó có thể khác.
+    doubtful: HashSet<usize>,
+}
+
+#[derive(Default)]
+struct Pieces {
+    /// Phần đầu là mã viết sẵn của module.
+    all: Vec<Piece>,
+    /// Các phần khai triển ghép tham số thành đường dẫn.
+    glued: Vec<Rc<RustFile>>,
+    /// Lời gọi không khai triển được.
+    unread: Vec<Call>,
+    unread_names: HashMap<String, Cond>,
+    words: Words,
+}
+
+/// Các chữ mà một tên có thể được ghép từ đó: viết thường, bỏ `_`, xếp thứ tự, bỏ chữ
+/// có chữ khác là phần đầu của nó. `true`: chữ gốc viết khác, như `Redis`.
+#[derive(Default)]
+struct Words(Vec<(String, bool)>);
+
+/// Nơi một đoạn mã được đọc: một file, hay phần khai triển của macro gọi ở `up`.
+struct Env {
+    source: Rc<RustFile>,
+    up: Option<(Rc<Env>, usize)>,
+}
+
+#[derive(Clone)]
+struct Def {
+    def: Rc<MacroDef>,
+    /// Gốc của crate khai nó.
+    root: ModId,
+    cond: Cond,
+}
+
+type Defs = Rc<Vec<Def>>;
+type Macros = Rc<HashMap<String, Vec<Def>>>;
+
+#[derive(PartialEq, Eq, Hash)]
+enum Key {
+    /// `(gốc, nhìn từ crate khác)`.
+    Root(String, bool),
+    /// `(cha, đoạn mã, phạm vi)`.
+    Inline(ModId, usize, usize),
+    File(ModId, String, Cond),
+    /// File không `mod` nào khai.
+    Orphan(String),
+    /// Thư mục không có file module.
+    Bare(Option<ModId>, String),
+}
+
 #[derive(Default)]
 pub struct State {
     conds: Conds,
     files: HashMap<String, Rc<RustFile>>,
+    /// Token của vài file đọc gần nhất.
+    lexed: VecDeque<(String, Rc<[Token]>)>,
     modules: Vec<Module>,
-    /// `(file gốc, nhìn từ crate khác)` → module gốc.
-    roots: HashMap<(String, bool), ModId>,
-    children: HashMap<(ModId, Rc<str>, usize), ModId>,
-    entries: Vec<Entry>,
-    keys: HashMap<(ModId, Name), usize>,
+    ids: HashMap<Key, ModId>,
+    /// `[có khai triển macro, không]`.
+    tables: [Table; 2],
+    pieces: HashMap<(ModId, bool), Rc<Pieces>>,
+    /// Macro mà mã trong module gọi được bằng tên trần, chưa kể của module ngoài.
+    macros: HashMap<ModId, Macros>,
+    exported: HashMap<ModId, Macros>,
+    named: HashMap<(ModId, String), Defs>,
     /// Gói → file → các module của file đó.
     placed: HashMap<String, Rc<HashMap<String, Vec<ModId>>>>,
 }
 
 /// Một đích đang lần dở.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct Way {
     to: To,
     cond: Cond,
     guess: bool,
 }
 
-pub struct Map<'a> {
-    r: &'a Resolver,
-    s: &'a mut State,
-    queue: VecDeque<usize>,
+/// Cách tra một tên.
+#[derive(Clone, Copy)]
+struct Asking<'a> {
+    /// Trong câu `use`: tên từ glob không che được crate đã khai (rustc báo lỗi mơ hồ).
+    line: bool,
+    /// Đường dẫn của chính câu `use` đang giải.
+    own: Option<&'a UsePath>,
+    /// Ô đang giải; `None` khi hỏi từ ngoài.
+    user: Option<usize>,
+    /// Không khai triển macro: dùng khi đang tìm chính các macro.
+    plain: bool,
 }
 
+const OUTSIDE: Asking = Asking { line: false, own: None, user: None, plain: false };
+
+/// Số đích giữ cho một tên.
 const MAX_WAYS: usize = 64;
+/// Số lượt tính cho một câu hỏi. Mã thật dùng vài trăm.
+const MAX_TURNS: usize = 200_000;
+/// Macro gọi macro sâu hơn thế này ở tầng module thì coi như không đọc được.
+const MAX_NESTED: usize = 16;
 
 impl Resolver {
     /// Mọi phụ thuộc mà file Rust này viết ra.
     pub fn rust_deps_of(&self, file: &str) -> Vec<RustDep> {
         let mut state = self.rust_map.borrow_mut();
-        Map { r: self, s: &mut state, queue: VecDeque::new() }.deps(file)
+        Map { r: self, s: &mut state }.deps(file)
+    }
+}
+
+struct Map<'a> {
+    r: &'a Resolver,
+    s: &'a mut State,
+}
+
+impl Words {
+    /// Chữ ngắn hơn thế này thì tên nào cũng chứa.
+    const MIN: usize = 3;
+
+    fn of(words: HashMap<String, bool>) -> Self {
+        let mut words: Vec<_> = words.into_iter().collect();
+        words.sort_unstable();
+        let mut out: Vec<(String, bool)> = Vec::new();
+        for (word, changed) in words {
+            if out.last().is_none_or(|(last, _)| !word.starts_with(last)) {
+                out.push((word, changed));
+            }
+        }
+        Words(out)
+    }
+
+    fn collect(args: &[Token], out: &mut HashMap<String, bool>) {
+        for t in args {
+            if let Tok::Word(w) = &t.tok
+                && !w.contains("::")
+                && w.len() >= Self::MIN
+            {
+                let flat = w.replace('_', "").to_lowercase();
+                let changed = flat != *w;
+                *out.entry(flat).or_default() |= changed;
+            }
+        }
+    }
+
+    /// `name` có thể ghép từ một trong các chữ đó.
+    fn may_make(&self, name: &str) -> bool {
+        const MAX_NAME: usize = 64;
+        if self.0.is_empty() {
+            return false;
+        }
+        let name: String = name.chars().filter(|c| *c != '_').take(MAX_NAME).collect();
+        name.char_indices().any(|(at, _)| {
+            let rest = &name[at..];
+            let next = self.0.partition_point(|(w, _)| w.as_str() <= rest);
+            next.checked_sub(1).map(|k| &self.0[k]).is_some_and(|(w, changed)| {
+                rest.starts_with(w.as_str()) && (*changed || w.len() < name.len())
+            })
+        })
     }
 }
 
@@ -132,12 +287,23 @@ impl Map<'_> {
         if let Some(found) = self.s.files.get(file) {
             return Rc::clone(found);
         }
-        let src = std::fs::read(self.r.root.join(file)).unwrap_or_default();
-        let src = String::from_utf8_lossy(&src);
         let package = self.r.package_dir(file);
-        let source = Rc::new(crate::scan::rust_file(crate::strip_bom(&src), &package, &mut self.s.conds));
+        let toks = self.tokens_of(file);
+        let source = Rc::new(rustitems::read(&toks, &package, &mut self.s.conds, false));
         self.s.files.insert(file.to_string(), Rc::clone(&source));
         source
+    }
+
+    fn tokens_of(&mut self, file: &str) -> Rc<[Token]> {
+        const KEPT: usize = 8;
+        if let Some((_, toks)) = self.s.lexed.iter().find(|(f, _)| f == file) {
+            return Rc::clone(toks);
+        }
+        let src = std::fs::read(self.r.root.join(file)).unwrap_or_default();
+        let toks: Rc<[Token]> = rust_tokens(crate::strip_bom(&String::from_utf8_lossy(&src))).into();
+        self.s.lexed.push_front((file.to_string(), Rc::clone(&toks)));
+        self.s.lexed.truncate(KEPT);
+        toks
     }
 
     /// Điều kiện `local` viết trong file của `m`, cộng điều kiện để có `m`.
@@ -147,57 +313,56 @@ impl Map<'_> {
         self.s.conds.and(cond, local)
     }
 
-    fn add(&mut self, module: Module) -> ModId {
+    fn add(&mut self, key: Key, module: Module) -> ModId {
         self.s.modules.push(module);
-        self.s.modules.len() - 1
+        let id = self.s.modules.len() - 1;
+        self.s.ids.insert(key, id);
+        id
     }
 
     /// Gốc của một crate. `outside`: xem [`Module::outside`].
     fn root(&mut self, file: &str, outside: bool) -> ModId {
-        if let Some(found) = self.s.roots.get(&(file.to_string(), outside)) {
+        let key = Key::Root(file.to_string(), outside);
+        if let Some(found) = self.s.ids.get(&key) {
             return *found;
         }
-        let test = self.s.conds.atom("test", "");
         let package = self.r.package_dir(file);
         let own = file.strip_prefix(&package).unwrap_or(file).trim_start_matches('/');
-        let cond = if own.starts_with("tests/") { test } else { ALWAYS };
+        let cond = if own.starts_with("tests/") { self.s.conds.atom("test", "") } else { ALWAYS };
         let source = self.source(file);
-        let id = self.s.modules.len();
+        let root = self.s.modules.len();
         let dir = dir_of(file).to_string();
-        self.add(Module { file: file.into(), source, scope: 0, parent: None, root: id, cond, path_dir: dir.clone(), dir, outside });
-        self.s.roots.insert((file.to_string(), outside), id);
-        id
+        self.add(key, Module { file: file.into(), source, scope: 0, parent: None, root, cond, path_dir: dir.clone(), dir, outside })
     }
 
-    /// `mod x { … }` ở phạm vi `scope` của file chứa `parent`.
-    fn inline(&mut self, parent: ModId, scope: usize) -> ModId {
-        let p = &self.s.modules[parent];
-        let key = (parent, Rc::clone(&p.file), scope);
-        if let Some(found) = self.s.children.get(&key) {
+    /// `mod x { … }` ở phạm vi `scope` của `source`, một phần mã của `parent`.
+    fn inline(&mut self, parent: ModId, source: &Rc<RustFile>, scope: usize, cond: Cond) -> ModId {
+        let key = Key::Inline(parent, Rc::as_ptr(source) as usize, scope);
+        if let Some(found) = self.s.ids.get(&key) {
             return *found;
         }
-        let name = p.source.scopes[scope].inline.last().cloned().unwrap_or_default();
+        let cond = self.when(parent, cond);
+        let p = &self.s.modules[parent];
+        let name = source.scopes[scope].inline.last().cloned().unwrap_or_default();
         let dir = if p.dir.is_empty() { name } else { format!("{}/{name}", p.dir) };
         let module = Module {
             file: Rc::clone(&p.file),
-            source: Rc::clone(&p.source),
+            source: Rc::clone(source),
             scope,
             parent: Some(parent),
             root: p.root,
-            cond: p.cond,
+            cond,
             path_dir: dir.clone(),
             dir,
             outside: p.outside,
         };
-        let id = self.add(module);
-        self.s.children.insert(key, id);
-        id
+        self.add(key, module)
     }
 
     fn file_child(&mut self, parent: ModId, file: &str, by_path: bool, cond: Cond) -> Option<ModId> {
         const MAX_DEEP: usize = 64;
-        let key = (parent, Rc::from(file), usize::MAX - cond as usize);
-        if let Some(found) = self.s.children.get(&key) {
+        let key = Key::File(parent, file.to_string(), cond);
+        if let Some(found) = self.s.ids.get(&key) {
             return Some(*found);
         }
         // `#[path = "a.rs"] mod a;` viết trong chính `a.rs`: rustc cũng từ chối.
@@ -220,16 +385,15 @@ impl Map<'_> {
             None => file.strip_suffix(".rs").unwrap_or(file).to_string(),
         };
         let Module { root, outside, .. } = self.s.modules[parent];
-        let id = self.add(Module { file: file.into(), source, scope: 0, parent: Some(parent), root, cond, dir, path_dir, outside });
-        self.s.children.insert(key, id);
-        Some(id)
+        Some(self.add(key, Module { file: file.into(), source, scope: 0, parent: Some(parent), root, cond, dir, path_dir, outside }))
     }
 
     /// Các module mà `decl` khai, kèm điều kiện (tính từ gốc crate).
-    fn declared(&mut self, parent: ModId, name: &str, decl: &Decl) -> Vec<(ModId, Cond)> {
-        let cond = self.when(parent, decl.cond);
+    fn declared(&mut self, parent: ModId, name: &str, piece: &Piece, decl: &Decl) -> Vec<(ModId, Cond)> {
+        let local = self.s.conds.and(piece.cond, decl.cond);
+        let cond = self.when(parent, local);
         match &decl.what {
-            What::Inline(scope) => vec![(self.inline(parent, *scope), cond)],
+            What::Inline(scope) => vec![(self.inline(parent, &piece.source, *scope, piece.cond), cond)],
             What::File { files, usual, .. } => {
                 let mut out = Vec::new();
                 for (file, when) in files {
@@ -254,6 +418,32 @@ impl Map<'_> {
         self.r.first_file([format!("{at}.rs"), format!("{at}/mod.rs")])
     }
 
+    /// `x.rs` có đó mà không thấy `mod x;`: chưa viết, hay nằm trong chỗ không đọc được.
+    fn unlisted(&mut self, m: ModId, name: &str) -> Option<ModId> {
+        let file = self.usual_file(m, name)?;
+        self.file_child(m, &file, false, self.s.modules[m].cond)
+    }
+
+    /// Module con của `m`.
+    fn kids(&mut self, m: ModId, plain: bool) -> Vec<ModId> {
+        let pieces = self.pieces(m, plain);
+        let mut out = Vec::new();
+        for piece in &pieces.all {
+            let decls = &piece.source.scopes[piece.scope].decls;
+            let mut found: Vec<_> = decls
+                .iter()
+                .flat_map(|(name, all)| all.iter().map(move |d| (name, d)))
+                .filter(|(_, d)| matches!(d.what, What::Inline(_) | What::File { .. }))
+                .filter(|(_, d)| d.call.is_none_or(|c| !piece.replaced.contains(&c)))
+                .collect();
+            found.sort_by_key(|(name, _)| *name);
+            for (name, decl) in found {
+                out.extend(self.declared(m, name, piece, decl).into_iter().map(|(m, _)| m));
+            }
+        }
+        out
+    }
+
     /// Mọi module của gói `package`, theo file.
     fn placed(&mut self, package: &str) -> Rc<HashMap<String, Vec<ModId>>> {
         const MAX_MODULES: usize = 200_000;
@@ -262,24 +452,16 @@ impl Map<'_> {
         }
         let mut out: HashMap<String, Vec<ModId>> = HashMap::new();
         let mut todo: Vec<ModId> = self.r.package_roots(package).iter().map(|r| self.root(&r.file, false)).collect();
-        let mut seen = 0;
+        let mut seen = HashSet::new();
         while let Some(m) = todo.pop() {
-            seen += 1;
-            if seen > MAX_MODULES {
-                break;
+            if seen.len() > MAX_MODULES || !seen.insert(m) {
+                continue;
             }
             let module = &self.s.modules[m];
-            if module.scope == 0 {
+            if module.scope == 0 && module.source.toks.is_none() {
                 out.entry(module.file.to_string()).or_default().push(m);
             }
-            let source = Rc::clone(&module.source);
-            let mut names: Vec<_> = source.scopes[module.scope].decls.iter().collect();
-            names.sort_by_key(|(name, _)| *name);
-            for (name, decls) in names {
-                for decl in decls.iter().filter(|d| matches!(d.what, What::Inline(_) | What::File { .. })) {
-                    todo.extend(self.declared(m, name, decl).into_iter().map(|(m, _)| m));
-                }
-            }
+            todo.extend(self.kids(m, false));
         }
         for all in out.values_mut() {
             all.sort_unstable();
@@ -296,14 +478,13 @@ impl Map<'_> {
             return found.clone();
         }
         // Không `mod` nào khai file này: xếp theo thư mục.
-        let key = (usize::MAX, Rc::from(file), 0);
-        if let Some(found) = self.s.children.get(&key) {
+        if let Some(found) = self.s.ids.get(&Key::Orphan(file.to_string())) {
             return vec![*found];
         }
         let parent = self.parent_by_dir(file);
         let cond = self.s.modules[parent].cond;
         let Some(id) = self.file_child(parent, file, false, cond) else { return vec![parent] };
-        self.s.children.insert(key, id);
+        self.s.ids.insert(Key::Orphan(file.to_string()), id);
         vec![id]
     }
 
@@ -317,156 +498,537 @@ impl Map<'_> {
                 return self.modules_of(&up)[0];
             }
             let up = self.parent_by_dir(&format!("{dir}.rs"));
-            return self.empty(dir, Some(up));
+            return self.bare(dir, Some(up));
         }
         match root.and_then(|r| r.file) {
             Some(root) => self.root(&root, false),
-            None => self.empty(dir, None),
+            None => self.bare(dir, None),
         }
     }
 
     /// Module không có file.
-    fn empty(&mut self, dir: &str, parent: Option<ModId>) -> ModId {
-        let key = (parent.unwrap_or(usize::MAX), Rc::from(dir), 1);
-        if let Some(found) = self.s.children.get(&key) {
+    fn bare(&mut self, dir: &str, parent: Option<ModId>) -> ModId {
+        let key = Key::Bare(parent, dir.to_string());
+        if let Some(found) = self.s.ids.get(&key) {
             return *found;
         }
-        let id = self.s.modules.len();
-        let root = parent.map_or(id, |p| self.s.modules[p].root);
-        let source = Rc::new(crate::scan::rust_file("", "", &mut self.s.conds));
+        let root = parent.map_or(self.s.modules.len(), |p| self.s.modules[p].root);
+        let source = Rc::new(rustitems::read(&[], "", &mut self.s.conds, false));
         let dir = dir.to_string();
-        self.add(Module { file: "".into(), source, scope: 0, parent, root, cond: ALWAYS, path_dir: dir.clone(), dir, outside: false });
-        self.s.children.insert(key, id);
-        id
+        self.add(key, Module { file: "".into(), source, scope: 0, parent, root, cond: ALWAYS, path_dir: dir.clone(), dir, outside: false })
+    }
+
+    /// Module gốc của crate chứa `m` khai ở file nào.
+    fn root_file(&self, m: ModId) -> Rc<str> {
+        Rc::clone(&self.s.modules[self.s.modules[m].root].file)
+    }
+
+    // ---- Macro ----
+
+    /// Mã của module `m`, gồm cả phần mà các macro nó gọi sinh ra.
+    fn pieces(&mut self, m: ModId, plain: bool) -> Rc<Pieces> {
+        let Module { scope, ref source, .. } = self.s.modules[m];
+        let plain = plain || source.scopes[scope].calls.is_empty();
+        if let Some(found) = self.s.pieces.get(&(m, plain)) {
+            return Rc::clone(found);
+        }
+        let own = Piece {
+            source: Rc::clone(source),
+            scope,
+            cond: ALWAYS,
+            replaced: HashSet::new(),
+            doubtful: HashSet::new(),
+        };
+        let mut out = Pieces { all: vec![own], ..Pieces::default() };
+        if !plain {
+            self.expand(m, &mut out);
+        }
+        let out = Rc::new(out);
+        self.s.pieces.insert((m, plain), Rc::clone(&out));
+        out
+    }
+
+    fn expand(&mut self, m: ModId, out: &mut Pieces) {
+        const MAX_PIECES: usize = 4096;
+        let source = &self.s.modules[m].source;
+        // Chia đều cho các module viết trong file, để không tùy module nào hỏi trước.
+        let mut fuel = MACRO_FUEL / source.scopes.iter().filter(|s| !s.calls.is_empty()).count().max(1);
+        let mut words = HashMap::new();
+        let mut todo = VecDeque::from([(0, 0)]);
+        while let Some((at, depth)) = todo.pop_front() {
+            let Piece { ref source, scope, cond: outer, .. } = out.all[at];
+            let source = Rc::clone(source);
+            for (k, call) in source.scopes[scope].calls.iter().enumerate() {
+                let cond = self.s.conds.and(outer, call.cond);
+                let defs = if depth < MAX_NESTED { self.macro_defs(m, &call.path) } else { Rc::default() };
+                let toks = self.tokens(m, &source);
+                let args = arguments(&toks, call.open);
+                let mut read = false;
+                for d in defs.iter() {
+                    if args.len() > MAX_ARGS || out.all.len() >= MAX_PIECES {
+                        break;
+                    }
+                    let Some(made) = self.read_expansion(m, d, args, &mut fuel, false) else { continue };
+                    read = true;
+                    if d.def.glues() {
+                        out.glued.push(Rc::clone(&made));
+                    }
+                    let s = &made.scopes[0];
+                    if s.decls.is_empty() && s.globs.is_empty() && s.calls.is_empty() && !s.open {
+                        continue;
+                    }
+                    let cond = self.s.conds.and(cond, d.cond);
+                    out.all.push(Piece { source: made, scope: 0, cond, replaced: HashSet::new(), doubtful: HashSet::new() });
+                    todo.push_back((out.all.len() - 1, depth + 1));
+                }
+                if read {
+                    out.all[at].replaced.insert(k);
+                    continue;
+                }
+                if !defs.is_empty() {
+                    out.all[at].doubtful.insert(k);
+                    if at == 0 && defs.iter().any(|d| d.def.glues()) {
+                        out.unread.push(call.clone());
+                    }
+                }
+                for name in &call.names {
+                    let known = out.unread_names.get(name).copied().unwrap_or(NEVER);
+                    let all = self.s.conds.or(known, cond);
+                    out.unread_names.insert(name.clone(), all);
+                }
+                Words::collect(args, &mut words);
+            }
+        }
+        out.words = Words::of(words);
+    }
+
+    /// Token của một đoạn mã trong file của `m`.
+    fn tokens(&mut self, m: ModId, source: &RustFile) -> Rc<[Token]> {
+        match &source.toks {
+            Some(toks) => Rc::clone(toks),
+            None => {
+                let file = Rc::clone(&self.s.modules[m].file);
+                self.tokens_of(&file)
+            }
+        }
+    }
+
+    /// Phần khai triển của macro `d` gọi trong `m`, đọc như một file. `block`: gọi trong
+    /// thân hàm.
+    fn read_expansion(&mut self, m: ModId, d: &Def, args: &[Token], fuel: &mut usize, block: bool) -> Option<Rc<RustFile>> {
+        let (mine, its) = (self.root_file(m), self.root_file(d.root));
+        let own = if mine == its { "crate".to_string() } else { self.crate_name(&its)? };
+        let toks = d.def.expand(args, &own, fuel)?;
+        // Đọc lại phần khai triển cũng tốn chừng ấy bước.
+        *fuel = fuel.saturating_sub(toks.len());
+        let toks: Rc<[Token]> = join_paths(&toks).into_owned().into();
+        let package = self.r.package_dir(&self.s.modules[m].file);
+        let mut made = rustitems::read(&toks, &package, &mut self.s.conds, block);
+        made.toks = Some(toks);
+        Some(Rc::new(made))
+    }
+
+    fn crate_name(&self, root: &str) -> Option<String> {
+        let src = self.r.crate_src(root);
+        self.r.rust_crates.iter().find(|c| c.src == src).map(|c| c.name.clone())
+    }
+
+    /// Macro khai trong `m` và trong các `#[macro_use] mod` của nó.
+    fn macros(&mut self, m: ModId) -> Macros {
+        if let Some(found) = self.s.macros.get(&m) {
+            return Rc::clone(found);
+        }
+        let Module { root, scope, ref source, .. } = self.s.modules[m];
+        let source = Rc::clone(source);
+        let mut out: HashMap<String, Vec<Def>> = HashMap::new();
+        let pieces = self.pieces(m, true);
+        for piece in &pieces.all {
+            for (name, decls) in &source.scopes[scope].decls {
+                for decl in decls {
+                    let uses = match decl.what {
+                        What::File { uses_macros, .. } => uses_macros,
+                        What::Inline(inside) => source.scopes[inside].uses_macros,
+                        _ => false,
+                    };
+                    for (kid, cond) in if uses { self.declared(m, name, piece, decl) } else { Vec::new() } {
+                        for (name, defs) in self.macros(kid).iter() {
+                            for d in defs {
+                                let cond = self.s.conds.and(cond, d.cond);
+                                out.entry(name.clone()).or_default().push(Def { cond, ..d.clone() });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (name, all) in &source.scopes[scope].macros {
+            out.insert(name.clone(), all.iter().map(|d| Def { def: Rc::clone(&d.def), root, cond: d.cond }).collect());
+        }
+        let out = Rc::new(out);
+        self.s.macros.insert(m, Rc::clone(&out));
+        out
+    }
+
+    /// Macro `#[macro_export]` của cả crate.
+    fn exported(&mut self, root: ModId) -> Macros {
+        if let Some(found) = self.s.exported.get(&root) {
+            return Rc::clone(found);
+        }
+        let mut out: HashMap<String, Vec<Def>> = HashMap::new();
+        let mut todo = vec![root];
+        while let Some(m) = todo.pop() {
+            let Module { scope, ref source, .. } = self.s.modules[m];
+            for (name, all) in &source.scopes[scope].macros {
+                let all = all.iter().filter(|d| d.exported);
+                out.entry(name.clone()).or_default().extend(all.map(|d| Def { def: Rc::clone(&d.def), root, cond: d.cond }));
+            }
+            todo.extend(self.kids(m, true));
+        }
+        let out = Rc::new(out);
+        self.s.exported.insert(root, Rc::clone(&out));
+        out
+    }
+
+    /// Các bản khai của macro viết là `path` trong module `m`. Rỗng khi là macro của
+    /// crate ngoài, hay không biết chắc là bản nào.
+    fn macro_defs(&mut self, m: ModId, path: &str) -> Defs {
+        let key = (m, path.to_string());
+        if let Some(found) = self.s.named.get(&key) {
+            return Rc::clone(found);
+        }
+        let mut steps = 64;
+        let path = UsePath { path: path.to_string(), rooted: false, external: false };
+        let found = Rc::new(self.macro_at(m, &path, &mut steps));
+        self.s.named.insert(key, Rc::clone(&found));
+        found
+    }
+
+    fn macro_at(&mut self, m: ModId, path: &UsePath, steps: &mut usize) -> Vec<Def> {
+        let Some((dir, name)) = path.path.rsplit_once("::") else {
+            return if path.rooted { Vec::new() } else { self.macro_named(m, &path.path, steps) };
+        };
+        let dir = UsePath { path: dir.to_string(), ..path.clone() };
+        let ask = Asking { line: true, plain: true, ..OUTSIDE };
+        let mut out = Vec::new();
+        for way in self.follow(m, &dir, ALWAYS, ask) {
+            if let To::Module(t) = way.to {
+                out.extend(self.macro_in(t, name, m, steps));
+            }
+        }
+        out
+    }
+
+    /// Macro gọi bằng tên trần trong `m`.
+    fn macro_named(&mut self, m: ModId, name: &str, steps: &mut usize) -> Vec<Def> {
+        if let Some(found) = self.macros(m).get(name) {
+            return found.clone();
+        }
+        let Module { scope, ref source, .. } = self.s.modules[m];
+        let source = Rc::clone(source);
+        if let Some(found) = self.macro_used(m, &source, scope, name, steps) {
+            return found;
+        }
+        let mut up = self.s.modules[m].parent;
+        while let Some(at) = up {
+            if let Some(found) = self.macros(at).get(name) {
+                return found.clone();
+            }
+            up = self.s.modules[at].parent;
+        }
+        self.macro_by_glob(m, name, m, steps)
+    }
+
+    /// Macro mà một câu `use` ở phạm vi `scope` đặt tên là `name`; `None` khi không có câu nào.
+    fn macro_used(&mut self, m: ModId, source: &RustFile, scope: usize, name: &str, steps: &mut usize) -> Option<Vec<Def>> {
+        let mut out = None;
+        for decl in source.scopes[scope].decls.get(name).into_iter().flatten() {
+            let What::Use(path) = &decl.what else { continue };
+            let all = out.get_or_insert_with(Vec::new);
+            if *steps > 0 && !path.external {
+                *steps -= 1;
+                all.extend(self.macro_at(m, path, steps));
+            }
+        }
+        out
+    }
+
+    fn macro_by_glob(&mut self, m: ModId, name: &str, viewer: ModId, steps: &mut usize) -> Vec<Def> {
+        let ask = Asking { plain: true, ..OUTSIDE };
+        for glob in self.value(m, GLOBS, ask) {
+            if let To::Module(t) = glob.to
+                && *steps > 0
+                && self.sees(viewer, glob.seen_by)
+            {
+                *steps -= 1;
+                let found = self.macro_in(t, name, viewer, steps);
+                if !found.is_empty() {
+                    return found;
+                }
+            }
+        }
+        Vec::new()
+    }
+
+    /// Macro mà đường dẫn `t::name` chỉ tới, nhìn từ `viewer`.
+    fn macro_in(&mut self, t: ModId, name: &str, viewer: ModId, steps: &mut usize) -> Vec<Def> {
+        let Module { root, scope, ref source, .. } = self.s.modules[t];
+        let source = Rc::clone(source);
+        let public = source.scopes[scope].decls.get(name).into_iter().flatten().any(|d| d.public);
+        if (public || self.sees(viewer, Some(t)))
+            && let Some(found) = self.macro_used(t, &source, scope, name, steps)
+        {
+            return found;
+        }
+        if root == t
+            && let Some(found) = self.exported(root).get(name)
+        {
+            return found.clone();
+        }
+        self.macro_by_glob(t, name, viewer, steps)
+    }
+
+    /// Các bản khai của macro gọi ở `call`, có thể trong thân hàm.
+    fn defs_at(&mut self, m: ModId, env: &Rc<Env>, call: &Call) -> Defs {
+        if !call.path.contains("::") {
+            let mut at = Some((Rc::clone(env), call.scope));
+            while let Some((env, scope)) = at {
+                let s = &env.source.scopes[scope];
+                if s.module {
+                    break;
+                }
+                let root = self.s.modules[m].root;
+                if let Some(all) = s.macros.get(&call.path) {
+                    return Rc::new(all.iter().map(|d| Def { def: Rc::clone(&d.def), root, cond: d.cond }).collect());
+                }
+                if let Some(found) = self.macro_used(m, &env.source, scope, &call.path, &mut 64) {
+                    return Rc::new(found);
+                }
+                at = outward(&env, scope);
+            }
+        }
+        self.macro_defs(m, &call.path)
     }
 
     // ---- Tên trong một module ----
 
-    fn value(&mut self, module: ModId, name: &str, user: Option<usize>) -> Vec<Binding> {
+    fn value(&mut self, module: ModId, name: &str, ask: Asking) -> Vec<Binding> {
+        let table = &mut self.s.tables[usize::from(ask.plain)];
+        let first = table.entries.len();
         let key = (module, Rc::from(name));
-        let at = match self.s.keys.get(&key) {
+        let at = match table.keys.get(&key) {
             Some(at) => *at,
             None => {
-                let at = self.s.entries.len();
-                self.s.entries.push(Entry { module, name: key.1.clone(), found: Vec::new(), users: Vec::new(), waiting: true });
-                self.s.keys.insert(key, at);
-                self.queue.push_back(at);
-                at
+                table.entries.push(Entry { module, name: Rc::clone(&key.1), found: Vec::new(), users: Vec::new(), waiting: true });
+                table.keys.insert(key, first);
+                table.queue.push_back(first);
+                first
             }
         };
-        match user {
+        match ask.user {
             Some(user) => {
-                let users = &mut self.s.entries[at].users;
-                if !users.contains(&user) {
-                    users.push(user);
+                if table.edges.insert((at, user)) {
+                    table.entries[at].users.push(user);
                 }
+                table.entries[at].found.clone()
             }
-            None => self.solve(),
+            None => {
+                let whole = at < first || self.solve(ask.plain);
+                let table = &mut self.s.tables[usize::from(ask.plain)];
+                let found = table.entries[at].found.clone();
+                if !whole {
+                    // Chưa giải xong thì không giữ, để câu hỏi sau không tùy câu này.
+                    for e in table.entries.drain(first..) {
+                        table.keys.remove(&(e.module, e.name));
+                    }
+                    table.edges.retain(|(a, b)| *a < first && *b < first);
+                    table.queue.clear();
+                }
+                found
+            }
         }
-        self.s.entries[at].found.clone()
     }
 
-    fn solve(&mut self) {
-        while let Some(at) = self.queue.pop_front() {
-            self.s.entries[at].waiting = false;
-            let (module, name) = (self.s.entries[at].module, self.s.entries[at].name.clone());
-            let old = std::mem::take(&mut self.s.entries[at].found);
-            let mut found = old.clone();
-            for new in self.names(module, &name, at) {
-                self.merge(&mut found, new);
+    fn solve(&mut self, plain: bool) -> bool {
+        let t = usize::from(plain);
+        let mut turns = 0;
+        while let Some(at) = self.s.tables[t].queue.pop_front() {
+            turns += 1;
+            if turns > MAX_TURNS {
+                return false;
             }
-            let same = found == old;
-            self.s.entries[at].found = found;
-            if same {
+            let entry = &mut self.s.tables[t].entries[at];
+            entry.waiting = false;
+            let (module, name, old) = (entry.module, Rc::clone(&entry.name), entry.found.clone());
+            let ask = Asking { line: true, own: None, user: Some(at), plain };
+            let new = if &*name == GLOBS { self.globs(module, ask) } else { self.names(module, &name, ask) };
+            let mut found = old.clone();
+            for b in new {
+                self.merge(&mut found, b);
+            }
+            if found == old {
                 continue;
             }
-            for user in self.s.entries[at].users.clone() {
-                if !std::mem::replace(&mut self.s.entries[user].waiting, true) {
-                    self.queue.push_back(user);
+            let table = &mut self.s.tables[t];
+            table.entries[at].found = found;
+            for k in 0..table.entries[at].users.len() {
+                let user = table.entries[at].users[k];
+                if !std::mem::replace(&mut table.entries[user].waiting, true) {
+                    table.queue.push_back(user);
                 }
             }
         }
+        true
+    }
+
+    /// Các module mà `use …::*` trong `m` trỏ tới.
+    fn globs(&mut self, m: ModId, ask: Asking) -> Vec<Binding> {
+        let pieces = self.pieces(m, ask.plain);
+        let mut out = Vec::new();
+        for piece in &pieces.all {
+            for glob in &piece.source.scopes[piece.scope].globs {
+                if glob.call.is_some_and(|c| piece.replaced.contains(&c)) {
+                    continue;
+                }
+                let doubtful = glob.call.is_some_and(|c| piece.doubtful.contains(&c));
+                let local = self.s.conds.and(piece.cond, glob.cond);
+                let cond = self.when(m, local);
+                for way in self.follow(m, &glob.target, cond, ask) {
+                    let (to, guess) = match way.to {
+                        To::Module(t) if t == m => continue,
+                        To::Module(t) => (To::Module(t), way.guess || doubtful),
+                        To::Crate(..) | To::Unsure(_) | To::Open | To::Made(_) => (To::Open, true),
+                        To::Item(..) => continue,
+                    };
+                    let seen_by = (!glob.public).then_some(m);
+                    self.merge(&mut out, Binding { to, cond: way.cond, seen_by, glob: true, guess });
+                }
+            }
+        }
+        out
+    }
+
+    /// Module `t` có thể có tên `name` không: hầu hết là không, khỏi lập phương trình.
+    fn may_have(&mut self, t: ModId, name: &str, plain: bool) -> bool {
+        let pieces = self.pieces(t, plain);
+        !pieces.unread_names.is_empty()
+            || !pieces.words.0.is_empty()
+            || pieces.all.iter().any(|p| {
+                let s = &p.source.scopes[p.scope];
+                s.open || !s.globs.is_empty() || s.decls.contains_key(name)
+            })
     }
 
     /// Một lượt tính: `name` trong `m` là gì, theo giá trị hiện có của các ô khác.
-    fn names(&mut self, m: ModId, name: &str, at: usize) -> Vec<Binding> {
-        let module = &self.s.modules[m];
-        let (source, base) = (Rc::clone(&module.source), module.cond);
-        let scope = &source.scopes[module.scope];
+    fn names(&mut self, m: ModId, name: &str, ask: Asking) -> Vec<Binding> {
+        let base = self.s.modules[m].cond;
+        let pieces = self.pieces(m, ask.plain);
         let mut out = Vec::new();
         // Tên khai tại chỗ che tên từ glob; hàm không che module.
         let (mut types, mut values) = (NEVER, NEVER);
-        let decls = scope.decls.get(name).map(Vec::as_slice).unwrap_or_default();
-        for decl in decls {
-            let cond = self.when(m, decl.cond);
-            if cond == NEVER {
-                continue;
-            }
-            let seen_by = (!decl.public).then_some(m);
-            let covers = if matches!(decl.what, What::Value) { &mut values } else { &mut types };
-            *covers = self.s.conds.or(*covers, cond);
-            let ways = match &decl.what {
-                What::Type => vec![Way { to: To::Item(m, false), cond, guess: false }],
-                What::Value => vec![Way { to: To::Item(m, true), cond, guess: false }],
-                What::Use(path) => self.follow(m, path, cond, Some(name), at),
-                _ => {
-                    let found = self.declared(m, name, decl);
-                    if found.is_empty() {
-                        // File do build sinh ra, hay nằm ngoài repo.
-                        vec![Way { to: To::Item(m, false), cond, guess: true }]
-                    } else {
-                        found.into_iter().map(|(to, cond)| Way { to: To::Module(to), cond, guess: false }).collect()
-                    }
+        let mut made = NEVER;
+        let mut open = false;
+        for piece in &pieces.all {
+            let scope = &piece.source.scopes[piece.scope];
+            open |= scope.open;
+            for decl in scope.decls.get(name).into_iter().flatten() {
+                let local = self.s.conds.and(piece.cond, decl.cond);
+                let cond = self.when(m, local);
+                if cond == NEVER || decl.call.is_some_and(|c| piece.replaced.contains(&c)) {
+                    continue;
                 }
-            };
-            for Way { to, cond, guess } in ways {
-                self.merge(&mut out, Binding { to, cond, seen_by, glob: false, guess });
+                if decl.call.is_some_and(|c| piece.doubtful.contains(&c)) {
+                    made = self.s.conds.or(made, cond);
+                    continue;
+                }
+                let seen_by = (!decl.public).then_some(m);
+                let covers = if matches!(decl.what, What::Value) { &mut values } else { &mut types };
+                *covers = self.s.conds.or(*covers, cond);
+                let ways = match &decl.what {
+                    What::Type => vec![Way { to: To::Item(m, false), cond, guess: false }],
+                    What::Value => vec![Way { to: To::Item(m, true), cond, guess: false }],
+                    What::Use(path) => self.follow(m, path, cond, Asking { own: Some(path), ..ask }),
+                    _ => {
+                        let found = self.declared(m, name, piece, decl);
+                        if found.is_empty() {
+                            // File do build sinh ra, hay nằm ngoài repo.
+                            vec![Way { to: To::Item(m, false), cond, guess: true }]
+                        } else {
+                            found.into_iter().map(|(to, cond)| Way { to: To::Module(to), cond, guess: false }).collect()
+                        }
+                    }
+                };
+                for Way { to, cond, guess } in ways {
+                    self.merge(&mut out, Binding { to, cond, seen_by, glob: false, guess });
+                }
             }
         }
         let (types, values) = (self.s.conds.not(types), self.s.conds.not(values));
-        for glob in &scope.globs {
-            let cond = self.when(m, glob.cond);
-            for way in self.follow(m, &glob.target, cond, None, at) {
-                match way.to {
-                    To::Module(t) if t != m => {
-                        for b in self.value(t, name, Some(at)) {
-                            if !self.sees(m, b.seen_by) {
-                                continue;
-                            }
-                            let cond = self.s.conds.and(way.cond, b.cond);
-                            let free = if matches!(b.to, To::Item(_, true)) { values } else { types };
-                            let cond = self.s.conds.and(cond, free);
-                            let seen_by = if glob.public { b.seen_by } else { Some(m) };
-                            self.merge(&mut out, Binding { cond, seen_by, glob: true, guess: b.guess || way.guess, ..b });
+        let has_globs = pieces.all.iter().any(|p| !p.source.scopes[p.scope].globs.is_empty());
+        for glob in if has_globs { self.value(m, GLOBS, ask) } else { Vec::new() } {
+            match glob.to {
+                To::Module(t) if self.may_have(t, name, ask.plain) => {
+                    for b in self.value(t, name, ask) {
+                        if !self.sees(m, b.seen_by) {
+                            continue;
                         }
+                        let cond = self.s.conds.and(glob.cond, b.cond);
+                        let free = if matches!(b.to, To::Item(_, true)) { values } else { types };
+                        let cond = self.s.conds.and(cond, free);
+                        let seen_by = glob.seen_by.or(b.seen_by);
+                        self.merge(&mut out, Binding { cond, seen_by, glob: true, guess: b.guess || glob.guess, ..b });
                     }
-                    To::Crate(..) | To::Unsure(_) | To::Open => {
-                        let cond = self.s.conds.and(way.cond, types);
-                        let seen_by = (!glob.public).then_some(m);
-                        self.merge(&mut out, Binding { to: To::Open, cond, seen_by, glob: true, guess: true });
-                    }
-                    _ => {}
                 }
+                To::Open => {
+                    let cond = self.s.conds.and(glob.cond, types);
+                    self.merge(&mut out, Binding { to: To::Open, cond, ..glob });
+                }
+                _ => {}
             }
         }
-        // `mod x;` có thể nằm trong macro mà ta không đọc được; file thì có đó.
-        if decls.is_empty()
-            && let Some(file) = self.usual_file(m, name)
-            && let Some(to) = self.file_child(m, &file, false, base)
-        {
-            self.merge(&mut out, Binding { to: To::Module(to), cond: base, seen_by: None, glob: false, guess: true });
+        let named = pieces.unread_names.get(name).copied().unwrap_or(NEVER);
+        let named = self.when(m, named);
+        let made = self.s.conds.or(made, named);
+        let made = self.s.conds.and(made, types);
+        let vague = |to: To, cond: Cond| Binding { to, cond, seen_by: None, glob: false, guess: true };
+        if made != NEVER {
+            self.merge(&mut out, vague(To::Made(true), made));
+        } else if pieces.words.may_make(name) {
+            self.merge(&mut out, vague(To::Made(false), base));
+        }
+        if open {
+            self.merge(&mut out, vague(To::Open, base));
+        }
+        // Tên không rõ từ đâu ra thì thường là module cùng tên ở gốc crate.
+        if made != NEVER || open {
+            let root = self.s.modules[m].root;
+            if root == m {
+                if let Some(to) = self.unlisted(m, name) {
+                    self.merge(&mut out, vague(To::Module(to), base));
+                }
+            } else {
+                for b in self.value(root, name, ask) {
+                    if matches!(b.to, To::Module(_)) {
+                        let cond = self.s.conds.and(base, b.cond);
+                        self.merge(&mut out, vague(b.to, cond));
+                    }
+                }
+            }
         }
         out
     }
 
     fn merge(&mut self, out: &mut Vec<Binding>, new: Binding) {
+        self.merge_up_to(MAX_WAYS, out, new);
+    }
+
+    fn merge_up_to(&mut self, limit: usize, out: &mut Vec<Binding>, new: Binding) {
         if new.cond == NEVER {
             return;
         }
         let same = |b: &&mut Binding| b.to == new.to && b.seen_by == new.seen_by && b.glob == new.glob && b.guess == new.guess;
         if let Some(old) = out.iter_mut().find(same) {
             old.cond = self.s.conds.or(old.cond, new.cond);
-        } else if out.len() < MAX_WAYS {
+        } else if out.len() < limit {
             out.push(new);
         }
     }
@@ -485,118 +1047,177 @@ impl Map<'_> {
 
     // ---- Đường dẫn ----
 
-    /// Đích của một câu `use` ở tầng module, khi đang giải ô `at`.
-    fn follow(&mut self, m: ModId, path: &UsePath, cond: Cond, own: Option<&str>, at: usize) -> Vec<Way> {
+    /// Đích của một đường dẫn viết ở tầng module.
+    fn follow(&mut self, m: ModId, path: &UsePath, cond: Cond, ask: Asking) -> Vec<Way> {
         let (first, rest) = path.path.split_once("::").unwrap_or((&path.path, ""));
-        let start = match self.fixed(m, path, first, cond) {
-            Some(way) => vec![way],
-            None => self.first_in_module(m, first, cond, true, own.map(|_| path), Some(at)),
+        let start = match self.fixed(m, path, first, cond, ask.line) {
+            Ok(way) => vec![way],
+            Err(from) => self.lookup(from, first, cond, Asking { own: ask.own.filter(|_| from == m), ..ask }),
         };
-        self.walk(start, rest, Some(at))
+        self.walk(start, rest, ask, false)
     }
 
-    /// Đoạn đầu có nghĩa cố định: `crate`, `self`, `super`, `::a`.
-    fn fixed(&mut self, m: ModId, path: &UsePath, first: &str, cond: Cond) -> Option<Way> {
+    /// Đoạn đầu có nghĩa cố định: `crate`, `self`, `super`, `::a`. Không thì trả về module
+    /// phải tra nó: edition 2015 tính `use a::b` và `::a::b` từ gốc crate.
+    fn fixed(&mut self, m: ModId, path: &UsePath, first: &str, cond: Cond, line: bool) -> Result<Way, ModId> {
+        let root = self.s.modules[m].root;
         let to = match first {
-            _ if path.external || path.rooted => return Some(self.external(m, first, cond)),
-            "crate" => self.s.modules[m].root,
+            _ if path.external => return Ok(self.external(m, first, cond)),
+            "crate" => root,
             "self" => m,
             "super" => self.s.modules[m].parent.unwrap_or(m),
-            _ => return None,
+            _ => {
+                let file = self.root_file(m);
+                return match (line || path.rooted) && self.r.edition_2015(&file) {
+                    true => Err(root),
+                    false if path.rooted => Ok(self.external(m, first, cond)),
+                    false => Err(m),
+                };
+            }
         };
-        Some(Way { to: To::Module(to), cond, guess: false })
+        Ok(Way { to: To::Module(to), cond, guess: false })
+    }
+
+    /// `extern crate a as name;` ở gốc crate thêm `name` vào mọi module.
+    fn renamed(&self, root: ModId, name: &str) -> Option<String> {
+        let source = &self.s.modules[root].source;
+        source.scopes[0].decls.get(name)?.iter().find_map(|d| match &d.what {
+            What::Use(p) if p.external => Some(p.path.clone()),
+            _ => None,
+        })
     }
 
     /// Crate mà mã trong `m` gọi là `name`.
     fn external(&mut self, m: ModId, name: &str, cond: Cond) -> Way {
         let root = self.s.modules[m].root;
+        let name = &self.renamed(root, name).unwrap_or_else(|| name.to_string());
+        let sure = |to: To, cond: Cond| Way { to, cond, guess: false };
         if name == "self" {
-            return Way { to: To::Module(root), cond, guess: false };
+            return sure(To::Module(root), cond);
         }
-        let file = self.s.modules[root].file.to_string();
+        let file = self.root_file(m);
         let lib = self.r.sibling(&file, name).and_then(|c| {
-            let roots = self.r.package_roots(super::dir_of(&c.src));
+            let roots = self.r.package_roots(dir_of(&c.src));
             roots.iter().find(|r| r.lib).map(|r| r.file.clone())
         });
         match lib {
-            Some(lib) if lib == file => Way { to: To::Module(root), cond, guess: false },
+            Some(lib) if *lib == *file => sure(To::Module(root), cond),
             Some(lib) => {
                 let to = self.root(&lib, true);
-                let cond = self.s.conds.and(cond, self.s.modules[to].cond);
-                Way { to: To::Module(to), cond, guess: false }
+                sure(To::Module(to), cond)
             }
-            None => Way { to: To::Crate(name.into(), Part::Whole), cond, guess: false },
+            None => sure(To::Crate(name.as_str().into(), Part::Whole), cond),
         }
     }
 
-    /// Đoạn đầu là một cái tên, tra trong module rồi tới các crate. `line`: đang đọc một
-    /// câu `use`, nơi tên từ glob không che được crate đã khai (rustc báo lỗi mơ hồ).
-    fn first_in_module(&mut self, m: ModId, name: &str, cond: Cond, line: bool, own: Option<&UsePath>, user: Option<usize>) -> Vec<Way> {
+    /// Các điều kiện mà `m` khai tên `name` bằng một thứ có thể đứng trước `::`.
+    fn covered(&mut self, m: ModId, name: &str, ask: Asking) -> Cond {
+        let pieces = self.pieces(m, ask.plain);
+        let mut covered = NEVER;
+        for piece in &pieces.all {
+            for decl in piece.source.scopes[piece.scope].decls.get(name).into_iter().flatten() {
+                // `use log::log;` tự đặt tên `log`: đoạn đầu vẫn là crate.
+                let itself = matches!(&decl.what, What::Use(p) if Some(p) == ask.own || !p.external && p.path.split("::").next() == Some(name));
+                let gone = decl.call.is_some_and(|c| piece.replaced.contains(&c) || piece.doubtful.contains(&c));
+                if !itself && !gone && !matches!(decl.what, What::Value) {
+                    let local = self.s.conds.and(piece.cond, decl.cond);
+                    let when = self.when(m, local);
+                    covered = self.s.conds.or(covered, when);
+                }
+            }
+        }
+        covered
+    }
+
+    /// Đoạn đầu là một cái tên: tra trong module, rồi tới các crate.
+    fn lookup(&mut self, m: ModId, name: &str, cond: Cond, ask: Asking) -> Vec<Way> {
         let root = self.s.modules[m].root;
-        let file = self.s.modules[root].file.to_string();
-        let known = self.r.names_crate(&file, name);
+        let file = self.root_file(m);
+        let known = self.r.names_crate(&file, name) || self.renamed(root, name).is_some();
+        let found = self.value(m, name, ask);
         let mut out = Vec::new();
         let mut taken = NEVER;
-        for b in self.value(m, name, user) {
-            if matches!(b.to, To::Item(_, true)) || line && b.glob && known {
+        let mut made = false;
+        let mut open = false;
+        let mut only_items = !found.is_empty();
+        for b in found {
+            only_items &= matches!(b.to, To::Item(..));
+            let item = matches!(b.to, To::Item(..)) && name.starts_with(char::is_lowercase);
+            if matches!(b.to, To::Item(_, true)) || ask.line && known && (b.glob || item || b.to.is_vague()) {
                 continue;
             }
             let cond = self.s.conds.and(cond, b.cond);
-            if cond != NEVER {
-                if !b.guess && b.to != To::Open {
-                    taken = self.s.conds.or(taken, b.cond);
-                }
-                out.push(Way { to: b.to, cond, guess: b.guess });
+            if cond == NEVER {
+                continue;
             }
-        }
-        // `use log::log;` tự đặt tên `log`: đoạn đầu vẫn là crate.
-        let module = &self.s.modules[m];
-        let source = Rc::clone(&module.source);
-        let mut covered = NEVER;
-        for decl in source.scopes[module.scope].decls.get(name).into_iter().flatten() {
-            let itself = matches!(&decl.what, What::Use(path) if Some(path) == own || path.path.split("::").next() == Some(name));
-            if !itself && !matches!(decl.what, What::Value) {
-                let when = self.when(m, decl.cond);
-                covered = self.s.conds.or(covered, when);
+            match b.to {
+                To::Open => open |= !ask.line,
+                To::Made(exact) => made |= exact || !known,
+                _ if !b.guess => taken = self.s.conds.or(taken, b.cond),
+                _ => {}
             }
+            out.push(Way { to: b.to, cond, guess: b.guess });
         }
-        if !line {
+        let mut covered = self.covered(m, name, ask);
+        // Hỏi từ ngoài thì mọi ô đã giải xong: biết tên này chỉ là hàm hay kiểu.
+        if ask.user.is_none() && only_items && (ask.line && known || out.is_empty()) {
+            covered = NEVER;
+        }
+        let globbed = covered == NEVER;
+        if !(ask.line && known) {
             covered = self.s.conds.or(covered, taken);
         }
         let rest = self.s.conds.not(covered);
         let rest = self.s.conds.and(cond, rest);
-        if rest != NEVER {
-            if known {
-                let sure = covered == NEVER || line || self.stands_in(covered, name);
-                let mut way = self.external(m, name, rest);
-                if !sure {
-                    way.to = To::Unsure(name.into());
-                }
-                out.push(way);
-            } else if covered == NEVER {
-                let mut way = self.external(m, name, rest);
-                way.guess = true;
-                out.push(way);
-            } else if line || self.stands_in(covered, name) {
-                out.push(Way { to: To::Unsure(name.into()), cond: rest, guess: false });
+        if rest == NEVER {
+            return out;
+        }
+        let unsure = Way { to: To::Unsure(name.into()), cond: rest, guess: false };
+        let outer = self.external(m, name, rest);
+        let real = out.iter().any(|w| !w.to.is_vague());
+        if known {
+            if ask.line || covered == NEVER || self.stands_in(covered, name) {
+                out.push(if made { unsure } else { outer });
+            } else if !globbed {
+                out.push(unsure);
+            } else if !self.off(rest, name) {
+                out.push(outer);
             }
+        } else if covered != NEVER {
+            if ask.line || self.stands_in(covered, name) {
+                out.push(unsure);
+            }
+        } else if made && !real {
+            out.push(unsure);
+        } else if open && !real {
+            let near = self.r.near_crate(&file, name);
+            out.push(if near { Way { guess: true, ..outer } } else { unsure });
+        } else if !real {
+            out.push(Way { guess: true, ..outer });
         }
         out
     }
 
     /// Tên có ở điều kiện `cond` là bản thay cho crate `name`: khi thử nghiệm, hay khi
     /// không bật feature của crate đó.
-    fn stands_in(&self, cond: Cond, name: &str) -> bool {
-        self.s.conds.mentions(cond, |key, value| match key {
-            "feature" => {
-                let feature = value.rsplit('\0').next().unwrap_or(value);
-                crate::scan::names_test(feature) || crate::scan::mentions(feature, name)
-            }
-            _ => crate::scan::names_test(key),
+    fn stands_in(&mut self, cond: Cond, name: &str) -> bool {
+        // Tên feature ghi kèm gói: `gói\0feature`.
+        fn feature(value: &str) -> &str {
+            value.rsplit('\0').next().unwrap_or(value)
+        }
+        self.s.conds.leans(cond, true, |key, value| names_test(if key == "feature" { feature(value) } else { key }))
+            || self.s.conds.leans(cond, false, |key, value| key == "feature" && crate::scan::mentions(feature(value), name))
+    }
+
+    /// Ở điều kiện `cond` thì feature của crate `name` tắt, nên không có crate đó.
+    fn off(&mut self, cond: Cond, name: &str) -> bool {
+        self.s.conds.without(cond, |key, value| {
+            key == "feature" && crate::scan::mentions(value.rsplit('\0').next().unwrap_or(value), name)
         })
     }
 
-    fn walk(&mut self, mut ways: Vec<Way>, rest: &str, user: Option<usize>) -> Vec<Way> {
+    /// Đi tiếp các đoạn `rest`. `report`: đây là đích để báo, không phải để đi tiếp.
+    fn walk(&mut self, mut ways: Vec<Way>, rest: &str, ask: Asking, report: bool) -> Vec<Way> {
         let mut segments = rest.split("::").filter(|s| !s.is_empty()).peekable();
         while let Some(segment) = segments.next() {
             let last = segments.peek().is_none();
@@ -608,7 +1229,7 @@ impl Map<'_> {
                         next.push(Way { to: To::Module(up), ..way });
                     }
                     To::Module(_) if segment == "self" => next.push(way),
-                    To::Module(m) => self.step(m, segment, last, &way, user, &mut next),
+                    To::Module(m) => self.step(m, segment, last, report && last, &way, ask, &mut next),
                     To::Crate(name, _) => {
                         let part = if segment.starts_with(char::is_uppercase) { Part::Upper } else { Part::Lower };
                         next.push(Way { to: To::Crate(name, part), ..way });
@@ -624,15 +1245,14 @@ impl Map<'_> {
         ways
     }
 
-    fn step(&mut self, m: ModId, segment: &str, last: bool, way: &Way, user: Option<usize>, next: &mut Vec<Way>) {
-        // Item mà module này đưa lại từ chỗ khác thì đích là chính module này; ở gốc crate
+    #[allow(clippy::too_many_arguments)]
+    fn step(&mut self, m: ModId, segment: &str, last: bool, report: bool, way: &Way, ask: Asking, next: &mut Vec<Way>) {
+        // Thứ mà module này đưa lại từ chỗ khác thì đích là chính module này; ở gốc crate
         // thì là nơi khai, không thì `lib.rs` thành chỗ rửa phụ thuộc.
         let root = self.s.modules[m].root;
         let front = self.s.modules[m].file != self.s.modules[root].file;
-        // Luôn kèm phỏng đoán này, để giá trị của các ô chỉ thêm chứ không bớt.
-        let missing = Way { to: To::Item(m, false), cond: way.cond, guess: true };
-        for b in self.value(m, segment, user) {
-            if !last && matches!(b.to, To::Item(_, true)) {
+        for b in self.value(m, segment, ask) {
+            if !last && matches!(b.to, To::Item(_, true)) || b.to.is_vague() {
                 continue;
             }
             let cond = self.s.conds.and(way.cond, b.cond);
@@ -640,18 +1260,23 @@ impl Map<'_> {
                 continue;
             }
             let to = match b.to {
-                To::Item(..) if front => To::Item(m, false),
-                To::Crate(_, Part::Upper) if front => To::Item(m, false),
+                To::Item(..) | To::Crate(_, Part::Upper) if front => To::Item(m, false),
                 To::Crate(_, Part::Lower) if front && last => To::Item(m, false),
-                To::Open => To::Item(m, false),
+                To::Module(t) if front && report && self.s.modules[t].parent != Some(m) => To::Item(m, false),
+                To::Crate(..) if front && report => To::Item(m, false),
                 to => to,
             };
             let new = Way { to, cond, guess: way.guess || b.guess };
-            if !next.iter().any(|w| w.to == new.to && w.cond == new.cond && w.guess == new.guess) {
+            if !next.contains(&new) {
                 next.push(new);
             }
         }
-        next.push(missing);
+        // Luôn kèm phỏng đoán này, để giá trị của các ô chỉ thêm chứ không bớt.
+        if let Some(to) = self.unlisted(m, segment) {
+            next.push(Way { to: To::Module(to), cond: way.cond, guess: true });
+        } else {
+            next.push(Way { to: To::Item(m, false), cond: way.cond, guess: true });
+        }
     }
 
     // ---- Phụ thuộc của một file ----
@@ -659,65 +1284,231 @@ impl Map<'_> {
     fn deps(&mut self, file: &str) -> Vec<RustDep> {
         let source = self.source(file);
         let modules = self.modules_of(file);
+        let env = Rc::new(Env { source: Rc::clone(&source), up: None });
         let mut out = Vec::new();
         let mut told: HashMap<String, Vec<Resolved>> = HashMap::new();
+        let mut aliases: HashMap<(usize, String), Vec<Resolved>> = HashMap::new();
         for used in [true, false] {
             for r in source.refs.iter().filter(|r| (r.written != Written::Direct) == used) {
                 let mut ways = Vec::new();
                 for &m in &modules {
-                    ways.extend(self.targets(m, &source, r));
+                    ways.extend(self.targets(m, &env, r));
                 }
-                let targets = self.settle(ways, file);
-                let spec = shown(&source, r);
-                let seen = told.entry(spec.trim_start_matches(':').to_string()).or_default();
-                if !used && targets.iter().all(|t| seen.contains(t)) {
-                    continue;
+                let mut targets = self.settle(ways, file);
+                let spec = shown(&env, r);
+                if !used {
+                    // Đi qua một tên mà câu `use` trong file đã nhập: câu đó đã nói tới đích.
+                    let known = self.through_use(&modules, &env, r, file, &mut aliases);
+                    let all = targets.len();
+                    targets.retain(|t| !known.contains(t));
+                    let seen = told.entry(spec.clone()).or_default();
+                    if targets.is_empty() && all > 0 || !targets.is_empty() && targets.iter().all(|t| seen.contains(t)) {
+                        continue;
+                    }
+                    seen.extend(targets.iter().cloned());
                 }
-                seen.extend(targets.iter().cloned());
-                out.push(RustDep { line: r.line, spec, targets });
+                out.push(RustDep { line: r.line, spec, targets, made: false });
             }
         }
+        self.glued(&modules, &env, file, &mut out);
         out.sort_by_key(|d| d.line);
         out
     }
 
-    /// Module viết lồng chứa phạm vi `scope`.
-    fn enclosing(&mut self, m: ModId, source: &RustFile, scope: usize) -> ModId {
-        let mut at = scope;
-        while !source.scopes[at].module {
-            at = source.scopes[at].outer.unwrap_or(0);
+    /// Các đích mà câu `use` đặt tên cho đoạn đầu của `r` đã báo.
+    fn through_use(
+        &mut self,
+        modules: &[ModId],
+        env: &Rc<Env>,
+        r: &PathRef,
+        file: &str,
+        known: &mut HashMap<(usize, String), Vec<Resolved>>,
+    ) -> Vec<Resolved> {
+        let first = r.target.path.split("::").next().unwrap_or("");
+        let mut at = Some(r.scope).filter(|_| !r.target.rooted);
+        while let Some(scope) = at {
+            let s = &env.source.scopes[scope];
+            if let Some(decls) = s.decls.get(first) {
+                let key = (scope, first.to_string());
+                if let Some(found) = known.get(&key) {
+                    return found.clone();
+                }
+                let mut ways = Vec::new();
+                for decl in decls {
+                    let What::Use(path) = &decl.what else { continue };
+                    for &m in modules {
+                        let use_line = PathRef { target: path.clone(), written: Written::Use, scope, cond: decl.cond, ..r.clone() };
+                        ways.extend(self.targets(m, env, &use_line));
+                    }
+                }
+                let found = self.settle(ways, file);
+                known.insert(key, found.clone());
+                return found;
+            }
+            at = s.outer.filter(|_| !s.module);
         }
-        match source.scopes[at].outer {
+        Vec::new()
+    }
+
+    /// Đường dẫn mà macro trong repo ghép từ tham số của lời gọi: `g!(redis)` với
+    /// `$n::open()` trong thân `g!`. Tham số nằm ở file này, nên đó là phụ thuộc của nó.
+    fn glued(&mut self, modules: &[ModId], env: &Rc<Env>, file: &str, out: &mut Vec<RustDep>) {
+        const MAX_MADE: usize = 4096;
+        let mut found: Vec<(usize, String, Vec<Way>)> = Vec::new();
+        let mut fuel = MACRO_FUEL;
+        let inside: Vec<usize> = (0..env.source.scopes.len()).filter(|s| env.source.scopes[*s].module).collect();
+        for &m in modules {
+            for &scope in &inside {
+                let at = self.enclosing(m, env, scope);
+                let pieces = self.pieces(at, false);
+                for made in &pieces.glued {
+                    let env = Rc::new(Env { source: Rc::clone(made), up: None });
+                    self.glued_in(at, &env, 1, &mut fuel, &mut found);
+                }
+                for call in &pieces.unread {
+                    self.unread_heads(at, env, call, &mut found);
+                }
+            }
+            for call in &env.source.calls {
+                self.glued_call(m, env, call, 0, &mut fuel, &mut found);
+            }
+            if found.len() > MAX_MADE {
+                break;
+            }
+        }
+        let mut at: HashMap<(usize, String), usize> = HashMap::new();
+        for (line, spec, ways) in found {
+            let targets = self.settle(ways, file);
+            let k = *at.entry((line, spec.clone())).or_insert_with(|| {
+                out.push(RustDep { line, spec, targets: Vec::new(), made: true });
+                out.len() - 1
+            });
+            for t in targets {
+                if !out[k].targets.contains(&t) {
+                    out[k].targets.push(t);
+                }
+            }
+        }
+    }
+
+    /// Mọi thứ mà một phần khai triển viết ra từ tham số.
+    fn glued_in(&mut self, m: ModId, env: &Rc<Env>, depth: usize, fuel: &mut usize, out: &mut Vec<(usize, String, Vec<Way>)>) {
+        // Sâu hơn thì rustc cũng từ chối (`recursion_limit`).
+        const MAX_DEEP: usize = 128;
+        for r in env.source.refs.iter().filter(|r| r.line > 0 && r.target.path.contains("::")) {
+            let ways = self.targets(m, env, r);
+            out.push((r.line, shown(env, r), ways));
+        }
+        for call in env.source.calls.iter().filter(|_| depth < MAX_DEEP) {
+            self.glued_call(m, env, call, depth, fuel, out);
+        }
+    }
+
+    fn glued_call(&mut self, m: ModId, env: &Rc<Env>, call: &Call, depth: usize, fuel: &mut usize, out: &mut Vec<(usize, String, Vec<Way>)>) {
+        let at = self.enclosing(m, env, call.scope);
+        let defs = self.defs_at(at, env, call);
+        if !defs.iter().any(|d| depth > 0 || d.def.glues()) {
+            return;
+        }
+        let toks = self.tokens(m, &env.source);
+        let args = arguments(&toks, call.open);
+        // Chỉ macro nhận một chữ của lời gọi mới ghép được gì từ nó.
+        if depth > 0 && args.iter().all(|t| t.line == 0) {
+            return;
+        }
+        for d in defs.iter().filter(|d| depth > 0 || d.def.glues()) {
+            let made = if args.len() > MAX_ARGS { None } else { self.read_expansion(at, d, args, fuel, true) };
+            match made {
+                Some(source) => {
+                    let env = Rc::new(Env { source, up: Some((Rc::clone(env), call.scope)) });
+                    self.glued_in(m, &env, depth + 1, fuel, out);
+                }
+                None => self.unread_heads(m, env, call, out),
+            }
+        }
+    }
+
+    /// Tham số của một lời gọi không khai triển được: chữ nào là crate đã khai thì không
+    /// biết macro có dùng nó không.
+    fn unread_heads(&mut self, m: ModId, env: &Rc<Env>, call: &Call, out: &mut Vec<(usize, String, Vec<Way>)>) {
+        const MAX_HEADS: usize = 256;
+        let toks = self.tokens(m, &env.source);
+        let args = arguments(&toks, call.open);
+        let mut heads: Vec<(&str, usize)> = Vec::new();
+        for (k, t) in args.iter().enumerate() {
+            let punct = |at: Option<usize>, c: char| at.and_then(|at| args.get(at)).is_some_and(|t| t.tok == Tok::Punct(c));
+            let Tok::Word(name) = &t.tok else { continue };
+            let bare = !name.contains("::") && name.starts_with(|c: char| c.is_lowercase() || c == '_');
+            let joined = punct(Some(k + 1), ':') && punct(Some(k + 2), ':');
+            // `#[serde(…)]`.
+            let attribute = punct(k.checked_sub(1), '[') && punct(k.checked_sub(2), '#');
+            // `self.redis`; `a..redis` thì không phải.
+            let field = punct(k.checked_sub(1), '.') && !punct(k.checked_sub(2), '.');
+            if bare && !joined && !attribute && !field && t.line > 0 && heads.len() < MAX_HEADS && heads.iter().all(|h| h.0 != name) {
+                heads.push((name, t.line));
+            }
+        }
+        let file = self.root_file(m);
+        for (name, line) in heads {
+            if matches!(name, "std" | "core" | "alloc" | "proc_macro" | "test") || !self.r.names_crate(&file, name) {
+                continue;
+            }
+            let target = UsePath { path: name.to_string(), rooted: false, external: false };
+            let r = PathRef { target, name: None, written: Written::Direct, line, scope: call.scope, cond: call.cond };
+            if self.targets(m, env, &r).iter().any(|w| !w.guess && matches!(w.to, To::Crate(..))) {
+                let unsure = Way { to: To::Unsure(name.into()), cond: ALWAYS, guess: false };
+                out.push((line, format!("::{name}"), vec![unsure]));
+            }
+        }
+    }
+
+    /// Module viết lồng chứa phạm vi `scope`.
+    fn enclosing(&mut self, m: ModId, env: &Rc<Env>, scope: usize) -> ModId {
+        let mut at = scope;
+        while !env.source.scopes[at].module {
+            match env.source.scopes[at].outer {
+                Some(outer) => at = outer,
+                None => {
+                    let Some((up, scope)) = &env.up else { return m };
+                    return self.enclosing(m, up, *scope);
+                }
+            }
+        }
+        match env.source.scopes[at].outer {
             Some(outer) => {
-                let parent = self.enclosing(m, source, outer);
-                self.inline(parent, at)
+                let parent = self.enclosing(m, env, outer);
+                self.inline(parent, &env.source, at, ALWAYS)
             }
             None => m,
         }
     }
 
-    fn targets(&mut self, m: ModId, source: &RustFile, r: &PathRef) -> Vec<Way> {
-        let inside = self.enclosing(m, source, r.scope);
+    fn targets(&mut self, m: ModId, env: &Rc<Env>, r: &PathRef) -> Vec<Way> {
+        let inside = self.enclosing(m, env, r.scope);
         let base = self.s.modules[m].cond;
         let cond = self.when(m, r.cond);
         // Câu `use` ở nhánh không bao giờ có vẫn được báo.
         let cond = if cond == NEVER { base } else { cond };
-        self.path(inside, source, r.scope, &r.target, cond, r.written != Written::Direct, 0)
+        let line = r.written != Written::Direct;
+        self.path(inside, env, r.scope, &r.target, cond, line, true, 0)
     }
 
     /// Đích của một đường dẫn viết ở phạm vi `scope`, có thể nằm trong thân hàm.
-    fn path(&mut self, m: ModId, source: &RustFile, scope: usize, path: &UsePath, cond: Cond, line: bool, depth: usize) -> Vec<Way> {
+    #[allow(clippy::too_many_arguments)]
+    fn path(&mut self, m: ModId, env: &Rc<Env>, scope: usize, path: &UsePath, cond: Cond, line: bool, report: bool, depth: usize) -> Vec<Way> {
         const MAX_CHAIN: usize = 16;
         let (first, rest) = path.path.split_once("::").unwrap_or((&path.path, ""));
-        if let Some(way) = self.fixed(m, path, first, cond) {
-            return self.walk(vec![way], rest, None);
-        }
+        let ask = Asking { line, own: line.then_some(path), ..OUTSIDE };
+        let from = match self.fixed(m, path, first, cond, line) {
+            Ok(way) => return self.walk(vec![way], rest, ask, report),
+            Err(from) => from,
+        };
         let mut out = Vec::new();
         let mut cond = cond;
-        let mut at = scope;
-        while !source.scopes[at].module && depth < MAX_CHAIN && cond != NEVER {
-            let block = &source.scopes[at];
-            let outer = block.outer.unwrap_or(0);
+        let mut at = Some((Rc::clone(env), scope)).filter(|_| from == m && depth < MAX_CHAIN);
+        while let Some((env, scope)) = at.filter(|(env, scope)| !env.source.scopes[*scope].module && cond != NEVER) {
+            let outer = outward(&env, scope);
+            let block = &env.source.scopes[scope];
             let mut covered = NEVER;
             for decl in block.decls.get(first).into_iter().flatten() {
                 let when = self.s.conds.and(cond, decl.cond);
@@ -727,13 +1518,14 @@ impl Map<'_> {
                 }
                 covered = self.s.conds.or(covered, decl.cond);
                 match &decl.what {
-                    // `use log::log;` tự đặt tên `log`: đoạn đầu tra ở ngoài khối.
                     What::Use(p) => {
-                        let from = if p.path.split("::").next() == Some(first) { outer } else { at };
-                        out.extend(self.path(m, source, from, p, when, true, depth + 1));
+                        // `use log::log;` tự đặt tên `log`: đoạn đầu tra ở ngoài khối.
+                        let from = if p.path.split("::").next() == Some(first) { outer.clone() } else { Some((Rc::clone(&env), scope)) };
+                        let Some((env, scope)) = from else { continue };
+                        out.extend(self.path(m, &env, scope, p, when, true, false, depth + 1));
                     }
                     What::Inline(scope) => {
-                        let to = self.inline(m, *scope);
+                        let to = self.inline(m, &env.source, *scope, ALWAYS);
                         out.push(Way { to: To::Module(to), cond: when, guess: false });
                     }
                     _ => out.push(Way { to: To::Item(m, false), cond: when, guess: false }),
@@ -741,12 +1533,13 @@ impl Map<'_> {
             }
             for glob in &block.globs {
                 let when = self.s.conds.and(cond, glob.cond);
-                for way in self.path(m, source, outer, &glob.target, when, true, depth + 1) {
+                let Some((env, scope)) = &outer else { continue };
+                for way in self.path(m, env, *scope, &glob.target, when, true, false, depth + 1) {
                     match way.to {
                         To::Module(t) => {
-                            for b in self.value(t, first, None) {
+                            for b in self.value(t, first, OUTSIDE) {
                                 let when = self.s.conds.and(way.cond, b.cond);
-                                if when != NEVER && self.sees(m, b.seen_by) && !matches!(b.to, To::Item(_, true)) {
+                                if when != NEVER && self.sees(m, b.seen_by) && !matches!(b.to, To::Item(_, true)) && !b.to.is_vague() {
                                     if !b.guess {
                                         covered = self.s.conds.or(covered, b.cond);
                                     }
@@ -754,7 +1547,7 @@ impl Map<'_> {
                                 }
                             }
                         }
-                        To::Crate(..) | To::Unsure(_) => out.push(Way { to: To::Open, cond: way.cond, guess: true }),
+                        To::Crate(..) | To::Unsure(_) if !line => out.push(Way { to: To::Open, cond: way.cond, guess: true }),
                         _ => {}
                     }
                 }
@@ -764,27 +1557,17 @@ impl Map<'_> {
             at = outer;
         }
         if cond != NEVER {
-            let own = line.then_some(path);
-            out.extend(self.first_in_module(m, first, cond, line, own, None));
+            let open = out.iter().any(|w| w.to == To::Open);
+            let mut found = self.lookup(from, first, cond, ask);
+            if open && found.iter().all(|w| w.guess) {
+                let file = self.root_file(m);
+                if !self.r.near_crate(&file, first) {
+                    found = vec![Way { to: To::Unsure(first.into()), cond, guess: false }];
+                }
+            }
+            out.extend(found);
         }
-        self.name_unsure(m, first, &mut out);
-        self.walk(out, rest, None)
-    }
-
-    /// Tên có thể tới từ một glob không đọc được: chỉ là crate khi `Cargo.toml` khai một
-    /// gói tên gần giống.
-    fn name_unsure(&mut self, m: ModId, first: &str, ways: &mut Vec<Way>) {
-        if !ways.iter().any(|w| w.to == To::Open) {
-            return;
-        }
-        ways.retain(|w| w.to != To::Open);
-        let file = self.s.modules[self.s.modules[m].root].file.to_string();
-        if self.r.near_crate(&file, first) {
-            return;
-        }
-        for way in ways.iter_mut().filter(|w| w.guess && matches!(w.to, To::Crate(..))) {
-            way.to = To::Unsure(first.into());
-        }
+        self.walk(out, rest, ask, report)
     }
 
     /// Các đích cuối cùng của một đường dẫn, gộp từ mọi module của file.
@@ -799,7 +1582,7 @@ impl Map<'_> {
                 },
                 To::Crate(name, _) => Resolved::Package(name.to_string()),
                 To::Unsure(name) => Resolved::Uncertain(name.to_string()),
-                To::Open => continue,
+                To::Open | To::Made(_) => continue,
             };
             if !out.contains(&found) {
                 out.push(found);
@@ -809,28 +1592,46 @@ impl Map<'_> {
     }
 }
 
+/// Phạm vi ngay ngoài `scope`, qua cả chỗ gọi macro.
+fn outward(env: &Rc<Env>, scope: usize) -> Option<(Rc<Env>, usize)> {
+    match env.source.scopes[scope].outer {
+        Some(outer) => Some((Rc::clone(env), outer)),
+        None => env.up.clone(),
+    }
+}
+
+/// Phần trong ngoặc mở ở `open`.
+fn arguments(toks: &[Token], open: usize) -> &[Token] {
+    let end = crate::scan::group_end(toks, open).unwrap_or(toks.len());
+    toks.get(open + 1..end.saturating_sub(1)).unwrap_or_default()
+}
+
 /// Đường dẫn để in ra: tên nhập bằng `use` trong cùng file thì thay bằng đường dẫn đã
 /// nhập, tên crate thì có `::` dẫn đầu.
-fn shown(source: &RustFile, r: &PathRef) -> String {
-    const MAX_SEGMENTS: usize = 64;
-    let inline = |scope: usize| -> Vec<&str> { source.scopes[scope].inline.iter().map(String::as_str).collect() };
-    let written = crate::scan::from_file_module(&r.target.path, &inline(r.scope));
+fn shown(env: &Rc<Env>, r: &PathRef) -> String {
+    const MAX_STEPS: usize = 256;
+    let from_file = |path: &str, env: &Env, scope: usize| {
+        let inline: Vec<&str> = env.source.scopes[scope].inline.iter().map(String::as_str).collect();
+        from_file_module(path, &inline)
+    };
+    let written = from_file(&r.target.path, env, r.scope);
     let (first, rest) = written.split_once("::").unwrap_or((&written, ""));
     if r.written != Written::Direct || matches!(first, "crate" | "self" | "super") {
         return written;
     }
-    let mut at = Some(r.scope).filter(|_| !r.target.rooted);
-    let mut seen = HashSet::new();
-    while let Some(scope) = at.filter(|s| seen.len() < MAX_SEGMENTS && seen.insert(*s)) {
-        for decl in source.scopes[scope].decls.get(first).into_iter().flatten() {
+    let mut at = Some((Rc::clone(env), r.scope)).filter(|_| !r.target.rooted);
+    for _ in 0..MAX_STEPS {
+        let Some((env, scope)) = at else { break };
+        let s = &env.source.scopes[scope];
+        for decl in s.decls.get(first).into_iter().flatten() {
             let path = match &decl.what {
-                What::Use(path) => crate::scan::from_file_module(&path.path, &inline(scope)),
-                What::Inline(_) | What::File { .. } => crate::scan::from_file_module(&format!("self::{first}"), &inline(scope)),
+                What::Use(path) => from_file(&path.path, &env, scope),
+                What::Inline(_) | What::File { .. } => from_file(&format!("self::{first}"), &env, scope),
                 _ => continue,
             };
             return format!("{path}::{rest}");
         }
-        at = source.scopes[scope].outer.filter(|_| !source.scopes[scope].module);
+        at = if s.module { None } else { outward(&env, scope) };
     }
     format!("::{written}")
 }

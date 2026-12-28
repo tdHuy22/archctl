@@ -676,12 +676,13 @@ pub fn rust_module_names(src: &str) -> ModuleNames {
     rustlang::module_names(&lexer::lex(src, &Lang::Rust.config()))
 }
 
-/// Một file Rust, đọc thành phạm vi và đường dẫn.
-pub(crate) fn rust_file(src: &str, package: &str, conds: &mut rustcfg::Conds) -> rustitems::RustFile {
-    let toks = lexer::lex(src, &Lang::Rust.config());
-    rustitems::read(&rustlang::join_paths(&toks), package, conds)
+/// Token của một file Rust, đường dẫn viết rời thì đã ghép.
+pub(crate) fn rust_tokens(src: &str) -> Vec<lexer::Token> {
+    rustlang::join_paths(&lexer::lex(src, &Lang::Rust.config())).into_owned()
 }
 
+pub(crate) use rustlang::join_paths;
+pub(crate) use rustmacro::group_end;
 pub(crate) use rustlang::{from_file_module, names_test};
 
 pub fn imports_for(path: &str, src: &str) -> Option<(Lang, Vec<Import>)> {
