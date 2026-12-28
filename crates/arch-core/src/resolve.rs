@@ -220,6 +220,8 @@ pub struct Resolver {
     /// File → các `mod` có `#[path]` trỏ tới nó: `(file viết, module)`. Xem
     /// [`Resolver::mounted_twice`].
     path_sites: OnceCell<Option<PathSites>>,
+    /// File → các tên mà nó viết `mod tên;`.
+    declared: RefCell<HashMap<String, HashSet<String>>>,
     /// Xem [`Resolver::alternatives`].
     alternatives: RefCell<HashMap<String, Rc<Alternatives>>>,
     is_file: RefCell<HashMap<String, bool>>,
@@ -556,6 +558,7 @@ impl Resolver {
             root_items: RefCell::new(HashMap::new()),
             presence: RefCell::new(HashMap::new()),
             path_sites: OnceCell::new(),
+            declared: RefCell::new(HashMap::new()),
             alternatives: RefCell::new(HashMap::new()),
             is_file: RefCell::new(HashMap::new()),
             is_dir: RefCell::new(HashMap::new()),
@@ -869,7 +872,7 @@ impl Resolver {
     fn known_terms(&self, file: &str) -> Terms {
         let terms = self.presence(file).terms.clone();
         let Some(root) = self.crate_root(file).filter(|_| !terms.is_empty()) else { return terms };
-        let several = self.package_roots(dir_of(&root.dir)).iter().filter(|r| r.dir == root.dir).count() > 1;
+        let several = self.package_roots(&self.package_dir(file)).iter().filter(|r| r.dir == root.dir).count() > 1;
         // Thư viện mà binary cùng gói gọi có cùng `feature`, nhưng không có `test`.
         if several { crate::scan::without_test(&terms) } else { terms }
     }
@@ -877,9 +880,15 @@ impl Resolver {
     /// Người đọc đường dẫn `name::…` viết trong `importer`: [`OUTSIDE`] khi `name` là thư
     /// viện của chính gói đó, vì lúc ấy `importer` thuộc một crate khác trong gói.
     fn viewer<'a>(&self, importer: &'a str, name: &str) -> &'a str {
-        let own = self.crate_root(importer).map(|r| r.dir);
-        let outside = own.is_some() && self.sibling(importer, name).is_some_and(|c| Some(&c.src) == own.as_ref());
-        if outside { OUTSIDE } else { importer }
+        let Some(root) = self.crate_root(importer) else { return importer };
+        if self.sibling(importer, name).is_none_or(|c| c.src != root.dir) {
+            return importer;
+        }
+        // `extern crate self as app;`.
+        let itself = root.file.is_some_and(|f| {
+            self.module_names_of(&f).modules.get("self").is_some_and(|m| m.names.contains_key(name))
+        });
+        if itself { importer } else { OUTSIDE }
     }
 
     /// Các file khác mà `import` tới được khi trên đường đi có một `mod` đặt bằng
@@ -2575,7 +2584,7 @@ impl Resolver {
                     let src = c.src.clone();
                     let viewer = if viewer == importer { self.viewer(importer, other) } else { viewer };
                     parts.remove(0);
-                    let lib = self.package_roots(dir_of(&src)).iter().find(|r| r.lib && r.dir == src).map(|r| r.file.clone());
+                    let lib = self.package_roots(&self.package_dir(&format!("{src}/lib.rs"))).iter().find(|r| r.lib && r.dir == src).map(|r| r.file.clone());
                     return match self.rust_module(viewer, &src, &parts, None, depth, at(lib.as_deref())) {
                         Some(found) => found,
                         // Crate anh em có thật nhưng không lần ra module: đích
@@ -2724,6 +2733,29 @@ impl Resolver {
         }
     }
 
+    /// `file` có viết `mod name;` không: thân ở file khác, không phải `mod name { … }`,
+    /// chú thích hay chuỗi.
+    fn declares(&self, file: &str, name: &str) -> bool {
+        if !self.mods_of(file).names.contains(name) {
+            return false;
+        }
+        if let Some(found) = self.declared.borrow().get(file) {
+            return found.contains(name);
+        }
+        let text = crate::read_config(&self.root.join(file)).unwrap_or_default();
+        let toks = Lang::Rust.tokens(&text);
+        let found: HashSet<String> = toks
+            .windows(3)
+            .filter_map(|t| match (&t[0].tok, &t[1].tok, &t[2].tok) {
+                (Tok::Word(word), Tok::Word(name), Tok::Punct(';')) if word == "mod" => Some(name.trim_start_matches("r#").to_string()),
+                _ => None,
+            })
+            .collect();
+        let has = found.contains(name);
+        self.declared.borrow_mut().insert(file.to_string(), found);
+        has
+    }
+
     fn mods_of(&self, file: &str) -> Rc<FileMods> {
         if let Some(found) = self.file_mods.borrow().get(file) {
             return Rc::clone(found);
@@ -2797,7 +2829,7 @@ impl Resolver {
         }
         let own = module_dir(file);
         let (up, stem) = own.rsplit_once('/').unwrap_or(("", &own));
-        let declares = |f: &str| f != file && self.mods_of(f).names.contains(stem);
+        let declares = |f: &str| f != file && self.declares(f, stem);
         if self.dir_module(up, Some(&root)).is_some_and(|parent| declares(&parent)) {
             return None;
         }
@@ -2911,10 +2943,10 @@ impl Resolver {
         let root = self.crate_root(file);
         let mut parents: Vec<String> = sites.plain.get(&(up.to_string(), stem.to_string())).cloned().unwrap_or_default();
         match root.filter(|r| r.dir == up) {
-            Some(r) => parents.extend(self.package_roots(dir_of(&r.dir)).iter().filter(|r| r.dir == up).map(|r| r.file.clone())),
+            Some(_) => parents.extend(self.package_roots(&self.package_dir(file)).iter().filter(|r| r.dir == up).map(|r| r.file.clone())),
             None => parents.extend(self.dir_module(up, None)),
         }
-        let declares = |f: &String| f != file && self.mods_of(f).names.contains(stem);
+        let declares = |f: &String| f != file && self.declares(f, stem);
         found.extend(parents.into_iter().filter(declares).map(|f| (f, format!("self::{stem}"))));
         Some(found.len())
     }
@@ -3183,8 +3215,7 @@ impl Resolver {
     }
 
     fn find_crate_root(&self, importer: &str) -> Option<CrateRoot> {
-        let pkg = self.crate_src(importer);
-        let pkg = pkg.strip_suffix("src").unwrap_or(&pkg).trim_end_matches('/').to_string();
+        let pkg = self.package_dir(importer);
         let at = |rel: &str| if pkg.is_empty() { rel.to_string() } else { format!("{pkg}/{rel}") };
 
         // `build.rs` là một crate, nhưng không sở hữu thư mục nào.
@@ -3344,6 +3375,12 @@ impl Resolver {
 
     /// Thư mục `src` của crate chứa file này. Đi ngược lên tìm `Cargo.toml` để
     /// workspace nhiều crate cũng đúng.
+    /// Thư mục có `Cargo.toml` gần `file` nhất.
+    fn package_dir(&self, file: &str) -> String {
+        let src = self.crate_src(file);
+        src.strip_suffix("src").unwrap_or(&src).trim_end_matches('/').to_string()
+    }
+
     fn crate_src(&self, importer: &str) -> String {
         let mut dir: Vec<&str> = dir_of(importer).split('/').filter(|s| !s.is_empty()).collect();
         loop {

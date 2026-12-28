@@ -2056,6 +2056,78 @@ fn rust_file_dat_o_nhieu_cho() {
     got.sort_unstable();
     assert_eq!(got, ["P", "Q"]);
 
+    // Gốc crate không nằm ngay dưới thư mục của gói.
+    let law = "component S at src/bin/x/shared.rs @human #accepted\n\
+               component P at src/bin/x/p.rs @human #accepted\n\
+               component Q at src/bin/x/q.rs @human #accepted\n\
+               component R at src/**, tests/** @human #accepted\n\
+               deny S -> P, Q @human #accepted\n";
+    let x = "mod p; mod q;\n#[cfg(unix)] use p as k;\n#[cfg(windows)] use q as k;\n#[cfg(unix)] mod shared;\n";
+    let at = |dir: &str| format!("#[path = \"{dir}shared.rs\"] mod shared;\n#[path = \"{dir}p.rs\"] mod p;\n#[path = \"{dir}q.rs\"] mod q;\n");
+    for (other, text) in [
+        ("src/bin/y/main.rs", at("../x/")),
+        ("src/bin/y.rs", at("x/")),
+        ("tests/it.rs", at("../src/bin/x/")),
+    ] {
+        let files = [
+            ("Cargo.toml", TOML),
+            ("src/lib.rs", ""),
+            ("src/bin/x/main.rs", x),
+            ("src/bin/x/shared.rs", GO),
+            ("src/bin/x/p.rs", ""),
+            ("src/bin/x/q.rs", ""),
+            (other, text.as_str()),
+        ];
+        let (found, _) = kiem("rust-goc-sau", &files, law);
+        let mut got: Vec<_> = found.iter().map(|(_, to, _)| to.as_str()).collect();
+        got.sort_unstable();
+        assert_eq!(got, ["P", "Q"], "{other}");
+    }
+
+    // `mod ev { … }`, chú thích hay chuỗi ở file kia không phải là chỗ khai `ev.rs`.
+    let law = "component Ev at src/sys/ev.rs @human #accepted\n\
+               component Unix at src/sys/unix.rs @human #accepted\n\
+               component Win at src/sys/windows.rs @human #accepted\n\
+               component R at src/** @human #accepted\n\
+               deny Ev -> Unix, Win @human #accepted\n";
+    let lib = "#[cfg(unix)] #[path = \"sys/unix.rs\"] pub mod sys;\n#[cfg(windows)] #[path = \"sys/windows.rs\"] pub mod sys;\n";
+    let real = "pub struct Conn;\npub mod ev;\n";
+    for other in [
+        "pub struct Conn;\npub mod ev { use super::*; }\n",
+        "pub struct Conn;\n// mod ev;\n",
+        "pub struct Conn;\n/// has a mod ev for epoll\npub const X: &str = \"mod ev;\";\n",
+    ] {
+        for (unix, win, want) in [(real, other, "Unix"), (other, real, "Win")] {
+            for using in ["use crate::sys::Conn;\n", "use super::Conn;\n"] {
+                let files = [
+                    ("Cargo.toml", TOML),
+                    ("src/lib.rs", lib),
+                    ("src/sys/unix.rs", unix),
+                    ("src/sys/windows.rs", win),
+                    ("src/sys/ev.rs", using),
+                ];
+                let (found, _) = kiem("rust-mod-viet-long", &files, law);
+                let got: Vec<_> = found.iter().map(|(_, to, _)| to.as_str()).collect();
+                assert_eq!(got, [want], "{using}{unix}{win}");
+            }
+        }
+    }
+
+    // `extern crate self as app;`: `app` là chính crate này, nên có cả `cfg(test)`.
+    let law = "component U at src/u.rs @human #accepted\n\
+               component Real at src/real.rs @human #accepted\n\
+               component Mock at src/mock.rs @human #accepted\n\
+               component R at src/** @human #accepted\n\
+               deny U -> Real, Mock @human #accepted\n";
+    let lib = "extern crate self as app;\npub mod real; #[cfg(test)] pub mod mock;\n#[cfg(not(test))] pub use self::real as k;\n#[cfg(test)] pub use self::mock as k;\npub mod u;\n";
+    let using = ("src/u.rs", "use app::k;\npub fn go() { k::f() }\n");
+    let files = [("Cargo.toml", TOML), ("src/lib.rs", lib), using, ("src/real.rs", ""), ("src/mock.rs", "")];
+    let (found, _) = kiem("rust-chinh-no", &files, law);
+    let mut got: Vec<_> = found.iter().map(|(_, to, _)| to.as_str()).collect();
+    got.sort_unstable();
+    got.dedup();
+    assert_eq!(got, ["Mock", "Real"]);
+
     // Binary có `cfg(test)` của riêng nó; thư viện mà nó gọi thì không.
     let law = "component Main at src/main.rs, src/t.rs @human #accepted\n\
                component Mock at src/n/mock.rs, src/fake.rs @human #accepted\n\
