@@ -15,7 +15,7 @@ use std::rc::Rc;
 const MAX_SCOPES: usize = 64;
 /// Lời gọi macro dài hơn thế này thì không khai triển.
 pub const MAX_ARGS: usize = 4096;
-const MAX_MACRO_DEFS: usize = 16;
+const MAX_MACRO_DEFS: usize = 64;
 
 #[derive(Debug, Default)]
 pub struct RustFile {
@@ -232,6 +232,8 @@ enum Block {
     Rules,
     /// Một nhánh `cfg`.
     Arm,
+    /// `extern "C" { … }`: hàm khai trong đó là của module ngoài.
+    Extern,
     Other,
 }
 
@@ -397,6 +399,7 @@ impl Reader<'_> {
         let outer = self.open.last().map_or(Home::Module, |o| o.home);
         let home = match (kind, outer) {
             (Block::Module, _) => Home::Module,
+            (Block::Extern, outer) => outer,
             (Block::Macro | Block::CfgMacro, Home::Module) => Home::Macro(call),
             (Block::Macro | Block::CfgMacro | Block::Arm, Home::Macro(call)) => Home::Macro(call),
             _ => Home::Block,
@@ -481,6 +484,8 @@ impl Reader<'_> {
             if name.starts_with("cfg_") { Block::CfgMacro } else { Block::Macro }
         } else if i >= 3 && is_punct(toks, i - 2, '!') && next_word(toks, i - 3) == Some("macro_rules") {
             Block::Rules
+        } else if extern_block(toks, i).is_some() {
+            Block::Extern
         } else if arrow && inside == Block::CfgMacro
             || i >= 1 && next_word(toks, i - 1) == Some("else") && closed == Block::Arm
             || closes_attribute(toks, i)
@@ -508,10 +513,18 @@ impl Reader<'_> {
         let mut signature_depth = 0;
         // Điều kiện của item đang đọc, và độ sâu `{` ở chỗ khai nó.
         let mut item = (ALWAYS, 0);
+        // Số `[` đang mở: `;` trong `[u8; 4]` không kết thúc item.
+        let mut square = 0usize;
         let mut macro_end = 0;
         let mut i = 0;
         while i < toks.len() {
             let depth = self.open.len();
+            match toks[i].tok {
+                Tok::Punct('[') => square += 1,
+                Tok::Punct(']') => square = square.saturating_sub(1),
+                Tok::Punct('{' | '}') => square = 0,
+                _ => {}
+            }
             let word = match &toks[i].tok {
                 Tok::Punct('{') => {
                     let function = signature == Some(0) && !const_argument(toks, i);
@@ -528,6 +541,7 @@ impl Reader<'_> {
                         Block::Macro | Block::CfgMacro if next_word(toks, i - 2).is_some_and(wraps_test) => {
                             self.conds.atom("test", "")
                         }
+                        Block::Extern => extern_block(toks, i).map_or(ALWAYS, |at| self.condition(before_qualifiers(toks, at))),
                         _ => ALWAYS,
                     };
                     let cond = self.conds.and(cond, own);
@@ -563,7 +577,7 @@ impl Reader<'_> {
                         (Some(0), ';') => None,
                         (same, _) => same,
                     };
-                    if *c == ';' && item.1 == depth {
+                    if *c == ';' && square == 0 && item.1 == depth {
                         item = (ALWAYS, 0);
                     }
                     i += 1;
@@ -661,7 +675,9 @@ impl Reader<'_> {
                     i += 3;
                 }
                 _ => {
-                    if let Some(rooted) = path_start(toks, i, word) {
+                    // `::$krate::x` trong thân `macro_rules!`: chưa biết `$krate` là gì.
+                    let unknown = word.starts_with('$') && !word.starts_with("$crate");
+                    if let Some(rooted) = path_start(toks, i, word).filter(|_| !unknown) {
                         let mut cond = if item.1 == depth { self.conds.and(here, item.0) } else { here };
                         if i > 0 && is_punct(toks, i - 1, ']') {
                             let own = self.condition(i);
@@ -700,12 +716,14 @@ impl Reader<'_> {
             return;
         };
         self.out.scopes[home].open |= last == "include";
-        // Lời gọi lồng trong macro bọc ngoài cũng tính, trừ khi macro ngoài quá dài: mỗi
-        // lời gọi đọc hết phần của nó.
-        if i < *macro_end && *macro_end - i > MAX_ARGS / 4 || PLAIN.contains(&last) {
+        if PLAIN.contains(&last) {
             return;
         }
-        *macro_end = macro_names(self.toks, i + 2, &mut call.names).max(*macro_end);
+        // Mỗi lời gọi đọc hết phần của nó, nên lồng trong một macro quá dài thì khỏi đọc: các
+        // chữ đó đã tính cho macro bọc ngoài.
+        if i >= *macro_end || *macro_end - i <= MAX_ARGS / 4 {
+            *macro_end = macro_names(self.toks, i + 2, &mut call.names).max(*macro_end);
+        }
         let own = self.condition(i);
         call.cond = self.conds.and(here, own);
         if call.cond != NEVER {
@@ -761,20 +779,9 @@ impl Reader<'_> {
         let mut files = Vec::new();
         let mut rest = ALWAYS;
         for a in attributes(self.toks, i).into_iter().rev() {
-            let (cond, from) = match next_word(a, 0) {
-                Some("path") => (ALWAYS, 0),
-                Some("cfg_attr") if a.len() > 3 => {
-                    let parts = split_commas(&a[2..a.len() - 1]);
-                    let Some(first) = parts.first() else { continue };
-                    (self.conds.read(first, self.package), 2 + first.len())
-                }
-                _ => continue,
-            };
-            let file = (from..a.len()).find_map(|k| match a.get(k + 2).map(|t| &t.tok) {
-                Some(Tok::Str(file)) if next_word(a, k) == Some("path") && is_punct(a, k + 1, '=') => Some(file.clone()),
-                _ => None,
-            });
-            if let Some(file) = file {
+            let mut found = Vec::new();
+            self.path_attribute(a, ALWAYS, 0, &mut found);
+            for (file, cond) in found {
                 let when = self.conds.and(rest, cond);
                 files.push((file, when));
                 let not = self.conds.not(cond);
@@ -782,6 +789,24 @@ impl Reader<'_> {
             }
         }
         (files, rest)
+    }
+
+    /// `path = "…"`, hay `cfg_attr(…, path = "…")` lồng mấy tầng cũng được.
+    fn path_attribute(&mut self, a: &[Token], cond: Cond, depth: usize, out: &mut Vec<(String, Cond)>) {
+        const MAX_DEPTH: usize = 8;
+        match (next_word(a, 0), a.get(2).map(|t| &t.tok)) {
+            (Some("path"), Some(Tok::Str(file))) if is_punct(a, 1, '=') => out.push((file.clone(), cond)),
+            (Some("cfg_attr"), _) if a.len() > 3 && depth < MAX_DEPTH => {
+                let parts = split_commas(&a[2..a.len() - 1]);
+                let Some((first, rest)) = parts.split_first() else { return };
+                let own = self.conds.read(first, self.package);
+                let cond = self.conds.and(cond, own);
+                for part in rest {
+                    self.path_attribute(part, cond, depth + 1, out);
+                }
+            }
+            _ => {}
+        }
     }
 
     fn use_item(&mut self, i: usize, here: Cond) -> usize {
@@ -824,12 +849,15 @@ impl Reader<'_> {
     }
 }
 
+/// `{` ở `i` mở một khối `extern "C" { … }`: trả về chỗ chữ `extern`.
+fn extern_block(toks: &[Token], i: usize) -> Option<usize> {
+    let at = i.checked_sub(1)?;
+    let at = if matches!(toks[at].tok, Tok::Str(_)) { at.checked_sub(1)? } else { at };
+    (next_word(toks, at) == Some("extern")).then_some(at)
+}
+
 fn uses_macros(toks: &[Token], i: usize) -> bool {
-    attributes(toks, i).iter().any(|a| match next_word(a, 0) {
-        Some("macro_use") => true,
-        Some("cfg_attr") => a.iter().any(|t| matches!(&t.tok, Tok::Word(w) if w == "macro_use")),
-        _ => false,
-    })
+    has_attribute(toks, i, "macro_use")
 }
 
 #[cfg(test)]

@@ -324,11 +324,7 @@ fn matches(nodes: &[Node], args: &[Token], bound: &mut Bindings, fuel: &mut usiz
                 at = end;
             }
             Node::Var(name, kind) => {
-                let until = match nodes.get(k + 1) {
-                    Some(Node::Token(t)) => Some(&t.tok),
-                    _ => None,
-                };
-                let len = fragment(kind, &args[at..], until, fuel).filter(|n| *n <= args.len() - at)?;
+                let len = fragment(kind, &args[at..], &followers(&nodes[k + 1..]), fuel).filter(|n| *n <= args.len() - at)?;
                 spend(fuel, len)?;
                 bound.insert(name.clone(), Bound::One(args[at..at + len].into()));
                 at += len;
@@ -370,6 +366,27 @@ fn matches(nodes: &[Node], args: &[Token], bound: &mut Bindings, fuel: &mut usiz
     Some(at)
 }
 
+/// Các token có thể đứng ngay sau một mảnh: `$t:ty $(as $n:ident)? = …` thì là `as` và `=`.
+fn followers(nodes: &[Node]) -> Vec<&Tok> {
+    let mut out = Vec::new();
+    for node in nodes {
+        match node {
+            Node::Token(t) => out.push(&t.tok),
+            Node::Repeat(r) => {
+                if let Some(Node::Token(t)) = r.inner.first() {
+                    out.push(&t.tok);
+                }
+                if r.op != '+' {
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        break;
+    }
+    out
+}
+
 fn variables(nodes: &[Node]) -> Vec<&str> {
     let mut out = Vec::new();
     for node in nodes {
@@ -394,9 +411,9 @@ fn after(args: &[Token], i: usize, fuel: &mut usize) -> Option<usize> {
     Some(end.unwrap_or(i + 1))
 }
 
-/// Độ dài của mảnh loại `kind` ở đầu `args`. `until`: token đứng sau nó trong
-/// mẫu.
-fn fragment(kind: &str, args: &[Token], until: Option<&Tok>, fuel: &mut usize) -> Option<usize> {
+/// Độ dài của mảnh loại `kind` ở đầu `args`. `until`: các token có thể đứng sau nó
+/// theo mẫu.
+fn fragment(kind: &str, args: &[Token], until: &[&Tok], fuel: &mut usize) -> Option<usize> {
     let word = |i: usize| match args.get(i).map(|t| &t.tok) {
         Some(Tok::Word(w)) => Some(w.as_str()),
         _ => None,
@@ -409,7 +426,7 @@ fn fragment(kind: &str, args: &[Token], until: Option<&Tok>, fuel: &mut usize) -
             Some("pub") => 1,
             _ => 0,
         },
-        "ident" => word(0).map(|_| 1)?,
+        "ident" => word(0).filter(|w| *w != "_").map(|_| 1)?,
         "tt" => match args.first()?.tok {
             Tok::Punct('0'..='9') => literal(args)?,
             Tok::Punct(_) => operator(args).map_or_else(|| one(0), Some)?,
@@ -495,7 +512,7 @@ fn fragment(kind: &str, args: &[Token], until: Option<&Tok>, fuel: &mut usize) -
                     }
                 }
                 let arrow = punct(i, '=') && punct(i + 1, '>');
-                if arrow || punct(i, ',') || punct(i, ';') || i > 0 && Some(&t.tok) == until {
+                if arrow || punct(i, ',') || punct(i, ';') || i > 0 && until.contains(&&t.tok) {
                     break;
                 }
                 i = one(i)?;

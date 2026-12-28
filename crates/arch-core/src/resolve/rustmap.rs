@@ -96,6 +96,10 @@ struct Unless {
     outside: bool,
     /// Hàm, hằng cùng tên cũng tính là thấy.
     values: bool,
+    /// Chỉ xét những gì khai tại chỗ, không xét tên từ glob: `use a::net; use b::*;` thì `net`
+    /// của `b` bị che, trừ khi `a::net` chỉ là hàm hay macro. `Some(true)`: tên lấy từ gói
+    /// ngoài cũng tính là che.
+    written: Option<bool>,
 }
 
 /// Các phương trình đã lập, và nghiệm của chúng.
@@ -1380,6 +1384,10 @@ impl Map<'_> {
         let pieces = self.pieces(m, ask.plain);
         // Tên khai tại chỗ che tên từ glob; hàm không che module.
         let (mut types, mut values) = (NEVER, NEVER);
+        // Câu `use` thì chưa biết đưa vào module hay hàm.
+        let mut used = NEVER;
+        // `pub(crate) use crate::net;` đưa lại tên từ glob: chỉ còn ai thấy câu này mới thấy tên đó.
+        let mut again: Option<(Cond, Option<ModId>)> = None;
         let mut made = NEVER;
         let mut open = false;
         for piece in &pieces.all {
@@ -1394,11 +1402,18 @@ impl Map<'_> {
                 if cond == NEVER || doubtful && hidden {
                     continue;
                 }
+                let own = matches!(&decl.what, What::Use(p) if self.names_own(m, name, p));
+                if own && !doubtful {
+                    again = Some((cond, self.seen_by(m, &decl.seen)));
+                }
                 if doubtful {
                     made = self.s.conds.or(made, cond);
-                } else if !matches!(&decl.what, What::Use(p) if self.names_itself(m, name, p)) {
+                } else if own && hidden || !matches!(&decl.what, What::Use(p) if self.names_itself(m, name, p)) {
                     let covers = if matches!(decl.what, What::Value) { &mut values } else { &mut types };
                     *covers = self.s.conds.or(*covers, cond);
+                    if matches!(decl.what, What::Use(_)) {
+                        used = self.s.conds.or(used, cond);
+                    }
                 }
                 if hidden {
                     continue;
@@ -1439,7 +1454,7 @@ impl Map<'_> {
                     }
                     let beyond = !self.sees(m, Some(t));
                     if !self.may_have(t, key, beyond, ask.plain)
-                        || self.s.conds.and(glob.cond, types) == NEVER && self.s.conds.and(glob.cond, values) == NEVER
+                        || used == NEVER && self.s.conds.and(glob.cond, types) == NEVER && self.s.conds.and(glob.cond, values) == NEVER
                     {
                         continue;
                     }
@@ -1456,10 +1471,24 @@ impl Map<'_> {
                         if !self.sees(m, b.seen_by) || out.iter().any(known) {
                             continue;
                         }
-                        let cond = self.s.conds.and(glob.cond, b.cond);
+                        let whole = self.s.conds.and(glob.cond, b.cond);
+                        let seen_by = match again {
+                            Some((when, seen)) if self.s.conds.and(whole, when) == whole => self.narrower(seen, seen_by),
+                            _ => seen_by,
+                        };
                         let free = if matches!(b.to, To::Item(_, true)) { values } else { types };
-                        let cond = self.s.conds.and(cond, free);
-                        self.merge(out, Binding { to: b.to.clone(), cond, seen_by, glob: true, guess, unless, late });
+                        let cond = self.s.conds.and(whole, free);
+                        self.merge(out, Binding { to: b.to.clone(), cond, seen_by, glob: true, guess, unless: unless.clone(), late });
+                        if ask.late && unless.is_none() && !matches!(b.to, To::Item(..)) && !b.to.is_vague() {
+                            let cond = self.s.conds.and(whole, used);
+                            if cond != NEVER {
+                                // Ô mà điều kiện hỏi tới phải có, dù câu hỏi là từ ngoài `m`.
+                                self.value(m, name, false, ask);
+                                let crates = !self.called(m, name);
+                                let unless = Some(Unless { module: m, name: name.into(), outside: false, values: false, written: Some(crates) });
+                                self.merge(out, Binding { to: b.to.clone(), cond, seen_by, glob: true, guess, unless, late: true });
+                            }
+                        }
                     }
                 }
                 To::Open => {
@@ -1498,6 +1527,14 @@ impl Map<'_> {
                 }
             }
         }
+    }
+
+    /// File của `m` có gọi `name!` hay `name(…)` không. Không gọi thì câu `use gói::name` chỉ
+    /// còn nghĩa khi `name` là module: hàm hay macro nhập vào mà không gọi là nhập thừa.
+    fn called(&mut self, m: ModId, name: &str) -> bool {
+        let file = Rc::clone(&self.s.modules[m].file);
+        let code = self.tokens_of(&file);
+        code.toks.windows(2).any(|w| matches!(&w[0].tok, Tok::Word(x) if x == name) && matches!(w[1].tok, Tok::Punct('!' | '(')))
     }
 
     fn merge(&mut self, out: &mut Vec<Binding>, new: Binding) {
@@ -1567,12 +1604,41 @@ impl Map<'_> {
         }
     }
 
-    /// `use net::{self}`: đặt lại chính cái tên mà đoạn đầu của nó phải tra.
+    /// `use net::{self}`: đặt lại chính cái tên mà đoạn đầu của nó phải tra. Hay
+    /// `pub use crate::m::net;` viết ngay trong `m`: đưa lại một tên tới từ glob.
     fn names_itself(&self, m: ModId, name: &str, path: &UsePath) -> bool {
-        !path.external
+        self.names_own(m, name, path)
+            || !path.external
             && !path.rooted
             && path.path.split("::").next() == Some(name)
             && (self.s.modules[m].root == m || !self.r.edition_2015(&self.root_file(m)))
+    }
+
+    /// `path` là `crate::…::m::name`, `self::name` hay `super::m::name`, viết trong `m`.
+    fn names_own(&self, m: ModId, name: &str, path: &UsePath) -> bool {
+        let Some((parent, last)) = path.path.rsplit_once("::") else { return false };
+        if path.external || last != name {
+            return false;
+        }
+        let mut segments = parent.split("::").peekable();
+        let mut at = match segments.next() {
+            Some("crate") => self.s.modules[m].root,
+            Some("self") => m,
+            Some("super") => self.s.modules[m].parent.unwrap_or(m),
+            _ => return false,
+        };
+        while segments.next_if_eq(&"super").is_some() {
+            at = self.s.modules[at].parent.unwrap_or(at);
+        }
+        let mut below = m;
+        for segment in segments.collect::<Vec<_>>().into_iter().rev() {
+            let Module { name, parent: Some(up), .. } = &self.s.modules[below] else { return false };
+            if **name != *segment {
+                return false;
+            }
+            below = *up;
+        }
+        below == at
     }
 
     /// Như [`Self::value`]; hỏi từ ngoài thì đã giải xong, nên bỏ các đích chỉ tính khi
@@ -1581,10 +1647,10 @@ impl Map<'_> {
         let mut found = Rc::unwrap_or_clone(self.value(m, name, outside, ask));
         if ask.user.is_none() && found.iter().any(|b| b.unless.is_some()) {
             let gone: Vec<bool> = found.iter().map(|b| b.unless.as_ref().is_some_and(|u| self.filled(u, ask.plain, &mut Vec::new()))).collect();
-            if found.iter().zip(&gone).any(|(b, gone)| !gone && !b.to.is_vague()) {
-                let mut gone = gone.into_iter();
-                found.retain(|_| !gone.next().unwrap_or(false));
-            }
+            let other = found.iter().zip(&gone).any(|(b, gone)| !gone && !b.to.is_vague());
+            let mut gone = gone.into_iter();
+            // Đích phỏng đoán thì chỉ bỏ khi còn đích khác; tên bị che thì luôn bỏ.
+            found.retain(|b| !(gone.next().unwrap_or(false) && (other || b.unless.as_ref().is_some_and(|u| u.written.is_some()))));
         }
         found
     }
@@ -1601,6 +1667,7 @@ impl Map<'_> {
         table.entries[at].found.iter().any(|b| {
             !b.to.is_vague()
                 && (u.values || !matches!(b.to, To::Item(_, true)))
+                && u.written.is_none_or(|crates| !b.glob && (crates || !matches!(b.to, To::Crate(_, Part::Lower))))
                 && !b.unless.as_ref().is_some_and(|u| self.filled(u, plain, passed))
         })
     }
@@ -1711,6 +1778,7 @@ impl Map<'_> {
             for decl in piece.source.scopes[piece.scope].decls.get(name).into_iter().flatten() {
                 // `use log::log;` tự đặt tên `log`: đoạn đầu vẫn là crate.
                 let itself = matches!(&decl.what, What::Use(p) if Some(p) == ask.own || !p.external && p.path.split("::").next() == Some(name));
+                let itself = itself || matches!(&decl.what, What::Use(p) if self.names_own(m, name, p));
                 let gone = decl.call.is_some_and(|c| piece.doubtful.contains(&c));
                 if !itself && !gone && !matches!(decl.what, What::Value) {
                     let local = piece.written(decl.call, decl.cond, &mut self.s.conds);
@@ -1737,6 +1805,8 @@ impl Map<'_> {
         let mut open = false;
         let mut real = false;
         let solving = ask.user.is_some();
+        // Từ edition 2018, tên từ glob trùng tên crate trong câu `use` là mơ hồ, rustc từ chối.
+        let vies = ask.line && known && !self.r.edition_2015(&file);
         let mut only_items = !found.is_empty();
         // `use libc::*; use {termios as termios2, TCGETS as TCGETS2};`.
         let alone = ask.own.is_some_and(|p| !p.path.contains("::"));
@@ -1759,7 +1829,7 @@ impl Map<'_> {
                 To::Open => open |= !ask.line || alone,
                 To::Made(exact) => made |= exact || !known,
                 // rustc từ chối câu này vì mơ hồ: tính cả hai.
-                _ if ask.line && known && b.glob => {}
+                _ if vies && b.glob => {}
                 _ if !b.guess && settled => taken = self.s.conds.or(taken, b.cond),
                 _ => {}
             }
@@ -1784,7 +1854,7 @@ impl Map<'_> {
             covered = NEVER;
         }
         let globbed = covered == NEVER;
-        if !(ask.line && known) {
+        if !vies {
             covered = self.s.conds.or(covered, taken);
         }
         let rest = self.s.conds.not(covered);
@@ -1792,7 +1862,7 @@ impl Map<'_> {
         if rest == NEVER {
             return out;
         }
-        let unless = ask.user.map(|_| Unless { module: m, name: name.into(), outside: false, values: false });
+        let unless = ask.user.map(|_| Unless { module: m, name: name.into(), outside: false, values: false, written: None });
         let guess = |way: Way| Way { guess: true, unless: unless.clone(), ..way };
         let unsure = Way { late: solving, ..Way::sure(To::Unsure(name.into()), rest) };
         let alone = Way { unless: unless.clone(), ..unsure.clone() };
@@ -1938,7 +2008,7 @@ impl Map<'_> {
         if found && !solving || !ask.late {
             return;
         }
-        let unless = || Unless { module: m, name: segment.into(), outside, values: last };
+        let unless = || Unless { module: m, name: segment.into(), outside, values: last, written: None };
         let unless = way.unless.clone().or_else(|| solving.then(unless));
         let guess = way.guess || solving;
         let mut add = |to: To, cond: Cond| next.push(Way { to, cond, guess, unless: unless.clone(), late: solving });
@@ -2175,7 +2245,16 @@ impl Map<'_> {
             if opened.iter().any(|call| call.contains(&r.at)) {
                 continue;
             }
-            let ways = self.targets(m, env, r, false);
+            let mut ways = self.targets(m, env, r, false);
+            // `g!(e, X)` mà `e` là chính file này, còn `X` tới từ `use …::*` của nó.
+            let own = |map: &Self, w: &Way| matches!(w.to, To::Module(t) | To::Item(t, _) if map.s.modules[t].file == map.s.modules[m].file);
+            if !ways.is_empty() && ways.iter().all(|w| own(self, w)) {
+                let mut beyond = self.targets(m, env, r, true);
+                beyond.retain(|w| !own(self, w));
+                if !beyond.is_empty() {
+                    ways = beyond;
+                }
+            }
             out.push((if r.line > 0 { r.line } else { line }, shown(env, r), ways));
         }
     }
@@ -2331,13 +2410,25 @@ impl Map<'_> {
                 if when == NEVER || itself || matches!(decl.what, What::Value) {
                     continue;
                 }
-                covered = self.s.conds.or(covered, decl.cond);
+                if !matches!(decl.what, What::Use(_)) {
+                    covered = self.s.conds.or(covered, decl.cond);
+                }
                 match &decl.what {
                     What::Use(p) => {
                         // `use log::log;` tự đặt tên `log`: đoạn đầu tra ở ngoài khối.
                         let from = if p.path.split("::").next() == Some(first) { outer.clone() } else { Some((Rc::clone(&env), scope)) };
-                        let Some((env, scope)) = from else { continue };
-                        out.extend(self.path(m, &env, scope, p, when, Asking { line: true, ..OUTSIDE }, false, depth + 1));
+                        let mut ways = from.map_or_else(Vec::new, |(env, scope)| {
+                            self.path(m, &env, scope, p, when, Asking { line: true, ..OUTSIDE }, false, depth + 1)
+                        });
+                        // Hàm và macro không đứng trước `::` được.
+                        let some = !ways.is_empty();
+                        if !rest.is_empty() {
+                            ways.retain(|w| !matches!(w.to, To::Item(_, true)));
+                        }
+                        if !(some && ways.is_empty()) {
+                            covered = self.s.conds.or(covered, decl.cond);
+                        }
+                        out.extend(ways);
                     }
                     What::Inline(scope) => {
                         let to = self.inline(m, &env.source, *scope, ALWAYS);
@@ -2362,7 +2453,7 @@ impl Map<'_> {
                                 let when = self.s.conds.and(way.cond, b.cond);
                                 if when != NEVER && self.sees(m, b.seen_by) && !matches!(b.to, To::Item(_, true)) && !b.to.is_vague() {
                                     if !b.guess {
-                                        covered = self.s.conds.or(covered, b.cond);
+                                        covered = self.s.conds.or(covered, when);
                                     }
                                     out.push(Way { guess: b.guess, ..Way::sure(b.to, when) });
                                 }

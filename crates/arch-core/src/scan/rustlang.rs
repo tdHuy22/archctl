@@ -106,15 +106,19 @@ pub(super) fn closes_attribute(toks: &[Token], i: usize) -> bool {
     false
 }
 
+/// Kể cả khi nó nằm trong `cfg_attr(…, name)`.
 pub(super) fn has_attribute(toks: &[Token], i: usize, name: &str) -> bool {
-    attributes(toks, i).iter().any(|a| next_word(a, 0) == Some(name))
+    attributes(toks, i).iter().any(|a| match next_word(a, 0) {
+        Some("cfg_attr") => a.iter().any(|t| matches!(&t.tok, Tok::Word(w) if w == name)),
+        word => word == Some(name),
+    })
 }
 
 /// Phần trong ngoặc vuông của các `#[…]` đứng ngay trước item ở `i`.
 pub(super) fn attributes(toks: &[Token], i: usize) -> Vec<&[Token]> {
     /// Thuộc tính dài hơn thế này, hay nhiều hơn thế này, thì thôi.
-    const MAX_BACK: usize = 256;
-    const MAX_ATTRIBUTES: usize = 16;
+    const MAX_BACK: usize = 1024;
+    const MAX_ATTRIBUTES: usize = 64;
 
     let mut out = Vec::new();
     let mut end = i;
@@ -220,12 +224,12 @@ pub(super) fn macro_names(toks: &[Token], open: usize, out: &mut HashSet<String>
     i
 }
 
-/// Tên mà `fn`, `const`, `static` ở `i` khai.
+/// Tên mà `fn`, `const`, `static` (`static ref` của `lazy_static!`) ở `i` khai.
 pub(super) fn item_name<'a>(toks: &'a [Token], i: usize, word: &str) -> Option<&'a str> {
     let name = match word {
         "fn" => next_word(toks, i + 1)?,
         "const" | "static" => {
-            let at = i + 1 + usize::from(next_word(toks, i + 1) == Some("mut"));
+            let at = i + 1 + usize::from(matches!(next_word(toks, i + 1), Some("mut" | "ref")));
             next_word(toks, at).filter(|_| is_punct(toks, at + 1, ':'))?
         }
         _ => return None,
@@ -282,7 +286,26 @@ pub(super) fn path_start(toks: &[Token], i: usize, word: &str) -> Option<bool> {
         return None;
     }
     let crate_like = first.starts_with(|c: char| c.is_lowercase() || c == '_');
-    (crate_like && !PRIMITIVES.contains(&first) && !TOOLS.contains(&first)).then_some(false)
+    (crate_like && !PRIMITIVES.contains(&first) && !(TOOLS.contains(&first) && in_attribute(toks, i))).then_some(false)
+}
+
+/// Token ở `i` nằm trong `#[…]`: `#[allow(clippy::x)]`. Ngoài đó thì `clippy::x` là đường dẫn.
+fn in_attribute(toks: &[Token], i: usize) -> bool {
+    const MAX_BACK: usize = 1024;
+    let mut level = 0usize;
+    for at in (i.saturating_sub(MAX_BACK)..i).rev() {
+        match toks[at].tok {
+            Tok::Punct(']') => level += 1,
+            Tok::Punct('[') if level > 0 => level -= 1,
+            Tok::Punct('[') => {
+                let at = if at > 0 && is_punct(toks, at - 1, '!') { at - 1 } else { at };
+                return at > 0 && is_punct(toks, at - 1, '#');
+            }
+            Tok::Punct('{' | '}' | ';') => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Token ở `at` có phải `>` đóng một kiểu, chứ không phải `->`, `=>`, hay dấu

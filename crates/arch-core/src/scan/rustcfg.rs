@@ -211,6 +211,10 @@ impl Conds {
     }
 
     fn read_at(&mut self, toks: &[Token], package: &str, depth: usize) -> Cond {
+        let toks = match toks {
+            [all @ .., Token { tok: Tok::Punct(','), .. }] => all,
+            all => all,
+        };
         let word = match toks.first().map(|t| &t.tok) {
             Some(Tok::Word(w)) if depth < MAX_DEPTH => w.as_str(),
             _ => return ALWAYS,

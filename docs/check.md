@@ -395,6 +395,7 @@ chỗ như vậy. Luật đọc:
 | `redis_1::f()` với `redis_1 = { package = "redis" }` | `external` viết `redis` hay `redis_1` đều khớp, có `path` tới crate trong repo thì là crate đó; tên có `-` viết `-` hay `_` đều được |
 | `use r::X;` khi file gốc có `extern crate redis as r;` | crate `redis` |
 | `use net::X;` ở edition 2015 | tên `net` ở gốc crate (`mod`, `use`, glob, macro ở đó); không có thì crate `net` |
+| `net::x()` sau `use a::net;` và `use b::*;`, cả hai đều có `net` | module `b::net` khi `a::net` là hàm, hằng hay macro, vì rustc để chúng ở hai không gian tên; `a::net` là module thì nó che. Từ gói ngoài mà file có gọi `net!` hay `net(…)` thì không biết là gì: tính cả hai |
 | `pub(in crate::a)`, `u32::MAX`, `#[rustfmt::skip]` | không phải phụ thuộc |
 
 Mã chỉ xét ở nơi nó có mặt: file đặt ở
@@ -664,6 +665,13 @@ cảnh báo: mọi import tuyệt đối thành gói bên thứ ba.
 - **Rust: macro của gói ngoài.** archctl không có định nghĩa của nó, nên thứ nó sinh ra
   chỉ được nói là không chắc (`⚠`), theo các quy tắc ở [mục Macro](#đường-dẫn-viết-thẳng-không-qua-use).
   `include!` một file do `build.rs` sinh ra cũng vậy.
+- **Rust: trần của macro chỉ báo cho tên gói.** Lời gọi quá trần mà nhận tên một *module
+  trong repo* thì không có `⚠`.
+- **Rust: vài chỗ hiếm còn sót im lặng.** Thuộc tính dài hơn 1.024 token hay hơn 64 cái
+  trước một item; hơn 64 bản `cfg` của một macro; `#[cfg_attr(…, path = "thư-mục")]` trên
+  `mod x { … }` có thân, khi điều kiện không bật; `struct` viết thường trùng tên crate, tới
+  qua nhiều tầng glob. Hết trần 50 triệu bước của cả repo thì `check` cả repo in `⚠` ở nơi
+  mà `check <file>` còn báo được đích.
 - **Rust: `#[path = "…"]`** tuyệt đối hay ra ngoài repo thì dừng ở file khai nó.
 - **Rust: một tên trỏ nhiều nơi theo `cfg` thì tính hết.** Với `#[cfg(unix)] use
   crate::sys as k; #[cfg(windows)] use ::winapi as k;`, `k::x::f()` là phụ thuộc tới cả
