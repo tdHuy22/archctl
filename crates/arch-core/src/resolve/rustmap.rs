@@ -1656,7 +1656,7 @@ impl Map<'_> {
         known: &mut HashMap<(usize, String), Vec<Resolved>>,
     ) -> Vec<Resolved> {
         let first = r.target.path.split("::").next().unwrap_or("");
-        let mut at = Some(r.scope).filter(|_| !r.target.rooted);
+        let mut at = (!r.target.rooted).then_some(r.scope);
         while let Some(scope) = at {
             let s = &env.source.scopes[scope];
             if let Some(decls) = s.decls.get(first) {
@@ -1879,7 +1879,7 @@ impl Map<'_> {
         };
         let mut out = Vec::new();
         let mut cond = cond;
-        let mut at = Some((Rc::clone(env), scope)).filter(|_| from == m && depth < MAX_CHAIN);
+        let mut at = (from == m && depth < MAX_CHAIN).then(|| (Rc::clone(env), scope));
         while let Some((env, scope)) = at.filter(|(env, scope)| !env.source.scopes[*scope].module && cond != NEVER) {
             let outer = outward(&env, scope);
             let block = &env.source.scopes[scope];

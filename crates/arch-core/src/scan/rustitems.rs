@@ -137,13 +137,31 @@ enum Block {
     Other,
 }
 
+/// Một `{` đang mở. Mọi thứ tính từ khối ngoài lúc mở, vì mã đối kháng lồng hàng vạn tầng.
+#[derive(Clone, Copy)]
+struct Open {
+    scope: usize,
+    kind: Block,
+    /// Nơi nhận tên khai ở đây; xem [`Reader::home`].
+    home: Home,
+}
+
+#[derive(Clone, Copy)]
+enum Home {
+    /// Ngay trong module.
+    Module,
+    /// Trong lời gọi macro ngoài cùng của module, cùng chỉ số của nó.
+    Macro(Option<usize>),
+    /// Trong thân hàm hay khối khác: chỉ khối đó thấy.
+    Block,
+}
+
 struct Reader<'a> {
     toks: &'a [Token],
     conds: &'a mut Conds,
     package: &'a str,
     out: RustFile,
-    /// Phạm vi đang mở, loại, và lời gọi macro bọc ngoài, theo từng `{`.
-    open: Vec<(usize, Block, Option<usize>)>,
+    open: Vec<Open>,
     /// Điều kiện của các nhánh trước trong cùng chuỗi `if … else if …`, theo phạm vi.
     passed: HashMap<usize, Cond>,
 }
@@ -161,7 +179,7 @@ impl RustFile {
         if r.written != Written::Direct || matches!(first, "crate" | "self" | "super") {
             return written;
         }
-        let mut at = Some(r.scope).filter(|_| !r.target.rooted);
+        let mut at = (!r.target.rooted).then_some(r.scope);
         while let Some(scope) = at {
             let s = &self.scopes[scope];
             let decls = s.decls.get(first).map_or(&[][..], Vec::as_slice);
@@ -222,8 +240,8 @@ pub fn read(toks: &[Token], package: &str, conds: &mut Conds, block: bool) -> Ru
     let root = Scope { module: !block, cond: ALWAYS, ..Scope::default() };
     let out = RustFile { scopes: vec![root], ..RustFile::default() };
     let kind = if block { Block::Function } else { Block::Module };
-    let mut reader =
-        Reader { toks, conds, package, out, open: vec![(0, kind, None)], passed: HashMap::new() };
+    let home = if block { Home::Block } else { Home::Module };
+    let mut reader = Reader { toks, conds, package, out, open: vec![Open { scope: 0, kind, home }], passed: HashMap::new() };
     reader.walk();
     let mut out = reader.out;
     for at in 0..out.scopes.len() {
@@ -240,7 +258,7 @@ pub fn read(toks: &[Token], package: &str, conds: &mut Conds, block: bool) -> Ru
 
 impl Reader<'_> {
     fn at(&self) -> usize {
-        self.open.last().map_or(0, |o| o.0)
+        self.open.last().map_or(0, |o| o.scope)
     }
 
     fn module(&self) -> usize {
@@ -255,21 +273,10 @@ impl Reader<'_> {
     /// Phạm vi nhận tên khai ở đây, và lời gọi macro bọc ngoài nó. `w! { use a::b; }` ở
     /// tầng module đưa `b` vào module; trong thân hàm thì chỉ khối đó thấy.
     fn home(&self) -> (Option<usize>, Option<usize>) {
-        let (mut wrapped, mut other) = (None, false);
-        for (_, kind, call) in self.open.iter().rev() {
-            match kind {
-                Block::Module => break,
-                Block::Function | Block::Rules => return (None, None),
-                Block::Macro | Block::CfgMacro => wrapped = Some(*call),
-                Block::Other => other = true,
-                Block::Arm => {}
-            }
-        }
-        let plain = self.open.last().is_some_and(|o| o.1 == Block::Module);
-        match wrapped {
-            _ if plain => (Some(self.module()), None),
-            Some(call) if !other => (Some(self.module()), call),
-            _ => (None, None),
+        match self.open.last().map_or(Home::Module, |o| o.home) {
+            Home::Module => (Some(self.module()), None),
+            Home::Macro(call) => (Some(self.module()), call),
+            Home::Block => (None, None),
         }
     }
 
@@ -281,7 +288,14 @@ impl Reader<'_> {
             self.out.scopes.push(Scope { outer: Some(at), module: name.is_some(), inline, cond, ..Scope::default() });
             at = self.out.scopes.len() - 1;
         }
-        self.open.push((at, kind, call));
+        let outer = self.open.last().map_or(Home::Module, |o| o.home);
+        let home = match (kind, outer) {
+            (Block::Module, _) => Home::Module,
+            (Block::Macro | Block::CfgMacro, Home::Module) => Home::Macro(call),
+            (Block::Macro | Block::CfgMacro | Block::Arm, Home::Macro(call)) => Home::Macro(call),
+            _ => Home::Block,
+        };
+        self.open.push(Open { scope: at, kind, home });
     }
 
     /// Điều kiện của các `#[cfg(…)]` đứng ngay trước `i`.
@@ -328,7 +342,7 @@ impl Reader<'_> {
     fn kind(&self, i: usize, closed: Block) -> Block {
         let toks = self.toks;
         let arrow = i >= 2 && is_punct(toks, i - 1, '>') && is_punct(toks, i - 2, '=');
-        let inside = self.open.last().map_or(Block::Module, |o| o.1);
+        let inside = self.open.last().map_or(Block::Module, |o| o.kind);
         if i >= 2 && is_punct(toks, i - 1, '!') && let Some(name) = next_word(toks, i - 2) {
             let name = name.rsplit("::").next().unwrap_or(name);
             if name.starts_with("cfg_") { Block::CfgMacro } else { Block::Macro }
@@ -388,7 +402,7 @@ impl Reader<'_> {
                     let call = match kind {
                         Block::Macro | Block::CfgMacro => {
                             let calls = &self.out.scopes[self.module()].calls;
-                            calls.iter().rposition(|c| c.open == i)
+                            calls.last().filter(|c| c.open == i).map(|_| calls.len() - 1)
                         }
                         _ => None,
                     };
@@ -398,7 +412,7 @@ impl Reader<'_> {
                 }
                 Tok::Punct('}') => {
                     if depth > 1 {
-                        closed = self.open.pop().map_or(Block::Other, |o| o.1);
+                        closed = self.open.pop().map_or(Block::Other, |o| o.kind);
                     }
                     if self.open.len() < signature_depth {
                         signature = None;
