@@ -393,6 +393,9 @@ fn check_with(
         let mapped = lang == Lang::Rust && std::env::var_os("ARCHCTL_RUST").is_some();
         if mapped {
             let deps = resolver.rust_deps_of(path);
+            if std::env::var("ARCHCTL_RUST").is_ok_and(|v| v == "debug") {
+                eprintln!("{path}: {deps:#?}");
+            }
             for pass in [Pass::Own, Pass::Arms] {
                 for dep in &deps {
                     let import = scan::Import { spec: dep.spec.clone(), line: dep.line, ..Default::default() };

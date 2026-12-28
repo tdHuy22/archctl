@@ -14,7 +14,7 @@ use super::{Resolved, Resolver, dir_of, join};
 use crate::scan::lexer::{Tok, Token};
 use crate::scan::rustcfg::{ALWAYS, Cond, Conds, NEVER};
 use crate::scan::rustitems::{self, Call, Decl, MAX_ARGS, PathRef, RustFile, UsePath, What, Written};
-use crate::scan::{MACRO_FUEL, MacroDef, from_file_module, join_paths, names_test, rust_tokens};
+use crate::scan::{MACRO_FUEL, MacroDef, from_file_module, join_paths, mentions, names_test, rust_tokens};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
@@ -679,8 +679,9 @@ impl Map<'_> {
         while let Some(m) = todo.pop() {
             let Module { scope, ref source, .. } = self.s.modules[m];
             for (name, all) in &source.scopes[scope].macros {
-                let all = all.iter().filter(|d| d.exported);
-                out.entry(name.clone()).or_default().extend(all.map(|d| Def { def: Rc::clone(&d.def), root, cond: d.cond }));
+                for d in all.iter().filter(|d| d.exported) {
+                    out.entry(name.clone()).or_default().push(Def { def: Rc::clone(&d.def), root, cond: d.cond });
+                }
             }
             todo.extend(self.kids(m, true));
         }
@@ -1143,7 +1144,7 @@ impl Map<'_> {
         for b in found {
             only_items &= matches!(b.to, To::Item(..));
             let item = matches!(b.to, To::Item(..)) && name.starts_with(char::is_lowercase);
-            if matches!(b.to, To::Item(_, true)) || ask.line && known && (b.glob || item || b.to.is_vague()) {
+            if matches!(b.to, To::Item(_, true)) || ask.line && known && (item || b.to.is_vague()) {
                 continue;
             }
             let cond = self.s.conds.and(cond, b.cond);
@@ -1153,6 +1154,8 @@ impl Map<'_> {
             match b.to {
                 To::Open => open |= !ask.line,
                 To::Made(exact) => made |= exact || !known,
+                // rustc từ chối câu này vì mơ hồ: tính cả hai.
+                _ if ask.line && known && b.glob => {}
                 _ if !b.guess => taken = self.s.conds.or(taken, b.cond),
                 _ => {}
             }
@@ -1184,8 +1187,9 @@ impl Map<'_> {
                 out.push(outer);
             }
         } else if covered != NEVER {
-            if ask.line || self.stands_in(covered, name) {
-                out.push(unsure);
+            let instead = self.stands_in(covered, name);
+            if ask.line || instead {
+                out.push(if instead && self.r.near_crate(&file, name) { outer } else { unsure });
             }
         } else if made && !real {
             out.push(unsure);
@@ -1198,22 +1202,20 @@ impl Map<'_> {
         out
     }
 
-    /// Tên có ở điều kiện `cond` là bản thay cho crate `name`: khi thử nghiệm, hay khi
+    /// Tên có ở điều kiện `cond` chỉ là bản thay cho crate `name`: khi thử nghiệm, hay khi
     /// không bật feature của crate đó.
     fn stands_in(&mut self, cond: Cond, name: &str) -> bool {
-        // Tên feature ghi kèm gói: `gói\0feature`.
-        fn feature(value: &str) -> &str {
-            value.rsplit('\0').next().unwrap_or(value)
-        }
-        self.s.conds.leans(cond, true, |key, value| names_test(if key == "feature" { feature(value) } else { key }))
-            || self.s.conds.leans(cond, false, |key, value| key == "feature" && crate::scan::mentions(feature(value), name))
+        let known = |key: &str, value: &str| {
+            let word = if key == "feature" { feature(value) } else { key };
+            if names_test(word) { Some(false) } else { (key == "feature" && mentions(word, name)).then_some(true) }
+        };
+        self.s.conds.given(cond, known) == NEVER
     }
 
     /// Ở điều kiện `cond` thì feature của crate `name` tắt, nên không có crate đó.
     fn off(&mut self, cond: Cond, name: &str) -> bool {
-        self.s.conds.without(cond, |key, value| {
-            key == "feature" && crate::scan::mentions(value.rsplit('\0').next().unwrap_or(value), name)
-        })
+        let known = |key: &str, value: &str| (key == "feature" && mentions(feature(value), name)).then_some(true);
+        self.s.conds.given(cond, known) == NEVER
     }
 
     /// Đi tiếp các đoạn `rest`. `report`: đây là đích để báo, không phải để đi tiếp.
@@ -1251,6 +1253,7 @@ impl Map<'_> {
         // thì là nơi khai, không thì `lib.rs` thành chỗ rửa phụ thuộc.
         let root = self.s.modules[m].root;
         let front = self.s.modules[m].file != self.s.modules[root].file;
+        let mut found = false;
         for b in self.value(m, segment, ask) {
             if !last && matches!(b.to, To::Item(_, true)) || b.to.is_vague() {
                 continue;
@@ -1267,16 +1270,15 @@ impl Map<'_> {
                 to => to,
             };
             let new = Way { to, cond, guess: way.guess || b.guess };
+            found = true;
             if !next.contains(&new) {
                 next.push(new);
             }
         }
-        // Luôn kèm phỏng đoán này, để giá trị của các ô chỉ thêm chứ không bớt.
-        if let Some(to) = self.unlisted(m, segment) {
-            next.push(Way { to: To::Module(to), cond: way.cond, guess: true });
-        } else {
-            next.push(Way { to: To::Item(m, false), cond: way.cond, guess: true });
-        }
+        // Không thấy thì đích là module đã tới được. Khi đang giải thì luôn kèm nó làm phỏng
+        // đoán, để giá trị của các ô chỉ thêm chứ không bớt.
+        let to = self.unlisted(m, segment).map_or(To::Item(m, false), To::Module);
+        next.push(Way { to, cond: way.cond, guess: way.guess || found || ask.user.is_some() });
     }
 
     // ---- Phụ thuộc của một file ----
@@ -1294,15 +1296,13 @@ impl Map<'_> {
                 for &m in &modules {
                     ways.extend(self.targets(m, &env, r));
                 }
-                let mut targets = self.settle(ways, file);
+                let targets = self.settle(ways, file);
                 let spec = shown(&env, r);
                 if !used {
                     // Đi qua một tên mà câu `use` trong file đã nhập: câu đó đã nói tới đích.
                     let known = self.through_use(&modules, &env, r, file, &mut aliases);
-                    let all = targets.len();
-                    targets.retain(|t| !known.contains(t));
                     let seen = told.entry(spec.clone()).or_default();
-                    if targets.is_empty() && all > 0 || !targets.is_empty() && targets.iter().all(|t| seen.contains(t)) {
+                    if !targets.is_empty() && targets.iter().all(|t| known.contains(t) || seen.contains(t)) {
                         continue;
                     }
                     seen.extend(targets.iter().cloned());
@@ -1590,6 +1590,11 @@ impl Map<'_> {
         }
         out
     }
+}
+
+/// Tên feature, bỏ tên gói ghi kèm: `gói\0feature`.
+fn feature(value: &str) -> &str {
+    value.rsplit('\0').next().unwrap_or(value)
 }
 
 /// Phạm vi ngay ngoài `scope`, qua cả chỗ gọi macro.

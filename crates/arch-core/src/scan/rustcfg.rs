@@ -151,15 +151,8 @@ impl Conds {
         out
     }
 
-    /// `a` đúng thì `b` cũng đúng.
-    pub fn implies(&mut self, a: Cond, b: Cond) -> bool {
-        let not = self.not(b);
-        self.and(a, not) == NEVER
-    }
-
-    /// Có điều kiện đơn nào mà `wanted(khoá, giá trị)` nhận, và `c` chỉ đúng thêm chứ
-    /// không bớt khi nó chuyển sang `value`.
-    pub fn leans(&mut self, c: Cond, value: bool, wanted: impl Fn(&str, &str) -> bool) -> bool {
+    /// `c` khi mỗi điều kiện đơn mà `known(khoá, giá trị)` biết đều nhận giá trị đó.
+    pub fn given(&mut self, c: Cond, known: impl Fn(&str, &str) -> Option<bool>) -> Cond {
         let mut atoms = std::collections::BTreeSet::new();
         let mut todo = vec![c];
         let mut seen = std::collections::HashSet::new();
@@ -170,13 +163,14 @@ impl Conds {
                 todo.extend([no, yes]);
             }
         }
-        atoms.into_iter().any(|atom| {
-            let known = &self.atoms[atom as usize];
-            wanted(&known.key, &known.value) && {
-                let (with, without) = (self.when(c, atom, value), self.when(c, atom, !value));
-                with != without && self.implies(without, with)
+        let mut out = c;
+        for atom in atoms {
+            let Atom { key, value, .. } = &self.atoms[atom as usize];
+            if let Some(value) = known(key, value) {
+                out = self.when(out, atom, value);
             }
-        })
+        }
+        out
     }
 
     /// Còn cấu hình nào đúng không, khi mỗi nhóm loại trừ chỉ có một giá trị.
@@ -205,12 +199,6 @@ impl Conds {
             todo.push((no, taken));
         }
         false
-    }
-
-    /// `c` đòi một điều kiện đơn mà `wanted` nhận phải sai.
-    pub fn without(&mut self, c: Cond, wanted: impl Fn(&str, &str) -> bool) -> bool {
-        let found: Vec<u32> = (0..self.atoms.len() as u32).filter(|a| wanted(&self.atoms[*a as usize].key, &self.atoms[*a as usize].value)).collect();
-        found.into_iter().any(|atom| self.when(c, atom, true) == NEVER)
     }
 
     /// Đọc một điều kiện: `all(unix, not(feature = "x"))`. `package` phân biệt feature

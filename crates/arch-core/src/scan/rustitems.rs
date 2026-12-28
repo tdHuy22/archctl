@@ -164,7 +164,8 @@ impl Reader<'_> {
     fn module(&self) -> usize {
         let mut at = self.at();
         while !self.out.scopes[at].module {
-            at = self.out.scopes[at].outer.unwrap_or(0);
+            let Some(outer) = self.out.scopes[at].outer else { break };
+            at = outer;
         }
         at
     }

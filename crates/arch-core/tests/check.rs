@@ -356,7 +356,7 @@ fn rust_khai_trien_macro_de_biet_module() {
         ("pub mod m { pub mod redis {} }", "macro_rules! w { ($($i:item)*) => { $(#[cfg(test)] $i)* } }\nw! { use crate::m::*; }".into(), DEP, 1, 0),
         ("", "macro_rules! w { ($($i:item)*) => { $(#[cfg(test)] $i)* } }\nw! { mod redis {} }".into(), DEP, 1, 0),
         ("", "macro_rules! w { ($($i:item)*) => { $(#[cfg(test)] $i)* } }\nw! { mod redis {} }".into(), "", 0, 1),
-        ("", "macro_rules! w { ($($i:item)*) => { $(#[cfg(unix)] $i)* } }\nw! { mod redis {} }".into(), DEP, 0, 0),
+        ("", "macro_rules! w { ($($i:item)*) => { $(#[cfg(unix)] $i)* } }\nw! { mod redis {} }".into(), DEP, 0, 1),
         ("pub mod n { macro_rules! w { ($($i:item)*) => { $(#[cfg(test)] $i)* } }\nw! { pub mod redis {} } }", "use crate::n::*;".into(), DEP, 1, 0),
         // `gen` là của `foo`: bản riêng tư ở file, hàm, module khác không thấy được.
         ("mod n { macro_rules! gen { ($n:ident) => { mod $n {} } } }", "use foo::*;\ngen! { redis }".into(), DEP, 0, 1),
@@ -2010,7 +2010,7 @@ fn rust_file_dat_o_nhieu_cho() {
     let plain = "#[cfg(feature = \"t\")] mod shared;\nmod p; mod q;\n";
     let mount = "#[path = \"shared.rs\"] mod shared;\n";
     let main = "#[path = \"shared.rs\"] mod wire;\n#[path = \"q.rs\"] mod q;\nuse q as k;\n";
-    let it = "#[path = \"../src/shared.rs\"] mod wire;\n";
+    let it = "#[path = \"../src/shared.rs\"] mod wire;\n#[path = \"../src/q.rs\"] mod q;\nuse q as k;\n";
     type Files<'a> = Vec<(&'a str, &'a str)>;
     let sys = "#[cfg_attr(feature = \"t\", path = \"sys/a.rs\")] #[cfg_attr(not(feature = \"t\"), path = \"sys/b.rs\")] mod sys;\nmod p; mod q;\n";
     let common = "#[path = \"../shared.rs\"] mod shared;\n";
@@ -2063,7 +2063,7 @@ fn rust_file_dat_o_nhieu_cho() {
                component R at src/**, tests/** @human #accepted\n\
                deny S -> P, Q @human #accepted\n";
     let x = "mod p; mod q;\n#[cfg(unix)] use p as k;\n#[cfg(windows)] use q as k;\n#[cfg(unix)] mod shared;\n";
-    let at = |dir: &str| format!("#[path = \"{dir}shared.rs\"] mod shared;\n#[path = \"{dir}p.rs\"] mod p;\n#[path = \"{dir}q.rs\"] mod q;\n");
+    let at = |dir: &str| format!("#[path = \"{dir}shared.rs\"] mod shared;\n#[path = \"{dir}p.rs\"] mod p;\n#[path = \"{dir}q.rs\"] mod q;\nuse q as k;\n");
     for (other, text) in [
         ("src/bin/y/main.rs", at("../x/")),
         ("src/bin/y.rs", at("x/")),
@@ -2190,7 +2190,7 @@ fn rust_file_dat_o_nhieu_cho() {
     got.sort_unstable();
     assert_eq!(got, ["P", "Q"]);
 
-    // `crate::` tính từ `lib.rs`, còn điều kiện `unix` là của `main.rs`: không loại nhánh nào.
+    // Chỉ `main.rs` đặt `s.rs`: `crate::` là `main.rs`, không phải `lib.rs`.
     let files = [
         ("Cargo.toml", TOML),
         ("src/lib.rs", "mod p; mod q;\n#[cfg(unix)] use p as k;\n#[cfg(windows)] use q as k;\n"),
@@ -2203,9 +2203,9 @@ fn rust_file_dat_o_nhieu_cho() {
     let (found, _) = kiem("rust-crate-main", &files, law);
     let mut got: Vec<_> = found.iter().map(|(_, to, _)| to.as_str()).collect();
     got.sort_unstable();
-    assert_eq!(got, ["P", "Q"]);
+    assert_eq!(got, ["Q"]);
 
-    // Đặt ở hai crate: `super` theo thư viện, và không loại nhánh nào.
+    // Đặt ở hai crate: mỗi crate một đích, theo điều kiện của chính nó.
     let bin = "#[path = \"../p.rs\"] mod p;\n#[path = \"../q.rs\"] mod q;\n#[path = \"../w.rs\"] mod w;\n#[path = \"../s.rs\"] mod s;\n\
                use w as k;\nfn main() {}\n";
     let lib = "mod p; mod q; mod w;\n#[cfg(unix)] mod s;\n#[cfg(unix)] use p as k;\n#[cfg(windows)] use q as k;\n";
@@ -2221,7 +2221,7 @@ fn rust_file_dat_o_nhieu_cho() {
     let (found, _) = kiem("rust-super-hai-crate", &files, law);
     let mut got: Vec<_> = found.iter().map(|(_, to, _)| to.as_str()).collect();
     got.sort_unstable();
-    assert_eq!(got, ["P", "Q"]);
+    assert_eq!(got, ["P", "W"]);
 
     // Binary có `cfg(test)` của riêng nó; thư viện mà nó gọi thì không.
     let law = "component Main at src/main.rs, src/t.rs @human #accepted\n\
