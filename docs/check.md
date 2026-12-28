@@ -439,7 +439,8 @@ cũng tính theo hai cách trên.
 hàm: `gen!(redis)` với `$n::open()` trong thân `gen!` là phụ thuộc tới `redis`, tính ở
 dòng viết chữ `redis`. Có định nghĩa mà không khai triển được lời gọi đó thì
 `⚠ CHƯA PHÂN GIẢI` cho tên gói đã khai. Macro của gói ngoài thì không biết nó ghép gì,
-và không báo. Cũng không đọc: `mod` do macro sinh ra nhưng file khác gọi tới bằng
+và không báo. Bộ tách từ bỏ ký tự `'x'` và lifetime, nên lời gọi có chúng đôi khi khớp
+nhầm một luật khác của macro. Cũng không đọc: `mod` do macro sinh ra nhưng file khác gọi tới bằng
 `crate::…`.
 
 Viết rõ `use ::redis;` (crate) hay `use gói::redis;` thì hết cảnh báo.
@@ -655,7 +656,8 @@ cảnh báo: mọi import tuyệt đối thành gói bên thứ ba.
   self::types::*` ở `lib.rs` được lần tới file khai tên đó. Còn trỏ về `lib.rs`:
   macro `#[macro_export]`, và tên do macro sinh ra (`s! { pub struct Y { … } }`).
 - **Rust: `#[path = "…"]`** được đọc, cả trong `cfg_attr`; đường dẫn tuyệt đối hay ra
-  ngoài repo thì bỏ. Một file đặt ở hai nơi thì `super` tính theo nơi đầu. Hai hàm
+  ngoài repo thì bỏ. Một file đặt ở hai nơi thì `super` tính theo nơi đầu, còn
+  điều kiện `cfg` dẫn tới nó thì bỏ, nên có thể tính thừa nhánh. Hai hàm
   trong một file cùng khai `mod t` bằng hai `#[path]` khác nhau thì tính cả hai.
 - **Rust: tên trung gian.** `use crate::prelude::api; use api::x::Y;` được lần tới
   `api/x.rs`. Chỗ không lần được (`include!`, macro sinh ra tên,
@@ -669,7 +671,8 @@ cảnh báo: mọi import tuyệt đối thành gói bên thứ ba.
   Tổ hợp chắc chắn không bao giờ cùng biên dịch thì bỏ: `any()`, `a` với `not(a)`,
   `unix` với `windows`, hai giá trị khác nhau của `target_os`, nhánh trước với nhánh sau
   của một `cfg_if!`. Điều kiện của `mod` dẫn tới file cũng kể: file trong `sys/unix/`
-  không bao giờ thấy `sys/windows/`. Ngoài ra archctl không suy luận, nên hai cờ tự đặt
+  không bao giờ thấy `sys/windows/`. Crate mà crate khác dùng không có `cfg(test)`. Trong
+  repo hơn 20.000 file `.rs` thì điều kiện đó bị bỏ. Ngoài ra archctl không suy luận, nên hai cờ tự đặt
   (`libc`, `linux_raw`) coi như có thể cùng bật. Giữ tối đa 33 nhánh cho một tên
   và 64 đường dẫn cho một chỗ dùng, và dừng đi theo nhánh khác khi một file đã tốn
   200.000 bước tra (cỡ nghìn câu `use` tên như thế, qua module gom hàng chục glob); quá số
