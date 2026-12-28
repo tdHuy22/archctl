@@ -1890,13 +1890,32 @@ fn rust_macro_ghep_duong_dan_tu_tham_so() {
     let shared = "#[macro_use] mod mac; mod a; mod net; mod ok;\n";
     let elsewhere = [("src/lib.rs", shared), ("src/mac.rs", CALL), ("src/a.rs", "fn h() { c!(redis); }\n")];
     cases.push(("khai ở file khác", &elsewhere[..], &[1], 0));
-    // Bộ tách từ bỏ hằng ký tự nên lời gọi này không khớp luật nào: có thể là crate
-    // `redis`, và chỉ nó.
+    // Lời gọi không khớp luật nào: có thể là crate `redis`, và chỉ nó.
     const E: &str = "macro_rules! e { ($n:ident, $v:expr) => { $n::open($v) } }\n";
-    let unread = [
+    let read = [
         format!("{E}fn h() {{ e!(redis, 'a'); }}\n"),
-        format!("{E}use std::cmp::min;\nfn h() {{ e!(min, 'a'); e!(core, 'a'); e!(other, 'a'); }}\n"),
+        format!("{E}fn h() {{ e!(redis, |a: u8, b: u8| a); }}\n"),
+        format!("{E}fn h() {{ e!(redis, Map::<u8, u8>::new()); }}\n"),
     ];
+    let read: Vec<[(&str, &str); 1]> = read.iter().map(|a| [("src/a.rs", a.as_str())]).collect();
+    cases.extend(read.iter().map(|files| ("tham số khó đọc", &files[..], &[2][..], 0)));
+    let unread = [
+        format!("{E}fn h() {{ e!(redis; 1); }}\n"),
+        format!("{E}use std::cmp::min;\nfn h() {{ e!(min; 1); e!(core; 1); e!(other; 1); e!(self.redis; 1); }}\n"),
+    ];
+    // Macro chỉ chuyển một biểu thức cho macro khác thì không ghép được gì.
+    let field = "macro_rules! note { ($n:expr) => { let _ = $n; } }\nmacro_rules! timed { ($c:expr, $f:expr) => {{ note!($c); $f }} }\npub struct S { redis: u32 }\nimpl S { fn h(&self) { timed!(self.redis; 1); let redis = 1; timed!(redis; 1); } }\n";
+    let field = [("src/a.rs", field)];
+    cases.push(("trường trùng tên gói", &field[..], &[], 0));
+    // Thân macro tự nhập tên: `redis` là module của nó.
+    let globs = [
+        ("src/lib.rs", "macro_rules! o { ($n:ident) => {{ use $crate::ok::*; $n::connect() }} }\nmacro_rules! q { ($n:ident) => {{ use $crate::ok::*; $n::connect() }} }\nmod a; mod net; mod ok;\n"),
+        ("src/ok.rs", "pub mod redis { pub fn connect() {} }\n"),
+        ("src/a.rs", "fn g() { o!(redis); }\n"),
+    ];
+    cases.push(("glob trong thân macro", &globs[..], &[], 0));
+    let other = [globs[0], ("src/ok.rs", "pub mod kafka {}\n"), globs[2]];
+    cases.push(("glob trong thân macro, không có tên đó", &other[..], &[1], 0));
     let unread: Vec<[(&str, &str); 1]> = unread.iter().map(|a| [("src/a.rs", a.as_str())]).collect();
     cases.push(("không khai triển được", &unread[0], &[], 1));
     cases.push(("không khai triển được, không phải gói", &unread[1], &[], 0));
@@ -1968,6 +1987,63 @@ fn rust_file_chi_thay_nhanh_cua_no() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Một file đặt ở hơn một chỗ có mặt dưới mọi điều kiện của các chỗ đó; và crate mà
+/// crate khác dùng thì không bao giờ có `cfg(test)`.
+#[test]
+fn rust_file_dat_o_nhieu_cho() {
+    const TOML: &str = "[package]\nname = \"app\"\nedition = \"2021\"\n";
+    const K: &str = "#[cfg(feature = \"t\")] pub use crate::p as k;\n#[cfg(not(feature = \"t\"))] pub use crate::q as k;\n";
+    const GO: &str = "pub fn go() { crate::k::f() }\n";
+    const LAW: &str = "component S at src/shared.rs @human #accepted\n\
+                       component P at src/p.rs @human #accepted\n\
+                       component Q at src/q.rs @human #accepted\n\
+                       component R at src/** @human #accepted\n\
+                       deny S -> P, Q @human #accepted\n";
+    let two = "#[cfg(feature = \"t\")] mod ra;\n#[cfg(not(feature = \"t\"))] mod rb;\nmod p; mod q;\n";
+    let same = "#[cfg(feature = \"t\")] mod shared;\n#[cfg(not(feature = \"t\"))] #[path = \"shared.rs\"] mod slow;\nmod p; mod q;\n";
+    let plain = "#[cfg(feature = \"t\")] mod shared;\nmod p; mod q;\n";
+    let mount = "#[path = \"shared.rs\"] mod shared;\n";
+    let main = "#[path = \"shared.rs\"] mod wire;\n#[path = \"q.rs\"] mod q;\nuse q as k;\n";
+    let it = "#[path = \"../src/shared.rs\"] mod wire;\n";
+    type Files<'a> = Vec<(&'a str, &'a str)>;
+    let cases: [(&str, &str, Files, Vec<&str>); 5] = [
+        ("hai module", two, vec![("src/ra.rs", mount), ("src/rb.rs", mount)], vec!["P", "Q"]),
+        ("chỗ thường lệ và #[path]", same, vec![], vec!["P", "Q"]),
+        ("lib và bin", plain, vec![("src/main.rs", main)], vec!["P", "Q"]),
+        ("lib và test", plain, vec![("tests/it.rs", it)], vec!["P", "Q"]),
+        ("một chỗ", plain, vec![], vec!["P"]),
+    ];
+    for (name, lib, more, want) in cases {
+        let lib = format!("{lib}{K}");
+        let mut files = vec![("Cargo.toml", TOML), ("src/lib.rs", lib.as_str()), ("src/shared.rs", GO), ("src/p.rs", ""), ("src/q.rs", "")];
+        files.extend(more);
+        let (found, _) = kiem("rust-nhieu-cho", &files, LAW);
+        let mut got: Vec<_> = found.iter().map(|(_, to, _)| to.as_str()).collect();
+        got.sort_unstable();
+        assert_eq!(got, want, "{name}");
+    }
+
+    let law = "component A at a/** @human #accepted\n\
+               component M at b/src/mock.rs @human #accepted\n\
+               component B at b/** @human #accepted\n\
+               deny A -> M @human #accepted\n\
+               deny B -> M @human #accepted\n";
+    let files = [
+        ("Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\n"),
+        ("a/Cargo.toml", "[package]\nname = \"a\"\nedition = \"2021\"\n[dependencies]\nb = { path = \"../b\" }\n"),
+        ("b/Cargo.toml", "[package]\nname = \"b\"\nedition = \"2021\"\n"),
+        ("a/src/lib.rs", "pub fn g() { b::real::f() }\n"),
+        ("b/src/lib.rs", "#[cfg_attr(test, path = \"mock.rs\")] pub mod real;\npub mod c;\n"),
+        ("b/src/c.rs", "pub fn g() { crate::real::f() }\n"),
+        ("b/src/real.rs", "pub fn f() {}\n"),
+        ("b/src/mock.rs", "pub fn f() {}\n"),
+        ("b/tests/it.rs", "fn g() { b::real::f() }\n"),
+    ];
+    let (found, _) = kiem("rust-mock-crate-khac", &files, law);
+    let got: Vec<_> = found.iter().map(|(from, to, _)| (from.as_str(), to.as_str())).collect();
+    assert_eq!(got, [("b/src/c.rs", "M")]);
 }
 
 /// Tên gói viết bằng chuỗi ba nháy.

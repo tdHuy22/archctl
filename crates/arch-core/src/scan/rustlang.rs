@@ -1016,16 +1016,23 @@ fn terms(toks: &[Token], i: usize) -> Terms {
     out.into()
 }
 
+fn named(s: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    s.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Chỉ có khi dịch với `cfg(test)`.
+pub fn needs_test(terms: &[Term]) -> bool {
+    let test = named("test");
+    terms.iter().any(|t| t.key == test && t.yes)
+}
+
 fn read_terms(toks: &[Token], yes: bool, depth: usize, out: &mut Vec<Term>) {
     const MAX_DEPTH: usize = 8;
     const SINGLE: &[&str] = &["target_os", "target_arch", "target_env", "target_endian", "target_pointer_width", "target_vendor"];
 
     let Some(word) = next_word(toks, 0).filter(|_| depth < MAX_DEPTH) else { return };
-    let named = |s: &str| {
-        let mut hasher = DefaultHasher::new();
-        s.hash(&mut hasher);
-        hasher.finish()
-    };
     // Mọi hệ có `unix` hoặc `windows`, không có cả hai.
     let family = |value: &str| Term { key: named("family"), value: named(value), yes, single: true };
     if let Some(Tok::Str(value)) = toks.get(2).map(|t| &t.tok).filter(|_| toks.len() == 3 && is_punct(toks, 1, '=')) {
@@ -1726,7 +1733,9 @@ pub fn glue_calls(toks: &[Token], wanted: impl Fn(&str) -> bool) -> Vec<GlueCall
             let joined = is_punct(args, k + 1, ':') && is_punct(args, k + 2, ':');
             // `#[serde(…)]`.
             let attribute = k >= 2 && is_punct(args, k - 1, '[') && is_punct(args, k - 2, '#');
-            if bare && !joined && !attribute && heads.len() < MAX_HEADS && !heads.contains_key(name) {
+            // `self.redis`; `a..redis` thì không phải.
+            let field = k >= 1 && is_punct(args, k - 1, '.') && !(k >= 2 && is_punct(args, k - 2, '.'));
+            if bare && !joined && !attribute && !field && heads.len() < MAX_HEADS && !heads.contains_key(name) {
                 let direct = Direct { path: format!("{name}::{REST}"), line: t.line, rooted: false, scope: call.scope };
                 heads.insert(name.clone(), direct.imports(&scopes));
             }
@@ -1738,11 +1747,25 @@ pub fn glue_calls(toks: &[Token], wanted: impl Fn(&str) -> bool) -> Vec<GlueCall
     out
 }
 
+/// Một đường dẫn mà macro ghép từ tham số.
+#[derive(Debug)]
+pub struct Pasted {
+    pub path: String,
+    /// Có `::` dẫn đầu.
+    pub rooted: bool,
+    /// Dòng của đoạn đầu.
+    pub at: usize,
+    /// `use $crate::drivers::*;` trong thân macro: tên có thể tới từ đó.
+    pub globs: Vec<Glob>,
+    /// Tên có thể tới từ một module viết ngay trong thân macro.
+    pub unsure: bool,
+}
+
 /// Thứ mà một phần khai triển viết: xem [`written`].
 #[derive(Default)]
 pub struct Written {
-    /// `(đường dẫn, có `::` dẫn đầu, dòng)`: mọi đường dẫn có đoạn đầu lấy từ tham số.
-    pub paths: Vec<(String, bool, usize)>,
+    /// Mọi đường dẫn có đoạn đầu lấy từ tham số.
+    pub paths: Vec<Pasted>,
     /// `(macro, tham số)`.
     pub calls: Vec<(String, Vec<Token>)>,
 }
@@ -1752,15 +1775,15 @@ pub fn written(toks: &[Token]) -> Written {
     let toks = &join_paths(toks);
     let Walked { leaves, direct, invocations, scopes, .. } = walk_joined(toks);
     let mut out = Written::default();
-    // Tên khai ngay trong phần khai triển: `mod $n { … } fn f() { $n::open() }`.
-    let foreign = |scope: usize, path: &str| {
-        path.split_once("::").is_some_and(|(first, _)| matches!(scopes.find(scope, first), Found::Outside(..)))
-    };
-    for leaf in leaves.into_iter().filter(|l| l.line > 0 && !l.external && foreign(l.scope, &l.path)) {
-        out.paths.push((leaf.path, leaf.rooted, leaf.line));
-    }
-    for d in direct.into_iter().filter(|d| d.line > 0 && foreign(d.scope, &d.path)) {
-        out.paths.push((d.path, d.rooted, d.line));
+    let leaves = leaves.into_iter().filter(|l| !l.external).map(|l| (l.path, l.rooted, l.line, l.scope));
+    for (path, rooted, at, scope) in leaves.chain(direct.into_iter().map(|d| (d.path, d.rooted, d.line, d.scope))) {
+        let Some((first, _)) = path.split_once("::").filter(|_| at > 0) else { continue };
+        // Tên khai ngay trong phần khai triển: `mod $n { … } fn f() { $n::open() }`.
+        let Found::Outside(globs, _) = scopes.find(scope, first) else { continue };
+        let globs = if rooted { Vec::new() } else { globs };
+        let inside = |g: &Glob| !matches!(scopes.find(scope, g.path.split("::").next().unwrap_or("")), Found::Outside(..));
+        let unsure = globs.iter().any(inside);
+        out.paths.push(Pasted { path, rooted, at, globs, unsure });
     }
     let mut outer = 0;
     for call in invocations {

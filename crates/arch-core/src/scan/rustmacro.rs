@@ -199,26 +199,46 @@ fn is_punct(node: Option<&Node>, c: char) -> bool {
     matches!(node, Some(Node::Token(t)) if t.tok == Tok::Punct(c))
 }
 
-/// Có chỗ nào viết `$x::…`, hay đưa `$x` cho một macro khác không.
-fn glues(nodes: &[Node]) -> bool {
+/// Có chỗ nào viết `$x::…`, hay đưa `$x` cho một macro khác không. `opaque`: các biến mà
+/// rustc coi là một khối kín, không ghép được với `::` cũng không so được với chữ nào.
+fn glues(nodes: &[Node], opaque: &HashSet<&str>) -> bool {
+    let open = |name: &str| !opaque.contains(name);
     nodes.iter().enumerate().any(|(i, node)| match node {
         Node::Token(_) => false,
-        Node::Var(..) => is_punct(nodes.get(i + 1), ':') && is_punct(nodes.get(i + 2), ':'),
+        Node::Var(name, _) => open(name) && is_punct(nodes.get(i + 1), ':') && is_punct(nodes.get(i + 2), ':'),
         Node::Group(_, inner) => {
             let called = i >= 2 && is_punct(nodes.get(i - 1), '!');
             let named = matches!(nodes.get(i.wrapping_sub(2)), Some(Node::Token(Token { tok: Tok::Word(w), .. })) if !is_plain(w));
-            called && named && !variables(inner).is_empty() || glues(inner)
+            called && named && variables(inner).into_iter().any(open) || glues(inner, opaque)
         }
         Node::Repeat(r) => {
-            r.separator.contains(&Tok::Punct(':')) || is_punct(nodes.get(i + 1), ':') || glues(&r.inner)
+            let any = r.variables.iter().any(|v| open(v));
+            any && (r.separator.contains(&Tok::Punct(':')) || is_punct(nodes.get(i + 1), ':')) || glues(&r.inner, opaque)
         }
     })
+}
+
+/// Các biến `$x:expr`, `$x:ty`… của một mẫu.
+fn opaque(nodes: &[Node]) -> HashSet<&str> {
+    let mut out = HashSet::new();
+    let mut todo = vec![nodes];
+    while let Some(nodes) = todo.pop() {
+        for node in nodes {
+            match node {
+                Node::Var(name, kind) if !matches!(kind.as_str(), "ident" | "tt") => drop(out.insert(name.as_str())),
+                Node::Group(_, inner) => todo.push(inner),
+                Node::Repeat(r) => todo.push(&r.inner),
+                _ => {}
+            }
+        }
+    }
+    out
 }
 
 impl MacroDef {
     /// Macro này có thể ghép một tham số thành đầu một đường dẫn, hay một `use`.
     pub fn glues(&self) -> bool {
-        self.rules.iter().any(|(_, body)| glues(body))
+        self.rules.iter().any(|(matcher, body)| glues(body, &opaque(matcher)))
     }
 
     /// Token mà `tên! { args }` sinh ra.
@@ -229,13 +249,16 @@ impl MacroDef {
         spend(fuel, CALL_COST + args.len())?;
         let args = &split_paths(args)[..];
         spend(fuel, args.len())?;
-        for (matcher, body) in &self.rules {
-            spend(fuel, 1)?;
-            let mut bound = Bindings::new();
-            if matches(matcher, args, &mut bound, fuel) == Some(args.len()) {
-                let mut out = Vec::new();
-                transcribe(body, &bound, own, &mut out, fuel)?;
-                return Some(out);
+        // Lexer bỏ `'a'`, nên không luật nào khớp thì coi chỗ trống là một ký tự.
+        for gaps in [false, true] {
+            for (matcher, body) in &self.rules {
+                spend(fuel, 1)?;
+                let mut bound = Bindings::new();
+                if matches(matcher, args, &mut bound, gaps, fuel) == Some(args.len()) {
+                    let mut out = Vec::new();
+                    transcribe(body, &bound, own, &mut out, fuel)?;
+                    return Some(out);
+                }
             }
         }
         None
@@ -258,7 +281,7 @@ fn weight(t: &Token) -> usize {
 }
 
 /// Khớp `nodes` vào đầu `args`; trả số token đã dùng.
-fn matches(nodes: &[Node], args: &[Token], bound: &mut Bindings, fuel: &mut usize) -> Option<usize> {
+fn matches(nodes: &[Node], args: &[Token], bound: &mut Bindings, gaps: bool, fuel: &mut usize) -> Option<usize> {
     let mut at = 0;
     for (k, node) in nodes.iter().enumerate() {
         spend(fuel, 1)?;
@@ -277,7 +300,7 @@ fn matches(nodes: &[Node], args: &[Token], bound: &mut Bindings, fuel: &mut usiz
                 if end == at + 1 {
                     return None;
                 }
-                if matches(inner, &args[at + 1..end - 1], bound, fuel)? != end - at - 2 {
+                if matches(inner, &args[at + 1..end - 1], bound, gaps, fuel)? != end - at - 2 {
                     return None;
                 }
                 at = end;
@@ -287,7 +310,10 @@ fn matches(nodes: &[Node], args: &[Token], bound: &mut Bindings, fuel: &mut usiz
                     Some(Node::Token(t)) => Some(&t.tok),
                     _ => None,
                 };
-                let len = fragment(kind, &args[at..], until, fuel).filter(|n| *n <= args.len() - at)?;
+                let gap = gaps
+                    && matches!(kind.as_str(), "expr" | "literal" | "tt" | "pat")
+                    && args.get(at).is_none_or(|t| Some(&t.tok) == until);
+                let len = if gap { 0 } else { fragment(kind, &args[at..], until, fuel).filter(|n| *n <= args.len() - at)? };
                 spend(fuel, len)?;
                 bound.insert(name.clone(), Bound::One(args[at..at + len].into()));
                 at += len;
@@ -304,7 +330,7 @@ fn matches(nodes: &[Node], args: &[Token], bound: &mut Bindings, fuel: &mut usiz
                         }
                     }
                     let mut round = Bindings::new();
-                    match matches(inner, &args[start..], &mut round, fuel) {
+                    match matches(inner, &args[start..], &mut round, gaps, fuel) {
                         Some(n) if start + n > at => at = start + n,
                         _ => break,
                     }
@@ -395,6 +421,16 @@ fn fragment(kind: &str, args: &[Token], until: Option<&Tok>, fuel: &mut usize) -
             while let Some(t) = args.get(i) {
                 if punct(i, ':') && punct(i + 1, ':') {
                     i += 2;
+                    // `Map::<A, B>::new()`.
+                    if !matches!(kind, "ty" | "path") && punct(i, '<') {
+                        i = angles(args, i).unwrap_or(i);
+                    }
+                    continue;
+                }
+                // `|a, b| a + b`, không phải `a | b`.
+                if kind == "expr" && punct(i, '|') && opens(args, i) {
+                    let end = (i + 1..args.len()).find(|k| punct(*k, '|') || punct(*k, ';'));
+                    i = end.filter(|k| punct(*k, '|')).unwrap_or(i) + 1;
                     continue;
                 }
                 if matches!(kind, "ty" | "path") {
@@ -420,6 +456,36 @@ fn fragment(kind: &str, args: &[Token], until: Option<&Tok>, fuel: &mut usize) -
             (i > 0).then_some(i)?
         }
     })
+}
+
+/// Chỗ này bắt đầu một biểu thức, không phải nối tiếp một biểu thức.
+fn opens(args: &[Token], i: usize) -> bool {
+    match i.checked_sub(1).map(|k| &args[k].tok) {
+        None => true,
+        Some(Tok::Word(w)) => matches!(w.as_str(), "move" | "return" | "break" | "in" | "else" | "async" | "static"),
+        Some(Tok::Punct(c)) => !matches!(c, ')' | ']' | '}' | '?' | '0'..='9'),
+        Some(_) => false,
+    }
+}
+
+/// Ngay sau `>` đóng dấu `<` ở `i`.
+fn angles(args: &[Token], i: usize) -> Option<usize> {
+    // Mỗi `::<` không đóng chỉ đọc ngần này.
+    const MAX_LEN: usize = 256;
+
+    let mut depth = 0usize;
+    for (k, t) in args.iter().enumerate().skip(i).take(MAX_LEN) {
+        match t.tok {
+            Tok::Punct('<') => depth += 1,
+            Tok::Punct('>') if !matches!(args[k - 1].tok, Tok::Punct('-' | '=')) => depth -= 1,
+            Tok::Punct(';') => return None,
+            _ => {}
+        }
+        if depth == 0 {
+            return Some(k + 1);
+        }
+    }
+    None
 }
 
 /// `-1.5e3f64`, `"x"`, `b"x"`, `true`. Lexer tách số thành từng chữ số, và bỏ
