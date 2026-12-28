@@ -288,6 +288,18 @@ impl V {
 }
 
 impl<'a> Visit<'a> for V {
+    /// `#[easy_ext::ext] pub impl …` không phải Rust hợp lệ khi chưa qua macro: `syn` giữ
+    /// nguyên token, không đọc vào, như thân macro.
+    fn visit_item(&mut self, i: &'a syn::Item) {
+        if let syn::Item::Verbatim(raw) = i {
+            let lines = || raw.clone().into_iter().map(|t| (t.span().start().line, t.span().end().line));
+            if let (Some((from, _)), Some((_, to))) = (lines().next(), lines().last()) {
+                self.macros.push((from, to));
+            }
+        }
+        visit::visit_item(self, i);
+    }
+
     fn visit_item_use(&mut self, u: &'a syn::ItemUse) {
         self.tree(&u.tree, "", None);
         for a in &u.attrs {
