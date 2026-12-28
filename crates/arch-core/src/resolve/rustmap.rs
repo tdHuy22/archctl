@@ -1396,6 +1396,7 @@ impl Map<'_> {
             } else {
                 out.extend(outer);
             }
+        } else if covered != NEVER && self.off(rest, name) {
         } else if covered != NEVER {
             let instead = self.stands_in(covered, name);
             if ask.line || instead {
@@ -1581,6 +1582,9 @@ impl Map<'_> {
         while let Some(scope) = at {
             let s = &env.source.scopes[scope];
             if let Some(decls) = s.decls.get(first) {
+                if decls.iter().any(|d| matches!(&d.what, What::Use(p) if *p == r.target)) {
+                    return Vec::new();
+                }
                 let key = (scope, first.to_string());
                 if let Some(found) = known.get(&key) {
                     return found.clone();
