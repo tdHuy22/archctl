@@ -675,6 +675,10 @@ cảnh báo: mọi import tuyệt đối thành gói bên thứ ba.
 - **Rust: gốc crate đưa lại cả `struct stat` lẫn `fn stat`** từ hai file: `x: stat` ra file của
   kiểu, `stat(1)` và `let f = stat;` ra file của hàm. Chỗ viết không cho biết là cái nào, như
   `g(stat)`, thì tính cả hai.
+- **Rust: biến thể của `enum` mà gốc crate đưa lại bằng `pub use E::*`** ra file khai enum.
+  Biến thể viết chữ thường (`enum E { red }`) viết trần thì không tra.
+- **Rust: hàng trăm module `pub use …::*` vòng lẫn nhau** thì hết lượt tìm: dòng `⚠` "chạm trần"
+  hiện ở mọi file của crate đó, và 3.000 module như vậy quét mất hơn một phút.
 - **Rust: tên viết trần trong thuộc tính của gói ngoài**, `#[x(open)]`, tính là hàm `open` khi
   gốc crate đưa lại hàm đó; với thuộc tính quen (`arg`, `serde`, `instrument`…) thì là tùy chọn.
   Báo thừa khi tùy chọn của một thuộc tính lạ trùng tên một hàm như vậy.

@@ -352,12 +352,20 @@ impl<'a> Code<'a> {
             Tok::Word(w) => !matches!(w.as_str(), "mut" | "const" | "dyn"),
             _ => true,
         });
-        open.is_some_and(|k| self.is(k, '<') && self.is(self.angles(k) + 1, ':'))
+        let Some(open) = open.filter(|k| self.is(*k, '<')) else { return false };
+        let close = self.angles(open);
+        // `a < Red as u8 && b > ::c()` là hai phép so.
+        let joined = |k: usize| {
+            self.is(k, '|') && self.is(k + 1, '|')
+                || self.is(k, '&') && self.is(k + 1, '&') && (self.word_before(k, 1).is_some() || self.before(k, 1, ')'))
+        };
+        self.is(close + 1, ':') && !(i..close).any(joined)
     }
 
     /// `Conn { a }`, `Conn { .. }` ở `i` là một struct; `if x == LIMIT { a }` thì không.
     fn shorthand(&self, i: usize) -> bool {
-        let one = self.word(i + 2).is_some() && self.is(i + 3, '}') || self.is(i + 2, '.') && self.is(i + 3, '.');
+        let first = (i + 2..i + 4).find(|k| !matches!(self.word(*k), Some("ref" | "mut"))).unwrap_or(i + 4);
+        let one = self.word(first).is_some() && self.is(first + 1, '}') || self.is(i + 2, '.') && self.is(i + 3, '.') || self.is(i + 2, '}');
         if !self.is(i + 1, '{') || !one {
             return false;
         }
@@ -365,11 +373,35 @@ impl<'a> Code<'a> {
         let before = (i.saturating_sub(MAX_PREFIX)..i).rev().find(|&k| !self.is(k, '&') && self.word(k) != Some("mut"));
         before.is_some_and(|k| match &self.toks[k].tok {
             Tok::Punct('(' | '[' | '{' | '}' | ',' | ';') => true,
-            Tok::Punct('=') => self.assigns(k),
+            Tok::Punct('=') => self.assigns(k) && !self.tests(k),
             Tok::Punct('>') => self.before(k, 1, '='),
-            Tok::Word(w) => matches!(w.as_str(), "return" | "let" | "else"),
+            Tok::Punct('|') => self.closes_closure(k),
+            Tok::Word(w) => matches!(w.as_str(), "return" | "break" | "let" | "else"),
             _ => false,
         })
+    }
+
+    /// `=` ở `i` là của `if let`, `while let`: `{` sau vế phải mở thân của nó.
+    fn tests(&self, i: usize) -> bool {
+        const MAX_BACK: usize = 64;
+        let start = (i.saturating_sub(MAX_BACK)..i).rev().take_while(|k| !self.is(*k, ';')).find(|k| self.word(*k) == Some("let"));
+        start.is_some_and(|k| matches!(self.word_before(k, 1), Some("if" | "while")) || self.before(k, 1, '&') || self.before(k, 1, '|'))
+    }
+
+    /// `|` ở `i` đóng danh sách tham số của một closure: `|r| Conn { r }`.
+    fn closes_closure(&self, i: usize) -> bool {
+        const MAX_BACK: usize = 64;
+        let mut group = 0usize;
+        for k in (i.saturating_sub(MAX_BACK)..i).rev() {
+            match self.toks[k].tok {
+                Tok::Punct(')' | ']' | '}') => group += 1,
+                Tok::Punct('(' | '[' | '{') if group == 0 => return false,
+                Tok::Punct('(' | '[' | '{') => group -= 1,
+                Tok::Punct('|') if group == 0 => return self.closure(k),
+                _ => {}
+            }
+        }
+        false
     }
 
     /// Chỗ hết phần đầu của item mở ở `i`, và chỗ hết cả item. `{` trong `impl S<{ N }>` không
