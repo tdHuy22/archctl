@@ -32,6 +32,8 @@ pub enum Kind {
     Either,
     /// Như trên, mà file tự có kiểu cùng tên ở đó: chỉ còn có thể là hàm, hằng.
     Untyped,
+    /// `match a { low => … }`: chỉ là một tên có sẵn khi `low` là hằng.
+    Constant,
     /// `mac!()`.
     Macro,
     /// `#[derive(D)]`, `#[att]`.
@@ -66,7 +68,7 @@ impl Kind {
             // Chỗ của kiểu đã nhận ra riêng, nên biến cùng tên là đủ để che.
             Kind::Value | Kind::Either | Kind::Untyped => &[Value],
             Kind::Macro => &[Space::Macro],
-            Kind::Attribute => &[],
+            Kind::Attribute | Kind::Constant => &[],
         }
     }
 }
@@ -157,18 +159,14 @@ const OPTIONS: &[&str] = &[
 /// `derive` của std: không kèm thuộc tính phụ nào ngoài `#[default]`.
 const DERIVES: &[&str] = &["Clone", "Copy", "Debug", "Default", "Eq", "Hash", "Ord", "PartialEq", "PartialOrd"];
 
-/// Từ khóa mở một item, hay một biểu thức có khối.
-const OPENING: &[&str] = &[
-    "fn", "struct", "enum", "union", "trait", "type", "mod", "use", "static", "extern", "where", "if", "while", "match", "for",
-    "loop", "let", "dyn", "impl",
-];
-
 /// Mẫu, danh sách tham số dài hơn thế này thì thôi đọc: mã thật không tới.
 const MAX_PATTERN: usize = 1024;
 /// Token trước chữ `fn`: `pub(in crate::a) const unsafe extern "C"`.
 const MAX_QUALIFIERS: usize = 10;
 /// Tìm chỗ hết của một biểu thức, quá thì lấy hết ngoặc bọc ngoài.
 const MAX_BODY: usize = 1024;
+/// Token của các trường, tìm từ một thuộc tính.
+const MAX_FIELDS: usize = 8192;
 /// Bước cho việc khớp lời gọi macro với luật của nó, cả file.
 const MACRO_FUEL: usize = 4_000_000;
 
@@ -219,23 +217,18 @@ impl<'a> Code<'a> {
         i.checked_sub(n).is_some_and(|k| self.is(k, c))
     }
 
-    /// Từ ở `i` là một tên, dù viết giống từ khóa: `r#type` (lexer bỏ `r#`), hàm `union`.
+    /// Từ ở `i` là một tên. `r#type` còn nguyên `r#` nên không lẫn với từ khóa; `union` và
+    /// `async` thì phải xem chỗ đứng.
     fn plain(&self, i: usize) -> bool {
         let Some(w) = self.word(i).map(|w| w.split_once("::").map_or(w, |(first, _)| first)) else { return false };
-        if !KEYWORDS.contains(&w) {
-            return true;
+        match w {
+            "async" => self.is(i + 1, '('),
+            "union" => match self.word(i + 1) {
+                Some(next) => matches!(next, "as" | "in" | "if"),
+                None => self.is(i + 1, '(') || [')', ',', ';', '}', '.', '?'].iter().any(|c| self.is(i + 1, *c)),
+            },
+            _ => !KEYWORDS.contains(&w),
         }
-        let ends = |k: usize| [')', ',', ';', '}', '.', '?'].iter().any(|c| self.is(k, *c));
-        let item = matches!(w, "struct" | "enum" | "union" | "trait" | "type" | "mod" | "use" | "static");
-        if let Some(next) = self.word(i + 1) {
-            // `r#type as u8`, `for r#type in v`.
-            return OPENING.contains(&w) && (matches!(next, "as" | "in") || item && next == "if");
-        }
-        if !OPENING.contains(&w) {
-            return false;
-        }
-        // `match (a) { … }` mở một khối, `r#match(a);` thì không.
-        ends(i + 1) || self.is(i + 1, '(') && (item || w != "fn" && w != "impl" && w != "dyn" && ends(self.ends[i + 1] + 1))
     }
 
     /// `:` không thuộc `::`.
@@ -357,9 +350,22 @@ impl<'a> Code<'a> {
             !field && !self.is(k + 1, '(') && !self.is(k + 1, '!') && !self.before(*k, 1, '.')
         };
         let words = (from..to.min(from + MAX_PATTERN)).filter(named).filter_map(|k| Some((k, self.word(k)?)));
-        // `r#type: u8`, `(r#type, b)`.
-        let raw = |k: usize, w: &str| self.plain(k) || k + 1 == to && OPENING.contains(&w);
+        let raw = |k: usize, w: &str| self.plain(k) || k + 1 == to && w == "union";
         words.filter(|(k, w)| !w.contains("::") && w.starts_with(lower) && raw(*k, w)).collect()
+    }
+
+    /// Tên trong mẫu ở `from..to` mà có thể là một hằng có sẵn: không phải `ref x`, `x @ …`, hay
+    /// trường viết tắt `S { x }`.
+    fn constants(&self, from: usize, to: usize) -> Vec<(usize, &'a str)> {
+        let mut found = self.pattern(from, to);
+        let end = to.min(from + MAX_PATTERN).min(self.ends.len());
+        let braces: Vec<(usize, usize)> = (from..end).map(|k| (k, self.ends[k])).filter(|b| b.1 > 0).collect();
+        found.retain(|(k, _)| {
+            let inner = braces.iter().rfind(|b| b.0 < *k && *k < b.1);
+            let short = inner.is_some_and(|b| self.is(b.0, '{')) && !self.colon(k.wrapping_sub(1));
+            !short && !self.is(k + 1, '@') && !matches!(self.word_before(*k, 1), Some("ref" | "mut"))
+        });
+        found
     }
 
     /// Mẫu của từng tham số trong `fn f<…>(…)`, `i` là chữ `fn`.
@@ -438,7 +444,7 @@ impl<'a> Code<'a> {
         let Some(open) = open.filter(|k| self.is(*k, '{')) else { return HashSet::new() };
         let mut k = open + 1;
         let mut out = HashSet::new();
-        for _ in 0..MAX_BODY {
+        for _ in 0..MAX_FIELDS {
             if k >= self.ends[open].min(self.toks.len()) {
                 break;
             }
@@ -575,7 +581,13 @@ fn attribute<'a>(code: &Code<'a>, from: usize, to: usize, helper: bool, paramete
         // Biến của closure, và chỗ hết closure đó.
         let mut own: HashSet<&str> = HashSet::new();
         let mut closed = 0;
+        let mut depth = 0usize;
         for k in head..end.min(head + MAX_PATTERN) {
+            if code.is(k, '(') {
+                depth += 1;
+            } else if code.is(k, ')') {
+                depth = depth.saturating_sub(1);
+            }
             if code.assigns(k) && k >= value {
                 value = code.expression(k + 1, end);
             }
@@ -588,7 +600,7 @@ fn attribute<'a>(code: &Code<'a>, from: usize, to: usize, helper: bool, paramete
                 own.extend(code.pattern(k + 1, params.1).into_iter().map(|p| p.1));
             }
             let Some(w) = code.word(k).filter(|w| !own.contains(w)) else { continue };
-            if k == head && !matches!(w, "error" | "display") {
+            if k == head && !matches!(w, "error" | "display" | "debug") {
                 continue;
             }
             if labels && code.word_before(k, 2) != Some("extends") {
@@ -597,24 +609,37 @@ fn attribute<'a>(code: &Code<'a>, from: usize, to: usize, helper: bool, paramete
             let first = w.split("::").next().unwrap_or(w);
             let upper = first.starts_with(char::is_uppercase);
             // `#[error("{}", name(.0))]`, `#[snafu(display("{}", name(id)))]`: sau chuỗi là biểu thức.
-            let text = matches!(code.toks.get(k + 2).map(|t| &t.tok), Some(Tok::Str(_))) && code.is(k + 3, ',');
-            if text && code.is(k + 1, '(') && matches!(w, "error" | "display") {
+            let text = matches!(code.toks.get(k + 2).map(|t| &t.tok), Some(Tok::Str(_))) && (code.is(k + 3, ',') || code.is(k + 3, ')'));
+            if text && code.is(k + 1, '(') && matches!(w, "error" | "display" | "debug") {
                 texts = (k + 2, code.ends[k + 1].min(end));
+                if let Tok::Str(text) = &code.toks[k + 2].tok {
+                    // `{x}` là trường, tham số `x = …`, hay hằng có sẵn.
+                    for name in formatted(text).into_iter().filter(|n| !KEYWORDS.contains(n)) {
+                        let given = (k + 3..texts.1).any(|k| code.word(k) == Some(name) && code.assigns(k + 1));
+                        if !given && !fields.get_or_insert_with(|| code.fields_after(to + 1)).contains(name) {
+                            out.push((k + 2, name, Kind::Value));
+                        }
+                    }
+                }
                 value = value.max(texts.1);
                 continue;
             }
-            if matches!(w, "value_parser" | "custom" | "method" | "assert") && code.is(k + 1, '(') {
+            if matches!(w, "value_parser" | "custom" | "method" | "assert") && code.is(k + 1, '(')
+                // `source(from(Conn, open))`.
+                || w == "from" && code.is(k + 1, '(') && code.seek(k + 2, MAX_PATTERN, |k| k >= end || code.is(k, ',') || code.is(k, ')')).is_some_and(|k| code.is(k, ','))
+            {
                 value = value.max(code.ends[k + 1].min(end));
                 continue;
             }
-            // `make()`: tùy chọn của thuộc tính thì không viết ngoặc rỗng.
-            let call = code.is(k + 1, '(') && code.is(k + 2, ')');
+            // `make()`: tùy chọn của thuộc tính thì không viết ngoặc rỗng. `br(if(open(1)))`: nằm
+            // trong một tùy chọn khác thì cũng coi là lời gọi.
+            let call = code.is(k + 1, '(') && (code.is(k + 2, ')') || depth > 1);
             if w == first && code.is(k + 1, '!') && !code.is(k + 2, '=') {
                 out.push((k, w, Kind::Macro));
                 continue;
             }
             let named = (k < value || call) && w == first && !code.assigns(k + 1) && !code.is(k + 1, '!') && !code.colon(k + 1);
-            if (upper && !code.assigns(k + 1) || named && !KEYWORDS.contains(&w)) && k >= params.1 && !code.before(k, 1, '.') && !code.before(k, 1, ':') {
+            if (upper && !code.assigns(k + 1) || named && !KEYWORDS.contains(&w)) && k >= params.1 && !code.before(k, 1, '.') && !(code.before(k, 1, ':') && code.before(k, 2, ':')) {
                 let inside = texts.0 < k && k < texts.1 && !code.is(k + 1, '(');
                 if inside && fields.get_or_insert_with(|| code.fields_after(to + 1)).contains(first) {
                     continue;
@@ -653,6 +678,7 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
     let mut hidden = Shadows { limit: toks.len().saturating_mul(8), ..Shadows::default() };
     // Chỗ mà một mẫu đặt tên mới: không phải chỗ dùng.
     let mut binders: HashSet<usize> = HashSet::new();
+    let mut constants: Vec<(usize, &str, usize)> = Vec::new();
     // Ngoặc nhọn của `fn f<…>`, `impl<…>`, `for<…>`: tên đầu mỗi mục là tham số. Kèm số ngoặc
     // khác đang mở, vì dấu phẩy trong `Fn(u8, T)` không ngăn hai tham số.
     let mut generics = (0usize, 0usize);
@@ -776,6 +802,7 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
                 let end = code.seek(start, MAX_PATTERN, |k| k >= i || code.word(k) == Some("if") || bound(k)).unwrap_or(i);
                 let close = code.arm_end(i + 2, group.1);
                 arms.insert(group.0, close);
+                constants.extend(code.constants(start, end).into_iter().map(|(at, name)| (at, name, module)));
                 for (at, name) in code.pattern(start, end) {
                     binders.insert(at);
                     hidden.add(name, module, &[Value], (start, close));
@@ -866,6 +893,9 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
                 } else {
                     (code.seek(end, MAX_BODY, |k| k >= group.1 || code.is(k, ';')).unwrap_or(end), group.1)
                 };
+                if tested {
+                    constants.extend(code.constants(i + 1, end).into_iter().map(|(at, name)| (at, name, module)));
+                }
                 for (at, name) in code.pattern(i + 1, end) {
                     binders.insert(at);
                     hidden.add(name, module, &[Value], (start, close));
@@ -892,6 +922,7 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
                 let close = code.ends[i + 2];
                 if let Some(comma) = code.seek(i + 3, MAX_BODY, |k| k >= close || code.is(k, ',')) {
                     let end = code.seek(comma, MAX_PATTERN, |k| k >= close || code.word(k) == Some("if")).unwrap_or(close);
+                    constants.extend(code.constants(comma + 1, end).into_iter().map(|(at, name)| (at, name, module)));
                     for (at, name) in code.pattern(comma, end) {
                         binders.insert(at);
                         hidden.add(name, module, &[Value], (comma, close));
@@ -951,6 +982,8 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
         };
         let made: Option<&[Space]> = match kept {
             _ if path => None,
+            // `asm!("{}", const LIMIT)` không khai gì.
+            Some("const") if !code.colon(i + 1) => None,
             Some("fn" | "const" | "static") => Some(&[Value]),
             Some("enum" | "union" | "trait" | "type" | "mod") => Some(&[Type]),
             Some("struct") if code.is(head.0, '{') => Some(&[Type]),
@@ -1054,6 +1087,7 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
         true
     });
     found.extend(again);
+    found.extend(constants.into_iter().map(|(at, name, module)| Bare { at, name, line: toks[at].line, module, kind: Kind::Constant, only: None }));
     found.sort_by_key(|b| b.at);
     names.all = found;
     names

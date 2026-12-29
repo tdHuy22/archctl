@@ -84,6 +84,71 @@ pub(crate) fn join_paths(toks: &[Token]) -> Cow<'_, [Token]> {
     Cow::Owned(out)
 }
 
+/// `#[serde(default = "crate::a::f")]`: chuỗi là một đường dẫn hay một kiểu, macro đọc nó như
+/// mã. Đổi chuỗi đó thành token của nó.
+pub(crate) fn open_strings(toks: Vec<Token>, lex: impl Fn(&str) -> Vec<Token>) -> Vec<Token> {
+    const ATTRIBUTES: &[&str] =
+        &["serde", "schemars", "serde_as", "derivative", "educe", "prost", "darling", "builder", "validate"];
+    const KEYS: &[&str] = &[
+        "as", "bound", "compare_with", "crate", "custom", "default", "deserialize_as", "deserialize_with", "enumeration",
+        "format_with", "from", "function", "getter", "hash_with", "into", "oneof", "remote", "schema_with", "serialize_as",
+        "serialize_with", "skip_serializing_if", "try_from", "with",
+    ];
+    if !toks.iter().any(|t| matches!(&t.tok, Tok::Word(w) if ATTRIBUTES.contains(&w.as_str()))) {
+        return toks;
+    }
+    let code = |found: &[Token]| {
+        let mut open = Vec::new();
+        found.iter().any(|t| matches!(t.tok, Tok::Word(_)))
+            && found.iter().all(|t| match &t.tok {
+                Tok::Punct(c @ ('(' | '[')) => {
+                    open.push(*c);
+                    true
+                }
+                Tok::Punct(')') => open.pop() == Some('('),
+                Tok::Punct(']') => open.pop() == Some('['),
+                Tok::Punct(c) => ":<>,&+=-?*".contains(*c),
+                Tok::Word(_) | Tok::Quote(_) => true,
+                _ => false,
+            })
+            && open.is_empty()
+    };
+    let mut out: Vec<Token> = Vec::with_capacity(toks.len());
+    // Số `[` đang mở kể từ `#[`, và thuộc tính đang đọc.
+    let mut depth = 0usize;
+    let mut of: Option<String> = None;
+    for t in toks {
+        let n = out.len();
+        match &t.tok {
+            Tok::Punct('[') if depth > 0 => depth += 1,
+            Tok::Punct('[') if n > 0 && is_punct(&out, n - 1, '#') || n > 1 && is_punct(&out, n - 1, '!') && is_punct(&out, n - 2, '#') => {
+                depth = 1;
+                of = None;
+            }
+            Tok::Punct(']') => depth = depth.saturating_sub(1),
+            Tok::Word(w) if depth > 0 && ATTRIBUTES.contains(&w.as_str()) => of = Some(w.clone()),
+            Tok::Str(text) if depth > 0 && of.is_some() && n > 1 && is_punct(&out, n - 1, '=') => {
+                let key = next_word(&out, n - 2).filter(|k| KEYS.contains(k));
+                let mut found = if key.is_some() { lex(text) } else { Vec::new() };
+                if code(&found) {
+                    // `with = "m"` gọi `m::serialize`.
+                    if key == Some("with") && of.as_deref() == Some("serde")
+                        && let [Token { tok: Tok::Word(w), .. }] = &mut found[..]
+                        && !w.contains("::")
+                    {
+                        w.push_str("::serialize");
+                    }
+                    out.extend(found.into_iter().map(|f| Token { line: t.line, ..f }));
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        out.push(t);
+    }
+    out
+}
+
 /// Ngoặc vuông nào đi với ngoặc nào, và các `#[…]`, `#![…]` nằm ở đâu. Nhờ vậy thuộc tính
 /// dài bao nhiêu cũng tìm được đầu mà không phải lùi từng token.
 pub(super) struct Squares {

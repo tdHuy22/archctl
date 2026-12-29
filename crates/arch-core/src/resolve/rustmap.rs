@@ -546,6 +546,7 @@ impl Map<'_> {
     /// Thư mục của các module con của `mod name { … }` viết trong `parent`.
     fn inner_places(&mut self, parent: ModId, name: &str, (paths, usual): &(Vec<(String, Cond)>, Cond)) -> Rc<[Place]> {
         const MAX_PLACES: usize = 64;
+        let name = name.trim_start_matches("r#");
         let outer = Rc::clone(&self.s.modules[parent].places);
         let mut out: Vec<Place> = Vec::new();
         for p in outer.iter() {
@@ -643,6 +644,7 @@ impl Map<'_> {
     }
 
     fn usual_file(&self, Place { dir, .. }: &Place, name: &str) -> Option<String> {
+        let name = name.trim_start_matches("r#");
         let at = if dir.is_empty() { name.to_string() } else { format!("{dir}/{name}") };
         self.r.first_file([format!("{at}.rs"), format!("{at}/mod.rs")])
     }
@@ -1507,7 +1509,7 @@ impl Map<'_> {
                 if doubtful {
                     made = self.s.conds.or(made, cond);
                 } else if own && hidden || !matches!(&decl.what, What::Use(p) if self.names_itself(m, name, p)) {
-                    let covers = if matches!(decl.what, What::Value) { &mut values } else { &mut types };
+                    let covers = if matches!(decl.what, What::Value | What::Constant) { &mut values } else { &mut types };
                     *covers = self.s.conds.or(*covers, cond);
                     if matches!(decl.what, What::Use(_)) {
                         used = self.s.conds.or(used, cond);
@@ -1519,7 +1521,7 @@ impl Map<'_> {
                 let seen_by = self.seen_by(m, &decl.seen);
                 let ways = match &decl.what {
                     What::Type => vec![Way::sure(To::Item(m, false), cond)],
-                    What::Value => vec![Way::sure(To::Item(m, true), cond)],
+                    What::Value | What::Constant => vec![Way::sure(To::Item(m, true), cond)],
                     What::Use(path) => self.follow(m, path, cond, Asking { own: Some(path), ..ask }),
                     _ => {
                         let found = self.declared(m, name, piece, decl);
@@ -1894,7 +1896,7 @@ impl Map<'_> {
                 let itself = matches!(&decl.what, What::Use(p) if Some(p) == ask.own || !p.external && p.path.split("::").next() == Some(name));
                 let itself = itself || matches!(&decl.what, What::Use(p) if self.names_own(m, name, p));
                 let gone = decl.call.is_some_and(|c| piece.doubtful.contains(&c));
-                if !itself && !gone && !matches!(decl.what, What::Value) {
+                if !itself && !gone && !matches!(decl.what, What::Value | What::Constant) {
                     let local = piece.written(decl.call, decl.cond, &mut self.s.conds);
                     let local = self.s.conds.and(piece.cond, local);
                     let when = self.when(m, local);
@@ -2259,6 +2261,11 @@ impl Map<'_> {
         if self.s.cut || self.s.cut_shared {
             out.push(Dependency::new(1, "(quá nhiều tên, nhiều nhánh để lần hết)".to_string(), vec![Resolved::Cut], false));
         }
+        for d in &mut out {
+            if d.import.spec.contains("r#") {
+                d.import.spec = d.import.spec.replace("r#", "");
+            }
+        }
         out.sort_by_key(|d| d.import.line);
         out
     }
@@ -2442,10 +2449,10 @@ impl Map<'_> {
                             let covers = match own.to {
                                 To::Crate(..) | To::Unsure(_) => true,
                                 _ if matches!(kind, Kind::Macro | Kind::Attribute) => false,
-                                To::Module(_) => !value(&way.to) && kind != Kind::Value,
+                                To::Module(_) => !value(&way.to) && !matches!(kind, Kind::Value | Kind::Constant),
                                 // `struct T;` là cả kiểu lẫn giá trị, `struct T { … }` thì không.
                                 To::Item(_, false) => !(value(&way.to) && names.types.contains(&(module, name))),
-                                _ => value(&way.to) || kind == Kind::Value,
+                                _ => value(&way.to) || matches!(kind, Kind::Value | Kind::Constant),
                             };
                             if covers {
                                 let rest = self.s.conds.not(own.cond);
@@ -2497,6 +2504,16 @@ impl Map<'_> {
             if fits && sure && !b.to.is_vague() && self.sees(inside, b.seen_by) {
                 out.push(Way::sure(b.to, b.cond));
             }
+        }
+        if kind == Kind::Constant {
+            let constant = |d: &Decl| matches!(d.what, What::Constant);
+            out.retain(|w| match w.to {
+                To::Item(at, true) => {
+                    let pieces = self.pieces(at, false);
+                    pieces.all.iter().any(|p| p.source.scopes[p.scope].decls.get(name).is_some_and(|all| all.iter().any(constant)))
+                }
+                _ => false,
+            });
         }
         // Gốc crate đưa lại cả `struct stat` lẫn `fn stat`: chỗ viết cho biết là cái nào.
         let value = |w: &Way| matches!(w.to, To::Item(_, true));
@@ -2861,7 +2878,7 @@ impl Map<'_> {
             for decl in block.decls.get(first).into_iter().flatten() {
                 let when = self.s.conds.and(cond, decl.cond);
                 let itself = matches!(&decl.what, What::Use(p) if p == path);
-                if when == NEVER || itself || matches!(decl.what, What::Value) {
+                if when == NEVER || itself || matches!(decl.what, What::Value | What::Constant) {
                     continue;
                 }
                 if !matches!(decl.what, What::Use(_)) {

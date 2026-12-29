@@ -167,8 +167,10 @@ pub enum What {
     Use(UsePath),
     /// `struct`, `enum`, `trait`…
     Type,
-    /// `fn`, `const`, `static`.
+    /// `fn`, `static`.
     Value,
+    /// `const`: đứng trong mẫu thì là chính nó, không phải biến mới.
+    Constant,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -642,7 +644,7 @@ impl Reader<'_> {
                 let start = before_qualifiers(toks, i);
                 let own = self.condition(start);
                 let cond = self.conds.and(here, own);
-                self.declare(name, seen(toks, start), cond, What::Value);
+                self.declare(name, seen(toks, start), cond, if word == "const" { What::Constant } else { What::Value });
             }
             if self.rules.as_ref().is_some_and(|(_, end)| i >= *end) {
                 self.rules = None;

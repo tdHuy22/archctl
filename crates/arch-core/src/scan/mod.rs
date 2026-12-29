@@ -486,8 +486,9 @@ fn last_segment(word: &str) -> Option<&str> {
 
 /// Token của một file Rust, đường dẫn viết rời thì đã ghép.
 pub(crate) fn rust_tokens(src: &str) -> Vec<lexer::Token> {
-    let config = LexConfig { char_literals: CharLit::Kept, ..Lang::Rust.config() };
-    rustlang::join_paths(&lexer::lex(src, &config)).into_owned()
+    let config = LexConfig { char_literals: CharLit::Kept, raw_names: true, ..Lang::Rust.config() };
+    let toks = rustlang::open_strings(lexer::lex(src, &config), |text| lexer::lex(text, &config));
+    rustlang::join_paths(&toks).into_owned()
 }
 
 pub(crate) use rustlang::{join_paths, names_test};

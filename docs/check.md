@@ -679,6 +679,9 @@ cảnh báo: mọi import tuyệt đối thành gói bên thứ ba.
 - **Rust: tên viết trần trong thuộc tính của gói ngoài**, `#[x(open)]`, tính là hàm `open` khi
   gốc crate đưa lại hàm đó; với thuộc tính quen (`arg`, `serde`, `instrument`…) thì là tùy chọn.
   Báo thừa khi tùy chọn của một thuộc tính lạ trùng tên một hàm như vậy.
+  Chuỗi là đường dẫn hay kiểu trong `serde`, `schemars`, `derivative`, `educe`, `prost`,
+  `darling`, `builder`, `validate` được đọc như mã: `#[serde(default = "crate::a::f")]`,
+  `with = "m"`. Chuỗi của thuộc tính khác thì không, vì không biết nó là mã hay là chữ.
 - **Rust: hai glob cùng đưa vào một tên thì tính cả hai.** `use a::*; use b::*;` mà cả hai
   có `redis`: rustc coi là mơ hồ hay chọn theo luật che nhau, archctl báo cả hai đích.
 - **Rust: `#[path = "…"]`** tuyệt đối hay ra ngoài repo thì dừng ở file khai nó.

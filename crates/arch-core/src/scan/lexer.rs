@@ -75,6 +75,8 @@ pub struct LexConfig {
     pub triple_quoted: bool,
     /// Rust `r#"..."#`.
     pub raw_hash_strings: bool,
+    /// Giữ `r#` trước tên trùng từ khóa: `r#match(1)` là một lời gọi hàm.
+    pub raw_names: bool,
     pub char_literals: CharLit,
     /// Chỉ JavaScript và TypeScript.
     pub regex_literals: bool,
@@ -111,6 +113,7 @@ impl LexConfig {
             nested_block_comment: false,
             triple_quoted: false,
             raw_hash_strings: false,
+            raw_names: false,
             char_literals: CharLit::Quoted,
             regex_literals: false,
             jsx: false,
@@ -126,6 +129,13 @@ impl LexConfig {
         }
     }
 }
+
+/// Từ khóa Rust ở mọi edition. `async`, `dyn` là tên thường ở edition 2015, nên không kể.
+const RUST_KEYWORDS: &[&str] = &[
+    "as", "break", "const", "continue", "else", "enum", "extern", "fn", "for", "if", "impl", "in", "let", "loop", "match",
+    "mod", "move", "mut", "pub", "ref", "return", "static", "struct", "trait", "type", "unsafe", "use", "where", "while",
+    "yield",
+];
 
 /// Trường f-string lồng nhau tối đa; Python thật hiếm khi quá vài tầng.
 const MAX_FSTRING_DEPTH: usize = 32;
@@ -1112,7 +1122,8 @@ impl Lexer<'_> {
         }
         let mut word: String = self.cs[start..self.i].iter().collect();
         if self.cfg.raw_hash_strings && word.contains('#') {
-            word = word.replace("r#", "");
+            let kept = |part: &str| self.cfg.raw_names && part.strip_prefix("r#").is_some_and(|w| RUST_KEYWORDS.contains(&w));
+            word = word.split("::").map(|p| if kept(p) { p } else { p.trim_start_matches("r#") }).collect::<Vec<_>>().join("::");
         }
         self.out.push(Token { tok: Tok::Word(word.clone()), line: self.line });
         self.word_end = self.i;

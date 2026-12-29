@@ -2306,7 +2306,7 @@ fn f() { println!("{open}", open = 1); let x: fd_t = g(); } // § net
 fn ten_tran_cac_cach_viet_kho() {
     let one = |name: &str, body: &str| format!("=== src/{name}.rs\nuse crate::*; // § lib\n{body}\n");
     let mut repo = String::from(
-        "=== Cargo.toml\n[package]\nname = \"app\"\nedition = \"2024\"\n=== src/net.rs\npub struct T; pub struct Error; pub fn K() {} pub struct st { a: u8 } pub fn st(x: u8) {} pub fn open(x: u8) -> u8 { x } pub const LIMIT: u8 = 1; pub static mut COUNT: u8 = 0;\n#[macro_export] macro_rules! unrelated { () => {} } macro_rules! mac { () => { 1 } } pub(crate) use mac;\n",
+        "=== Cargo.toml\n[package]\nname = \"app\"\nedition = \"2024\"\n=== src/net.rs\npub struct T; pub struct Error; pub fn K() {} pub struct st { a: u8 } pub fn st(x: u8) {} pub fn open(x: u8) -> u8 { x } pub const LIMIT: u8 = 1; pub static mut COUNT: u8 = 0; pub const low: u8 = 1; pub fn r#move(a: u8) {}\n#[macro_export] macro_rules! unrelated { () => {} } macro_rules! mac { () => { 1 } } pub(crate) use mac;\n",
     );
     let cases = [
         ("a1", "fn f(p: *const T) {} // § net"),
@@ -2387,11 +2387,26 @@ fn ten_tran_cac_cach_viet_kho() {
         ("m9", "#[display(\"{} {}\", open, st)] pub struct S<K, V> where K: A, V: B { open: K, st: V }"),
         ("n1", "fn a() { struct T { a: u8 } { use self::K::*; let c = T { a: 1 }; } }"),
         ("n2", "fn a() { const LIMIT: usize = 2; { use self::K::*; let a: Buf<LIMIT> = Buf; } }"),
+        ("o1", "#[derive(Debug)] struct S {\n #[serde(default = \"open\")] a: u8, // § net\n}"),
+        ("o2", "#[derive(Debug)] struct S {\n #[serde(with = \"crate::net\")] a: u8, // § net\n}"),
+        ("o3", "#[derive(Debug)] struct S {\n #[serde(skip_serializing_if = \"crate::net::open\")] a: u8, // § net\n}"),
+        ("o4", "#[derive(Debug)] struct S {\n #[serde(rename = \"open\", alias = \"crate::net\")] a: u8,\n}"),
+        ("o5", "#[derive(Debug)] struct S {\n #[cfg_attr(feature = \"s\", serde(from = \"Vec<T>\"))] a: u8, // § net\n}"),
+        ("o6", "fn f() { asm!(\"{}\", const LIMIT); } // § net"),
+        ("o7", "#[derive(Debug)] struct S {\n #[br(if(open(1)))] a: u8, // § net\n}"),
+        ("o8", "#[derive(Debug)] struct S {\n #[debug(\"{}\", open(1))] a: u8, // § net\n}"),
+        ("o9", "#[derive(Debug)] enum E {\n #[snafu(source(from(u8, open)))] A, // § net\n}"),
+        ("p1", "#[derive(Debug)] enum E {\n #[error(\"max {LIMIT} {a}\")] A { a: u8 }, // § net\n}"),
+        ("p2", "#[derive(Debug)] enum E {\n #[error(\"{LIMIT}\", LIMIT = 1)] A { a: u8 },\n #[error(\"{open}\")] B { open: u8 },\n}"),
+        ("p3", "fn f(a: u8) { match a { low => 1, _ => 0 }; } // § net"),
+        ("p4", "fn f(a: u8) { match a { open => 1, _ => 0 }; if let S { low } = a {} let k = |low: u8| 1; }"),
+        ("p5", "fn f(r#use: u8) { match r#use { 1 => open(1), _ => 2 }; } // § net"),
+        ("p6", "fn f() { r#move(1); } // § net"),
         ("n3", "#[display(\"{}\", open)] fn f() { let open: u8 = 1; } // § net"),
         ("b7", "fn f() { { use crate::own::T; g::<T>(); } }"),
     ];
     let mods: String = cases.iter().map(|(name, _)| format!("mod {name}; ")).collect();
-    repo.push_str(&format!("=== src/own.rs\npub struct T; pub struct K {{ a: u8 }} macro_rules! mac {{ () => {{ 1 }} }} pub(crate) use mac;\n=== src/lib.rs\n{mods}mod net; mod own; pub use net::{{T, Error, open, LIMIT, COUNT, st, K}}; pub use own::*; pub(crate) use net::mac;\n"));
+    repo.push_str(&format!("=== src/own.rs\npub struct T; pub struct K {{ a: u8 }} macro_rules! mac {{ () => {{ 1 }} }} pub(crate) use mac;\n=== src/lib.rs\n{mods}mod net; mod own; pub use net::{{T, Error, open, LIMIT, COUNT, st, K, low, r#move}}; pub use own::*; pub(crate) use net::mac;\n"));
     for (name, body) in cases {
         repo.push_str(&one(name, &body.replace("use crate::own::T; g::<T>(); } }", "use crate::own::T; g::<T>(); } } // § own")));
     }
