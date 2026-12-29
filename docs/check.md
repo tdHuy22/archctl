@@ -683,6 +683,8 @@ cảnh báo: mọi import tuyệt đối thành gói bên thứ ba.
   `darling`, `builder`, `validate` được đọc như mã: `#[serde(default = "crate::a::f")]`,
   `with = "m"`. Chuỗi của thuộc tính khác thì không, vì không biết nó là mã hay là chữ.
   Mặc định của trường `prost` chỉ tính khi có `::`, vì trường kiểu chuỗi cũng viết như vậy.
+- **Rust: `pub use a::open as hi`** với `open` là hàm, mà file khai nó có một `const` nào đó:
+  biến `hi` trong mẫu `match` bị tính nhầm là hằng của file ấy.
 - **Rust: hai glob cùng đưa vào một tên thì tính cả hai.** `use a::*; use b::*;` mà cả hai
   có `redis`: rustc coi là mơ hồ hay chọn theo luật che nhau, archctl báo cả hai đích.
 - **Rust: `#[path = "…"]`** tuyệt đối hay ra ngoài repo thì dừng ở file khai nó.

@@ -2431,6 +2431,10 @@ fn ten_tran_cac_cach_viet_kho() {
         ("q2", "#[derive(Debug)] struct S {\n #[debug(\"{}\", open)] open: u8, #[debug(\"{low}\")] low: u8, #[garde(inner(open(min = 1)))] b: u8,\n #[prost(string, default = \"open\")] c: u8,\n}"),
         ("q3", "fn f(a: u8) { const low: u8 = 2; match a { low => 1, _ => 0 }; }"),
         ("q4", "fn f(a: u8) { match a { high => 1, _ => 0 }; } // § net"),
+        ("q5", "#[derive(Debug)] enum E { A { #[debug(\"{}\", open)] open: u8, #[debug(\"{low}\")] low: u8 } }"),
+        ("q6", "#[derive(Debug)] enum E { A { a: T } } // § net"),
+        ("q7", "#[derive(Debug)] struct S {\n #[br(pre_assert(open(1)))] a: u8, // § net\n}"),
+        ("q8", "#[derive(Debug)] struct S {\n #[br(map(open))] a: u8, // § net\n}"),
         ("n3", "#[display(\"{}\", open)] fn f() { let open: u8 = 1; } // § net"),
         ("b7", "fn f() { { use crate::own::T; g::<T>(); } }"),
     ];

@@ -636,7 +636,7 @@ fn attribute<'a>(code: &Code<'a>, (from, to): (usize, usize), helper: bool, para
                 value = value.max(texts.1);
                 continue;
             }
-            if matches!(w, "value_parser" | "custom" | "method" | "assert") && code.is(k + 1, '(')
+            if matches!(w, "value_parser" | "custom" | "method" | "assert" | "map" | "try_map") && code.is(k + 1, '(')
                 // `source(from(Conn, open))`.
                 || w == "from" && code.is(k + 1, '(') && code.seek(k + 2, MAX_PATTERN, |k| k >= end || code.is(k, ',') || code.is(k, ')')).is_some_and(|k| code.is(k, ','))
             {
@@ -646,7 +646,7 @@ fn attribute<'a>(code: &Code<'a>, (from, to): (usize, usize), helper: bool, para
             // `make()`: tùy chọn của thuộc tính thì không viết ngoặc rỗng. Trong `br(if(…))`,
             // `br(args(…))` thì là biểu thức.
             let call = code.is(k + 1, '(') && (code.is(k + 2, ')') || k < calls);
-            if matches!(w, "if" | "args") && code.is(k + 1, '(') {
+            if matches!(w, "if" | "args" | "calc" | "pre_assert") && code.is(k + 1, '(') {
                 calls = calls.max(code.ends[k + 1].min(end));
             }
             if w == first && code.is(k + 1, '!') && !code.is(k + 2, '=') {
@@ -754,7 +754,7 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
             }
             attributes.1 = code.ends[open] + 1;
             let helper = matches!(block, Block::Enum | Block::Fields) || i < head.0 || after && inner.len() > 1;
-            let around = (block == Block::Fields || block == Block::Enum && group.0 != from).then_some(group.0).filter(|k| code.is(*k, '{'));
+            let around = Some(group.0).filter(|k| block == Block::Fields && code.is(*k, '{'));
             for (at, name, kind) in attribute(&code, (open + 1, code.ends[open]), helper, i < head.0, around, &mut fields) {
                 found.push(Bare { at, name, line: toks[at].line, module, kind, only: None });
             }
@@ -790,6 +790,8 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
                 None if wrapped => block,
                 None if foreign => Block::Extern,
                 None if i == head.0 => kind,
+                // `enum E { A { x: T } }`.
+                None if block == Block::Enum && group.0 == from && code.word(i.wrapping_sub(1)).is_some() => Block::Fields,
                 None => Block::Plain,
             };
             blocks.push(if wrapped { (from, to, this) } else { (i, code.ends[i], this) });
