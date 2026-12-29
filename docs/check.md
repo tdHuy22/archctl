@@ -383,6 +383,7 @@ chỗ như vậy. Luật đọc:
 | `a::b`, `a` là crate khai trong `Cargo.toml` của gói, hay thư viện chuẩn | crate `a` |
 | `net::http::f()` sau `use crate::net` | `crate::net::http::f`; cùng đích với câu `use` thì không báo lần hai |
 | `$crate::b::f()` trong `macro_rules!` | `crate::b::f` |
+| `T::new()`, `x: T`, `open()` sau `use crate::*`, mà `lib.rs` có `pub use net::T;` | nơi khai `T`, như viết `use crate::T;`; báo cáo ghi `crate::*::T`. Tên của chính file (item, tham số kiểu, biến) thì không tính |
 | `net::http::f()` sau `use crate::*` | tìm `net` trong module mà glob trỏ tới, theo cả glob của module đó; tên riêng tư chỉ module con thấy |
 | `use net::http;` sau `use crate::net;` hay `mod net;` | `crate::net::http` |
 | `::b::f()` | crate `b`; edition 2015 mà không có crate đó thì là module `b` ở gốc |
@@ -437,7 +438,7 @@ nào thì lời gọi là của macro khác, và thứ bọc trong nó được 
 không xét thứ tự viết. Khai triển ra `mod redis` thì `redis::f()` là
 module; không ra thì `redis` là crate. Macro không có định nghĩa trong repo
 (macro của gói ngoài, proc macro), lời gọi dài hơn 4.096 token, hay khai triển
-quá trần bước (theo cỡ file, nhiều nhất 3 triệu; cả repo 50 triệu), thì:
+quá trần bước (theo cỡ file, nhiều nhất 3 triệu; cả repo 200 triệu), thì:
 
 - `Cargo.toml` khai `redis`, và `redis` đứng ở chỗ của một tên trong lời gọi
   (`ext::gen! { redis }`): `redis::f()` trong thân hàm là `⚠ CHƯA PHÂN GIẢI`, vì có
@@ -665,13 +666,16 @@ cảnh báo: mọi import tuyệt đối thành gói bên thứ ba.
 - **Rust: macro của gói ngoài.** archctl không có định nghĩa của nó, nên thứ nó sinh ra
   chỉ được nói là không chắc (`⚠`), theo các quy tắc ở [mục Macro](#đường-dẫn-viết-thẳng-không-qua-use).
   `include!` một file do `build.rs` sinh ra cũng vậy.
-- **Rust: trần của macro chỉ báo cho tên gói.** Lời gọi quá trần mà nhận tên một *module
-  trong repo* thì không có `⚠`.
-- **Rust: vài chỗ hiếm còn sót im lặng.** Thuộc tính dài hơn 1.024 token hay hơn 64 cái
-  trước một item; hơn 64 bản `cfg` của một macro; `#[cfg_attr(…, path = "thư-mục")]` trên
-  `mod x { … }` có thân, khi điều kiện không bật; `struct` viết thường trùng tên crate, tới
-  qua nhiều tầng glob. Hết trần 50 triệu bước của cả repo thì `check` cả repo in `⚠` ở nơi
-  mà `check <file>` còn báo được đích.
+- **Rust: chạm trần thì nói ra.** Lời gọi macro quá dài hay quá trần bước mà nhận tên một
+  module trong repo: `⚠` khi luật cấm file đó tới module ấy. File có một tên trỏ quá nhiều
+  nơi, qua quá nhiều lượt `use` hay glob, đến mức archctl dừng lần: một dòng `⚠ (quá nhiều
+  tên, nhiều nhánh để lần hết)`, và phụ thuộc của file đó có thể thiếu. 87 gói thật không
+  gói nào chạm trần này. Hết trần 200 triệu bước của cả repo thì `check` cả repo in `⚠` ở
+  nơi mà `check <file>` còn báo được đích.
+- **Rust: tên trần tới từ `use crate::*` nhận theo cách viết.** Tên viết hoa, hoặc tên đứng
+  ngay trước `(`. Sót im lặng: hàm đưa làm giá trị (`map(open)`), kiểu viết thường.
+- **Rust: hai glob cùng đưa vào một tên thì tính cả hai.** `use a::*; use b::*;` mà cả hai
+  có `redis`: rustc coi là mơ hồ hay chọn theo luật che nhau, archctl báo cả hai đích.
 - **Rust: `#[path = "…"]`** tuyệt đối hay ra ngoài repo thì dừng ở file khai nó.
 - **Rust: một tên trỏ nhiều nơi theo `cfg` thì tính hết.** Với `#[cfg(unix)] use
   crate::sys as k; #[cfg(windows)] use ::winapi as k;`, `k::x::f()` là phụ thuộc tới cả

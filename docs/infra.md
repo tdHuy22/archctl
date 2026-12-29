@@ -775,6 +775,11 @@ lấy từ biến môi trường:
   → thêm `link Vote -> Result`, hoặc bỏ địa chỉ này khỏi mã
 ```
 
+Chỉ dò chuỗi ở component mà một `service` chạy (`runs`): component khác không có
+cạnh mạng nào để xét. Luật không có `service` thì `check` không mở file cấu hình
+nào và không dò chuỗi nào; ngoại lệ duy nhất là mã lấy tên topic từ biến môi
+trường, khi đó cần cấu hình để biết giá trị.
+
 Chuỗi được đọc theo đúng luật tên máy của biến môi trường (mục "Cạnh mạng" ở
 trên). Chỗ biến môi trường có tên khoá, ở đây tên khoá là chỗ chuỗi đứng:
 

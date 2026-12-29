@@ -2086,7 +2086,145 @@ fn qua_nhieu_dich_thi_bao() {
     std::fs::write(root.join("src/lib.rs"), lib).unwrap();
     let resolver = Resolver::new(&root);
     let cut = |f: &str| resolver.dependencies(Lang::Rust, f, Vec::new()).iter().any(|d| d.targets == [Resolved::Cut]);
-    assert!(cut("src/lib.rs"));
     assert!(!cut("src/m0.rs"));
+    assert!(cut("src/lib.rs"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// `use crate::*;` rồi dùng tên trần: là phụ thuộc tới nơi khai tên đó, như `use crate::T;`.
+#[test]
+fn ten_tran_toi_tu_glob() {
+    kiem(
+        "glob-tran",
+        r#"=== Cargo.toml
+[package]
+name = "app"
+edition = "2021"
+[dependencies]
+redis = "1"
+=== src/lib.rs
+pub mod a; pub mod b; pub mod net; pub mod facade; pub mod own; pub mod c; pub mod e;
+pub use net::{T, U, open, close, LIMIT, twice};
+pub use e::*;
+pub use redis::Client;
+=== src/net.rs
+pub struct T; pub struct U; pub fn open() {} pub fn close() {} pub fn twice() {} pub const LIMIT: u8 = 1;
+=== src/facade.rs
+pub use crate::net::T;
+=== src/a.rs
+use crate::*; // § lib
+pub fn f(x: T) { // § net
+    let y = LIMIT; // § net
+    open(); // § net
+    let c: Client; // § @redis
+    s.close(); // § -
+}
+=== src/b.rs
+use crate::*; // § lib
+pub struct W<T>(T); // § -
+pub fn g<U: Copy, V>(open: impl Fn(), x: U) { open(); } // § -
+pub fn h() { let close = 1; k(|close| close(2)); } // § -
+pub fn i() { let _ = || { let open = 1; }; } fn j() { open(); } // § net
+pub fn n<T: Default>() { T::default(); } // § -
+fn o(x: T) {} // § net
+mod inner { fn f(x: U) {} } // § -
+mod with { use crate::*; fn f(x: U) {} } // § lib net
+=== src/c.rs
+fn f() { crate::twice(); crate::e::only(); } // § net e
+=== src/e.rs
+pub fn twice() {} pub fn only() {}
+=== src/own.rs
+use crate::facade::*; // § facade
+pub fn f(x: T) {} // § -
+"#,
+    );
+}
+
+/// Macro khai ở file khác, thân viết `super::…` hay ghép `$crate::$n`: lời gọi quá dài vẫn
+/// phải nói ra module mà nó có thể dùng.
+#[test]
+fn macro_qua_dai_viet_super_hay_crate() {
+    let rows = "1, ".repeat(5_000);
+    let many: String = (0..300).map(|i| format!("n{i}, ")).collect();
+    kiem_moi(
+        "dai-super",
+        &format!(
+            r#"=== Cargo.toml
+[package]
+name = "app"
+edition = "2021"
+=== src/lib.rs
+#[macro_use] mod mac; pub mod a; pub mod net; pub mod deep; pub use net::open;
+=== src/mac.rs
+macro_rules! table {{ ($($v:expr,)*) => {{ pub static T: &[super::net::R] = &[$(super::net::R($v)),*]; }} }}
+macro_rules! of {{ ($n:ident, $($v:expr,)*) => {{ $crate::$n::open() }} }}
+macro_rules! up {{ ($n:ident, $($v:expr,)*) => {{ super::$n::open() }} }}
+macro_rules! item {{ ($n:ident, $($v:expr,)*) => {{ $crate::deep::$n() }} }} // § deep
+macro_rules! root {{ ($n:ident) => {{ $crate::$n() }} }}
+=== src/net.rs
+pub struct R(pub u32); pub fn open() {{}}
+=== src/deep.rs
+pub fn go() {{}}
+=== src/a.rs
+table! {{ {rows} }} // § ?net
+fn f() {{ of!(net, {rows}); }} // § ?net
+fn g() {{ up!(net, {rows}); }} // § ?net
+fn h() {{ item!(go, {rows}); }} // § -
+fn j() {{ root!(open); }} // § net
+fn i() {{ of!({many} net, {rows}); }} // § ?net
+"#
+        ),
+    );
+}
+
+/// Kết quả đã cụt được giữ lại cho file sau: file sau cũng phải nói là cụt.
+#[test]
+fn cham_tran_roi_thi_file_sau_cung_bao() {
+    let root = std::env::temp_dir().join(format!("archctl-rustmap-cut2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"app\"\nedition = \"2021\"\n").unwrap();
+    let mut lib = String::from("mod a; mod b; mod c;\n");
+    for i in 0..300 {
+        lib.push_str(&format!("mod m{i};\n#[cfg(target_os = \"o{i}\")] pub use crate::m{i} as k;\n"));
+        std::fs::write(root.join(format!("src/m{i}.rs")), "pub fn x() {}\n").unwrap();
+    }
+    std::fs::write(root.join("src/lib.rs"), lib).unwrap();
+    std::fs::write(root.join("src/a.rs"), "fn f() { crate::k::x(); }\n").unwrap();
+    std::fs::write(root.join("src/b.rs"), "#[cfg(target_os = \"o299\")] fn f() { crate::k::x(); }\n").unwrap();
+    // 70 thư mục cho một `mod` có thân, và chỉ thư mục thường lệ có file.
+    let dirs: String = (0..70).map(|i| format!("#[cfg_attr(feature = \"f{i}\", path = \"p{i}\")]\n")).collect();
+    std::fs::write(root.join("src/c.rs"), format!("{dirs}mod q {{ mod net; }}\nfn f() {{ q::net::x(); }}\n")).unwrap();
+    std::fs::create_dir_all(root.join("src/c/q")).unwrap();
+    std::fs::write(root.join("src/c/q/net.rs"), "pub fn x() {}\n").unwrap();
+    let cut = |r: &Resolver, f: &str| r.dependencies(Lang::Rust, f, Vec::new()).iter().any(|d| d.targets == [Resolved::Cut]);
+    let all = Resolver::new(&root);
+    assert!(cut(&all, "src/a.rs") && cut(&all, "src/b.rs"));
+    assert!(cut(&Resolver::new(&root), "src/c.rs"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// `cfg_attr(…, path)` nối nhau qua ba file là 27.000 module của cùng một file 2.000 hàm.
+#[test]
+fn nhieu_thu_muc_noi_nhau_khong_treo() {
+    let root = std::env::temp_dir().join(format!("archctl-rustmap-views-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"app\"\nedition = \"2021\"\n").unwrap();
+    std::fs::write(root.join("src/lib.rs"), "mod net; mod l0;\n").unwrap();
+    std::fs::write(root.join("src/net.rs"), "").unwrap();
+    for n in 0..3 {
+        let dirs: String = (0..30).map(|i| format!("#[cfg_attr(feature = \"g{n}_{i}\", path = \"s{i}\")]\n")).collect();
+        std::fs::write(root.join(format!("src/l{n}.rs")), format!("{dirs}mod w {{ #[path = \"../l{}.rs\"] pub mod y; }}\n", n + 1)).unwrap();
+        for i in 0..30 {
+            std::fs::create_dir_all(root.join(format!("src/s{i}"))).unwrap();
+        }
+    }
+    let leaf: String = (0..2_000).map(|i| format!("pub fn f{i}() {{ crate::net::q{i}(); }}\n")).collect();
+    std::fs::write(root.join("src/l3.rs"), leaf).unwrap();
+    let clock = testclock::Clock::start();
+    let deps = Resolver::new(&root).dependencies(Lang::Rust, "src/l3.rs", Vec::new());
+    assert!(deps.iter().any(|d| d.targets.contains(&Resolved::Path("src/net.rs".into()))));
+    assert!(clock.elapsed().as_secs() < 30, "{:?}", clock.elapsed());
     let _ = std::fs::remove_dir_all(&root);
 }

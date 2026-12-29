@@ -306,7 +306,9 @@ pub struct State {
     used: HashSet<Resolved>,
     /// File đang đọc chạm một trần cho mã đối kháng, nên có thể còn đích chưa thấy.
     cut: bool,
-    /// Như `cut`, mà ở phần dùng chung cho mọi file.
+    /// Đường dẫn × module đã xét, ở các file là nhiều module.
+    views: usize,
+    /// Như `cut`, mà ở phần dùng chung: file đọc sau lấy lại kết quả đã cụt.
     cut_shared: bool,
 }
 
@@ -543,13 +545,21 @@ impl Map<'_> {
                 let cond = self.s.conds.and(p.cond, when);
                 let dir = match own {
                     Some(own) if own.is_empty() || own == "." => p.path_dir.clone(),
-                    Some(own) => join(&p.path_dir, own).unwrap_or_default(),
+                    // Ra ngoài repo: module con của nó không có ở đây.
+                    Some(own) => match join(&p.path_dir, own) {
+                        Some(dir) => dir,
+                        None => continue,
+                    },
                     None if p.dir.is_empty() => name.to_string(),
                     None => format!("{}/{name}", p.dir),
                 };
                 if let Some(same) = out.iter_mut().find(|o| o.dir == dir) {
                     same.cond = self.s.conds.or(same.cond, cond);
-                } else if cond != NEVER && out.len() < MAX_PLACES {
+                } else if cond != NEVER {
+                    if out.len() >= MAX_PLACES {
+                        self.s.cut_shared = true;
+                        return out.into();
+                    }
                     out.push(Place { path_dir: dir.clone(), dir, cond });
                 }
             }
@@ -558,7 +568,7 @@ impl Map<'_> {
     }
 
     fn file_child(&mut self, parent: ModId, name: &str, file: &str, by_path: bool, cond: Cond) -> Option<ModId> {
-        const MAX_DEEP: usize = 64;
+        const MAX_DEEP: usize = 256;
         let key = Key::File(parent, file.to_string(), cond);
         if let Some(found) = self.s.ids.get(&key) {
             return Some(*found);
@@ -572,6 +582,7 @@ impl Map<'_> {
             }
             up = self.s.modules[at].parent;
         }
+        self.s.cut_shared |= up.is_some() && cond != NEVER;
         if up.is_some() || cond == NEVER {
             return None;
         }
@@ -733,6 +744,9 @@ impl Map<'_> {
     /// Mọi module của crate có gốc là `root`, và ghi chúng vào [`Carriers`].
     fn list(&mut self, root: ModId, plain: bool) -> Vec<ModId> {
         const MAX_MODULES: usize = 200_000;
+        // `libc` có khoảng 200.000 tên. Một file 2.000 hàm là hàng chục nghìn module thì ghi hết
+        // tên của nó là treo.
+        const MAX_NAMES: usize = 4_000_000;
         if !plain && !self.s.carriers[1].listed.contains(&root) {
             self.list(root, true);
         }
@@ -740,11 +754,13 @@ impl Map<'_> {
         let mut todo = vec![root];
         let mut seen = HashSet::new();
         let mut todo_left = false;
+        let mut names = 0;
         while let Some(m) = todo.pop() {
-            if seen.len() >= MAX_MODULES {
+            if seen.len() >= MAX_MODULES || names > MAX_NAMES {
                 todo_left = true;
             } else if seen.insert(m) {
                 all.push(m);
+                names += self.pieces(m, plain).all.iter().map(|p| p.source.scopes[p.scope].decls.len()).sum::<usize>();
                 todo.extend(self.kids(m, plain));
             }
         }
@@ -814,7 +830,7 @@ impl Map<'_> {
         }
         let any = self.spread(wild, plain);
         self.s.carriers[usize::from(plain)].any = any;
-        self.s.cut_shared |= self.s.cut || todo_left;
+        self.s.cut_shared |= todo_left;
         // Từ đây mỗi tên chỉ hỏi những module có thể có nó.
         self.s.tables[usize::from(plain)].unsolved = 0;
         all
@@ -1006,7 +1022,7 @@ impl Map<'_> {
                 }
                 if taken == NEVER && !defs.is_empty() {
                     out.all[at].doubtful.insert(k);
-                    if at == 0 && defs.iter().any(|d| d.def.glues) {
+                    if at == 0 && defs.iter().any(|d| d.def.glues || self.relative_elsewhere(m, d)) {
                         out.unread.push(call.clone());
                     }
                 }
@@ -1372,7 +1388,7 @@ impl Map<'_> {
             };
             left -= 1;
             if left == 0 {
-                self.s.cut = true;
+                self.s.cut_shared = true;
                 self.s.tables[t].unsolved += 1;
                 return false;
             }
@@ -1603,7 +1619,7 @@ impl Map<'_> {
         } else if out.len() < MAX_WAYS {
             out.push(new);
         } else {
-            self.s.cut = true;
+            self.s.cut_shared = true;
         }
     }
 
@@ -1706,6 +1722,19 @@ impl Map<'_> {
             let mut gone = gone.into_iter();
             // Đích phỏng đoán thì chỉ bỏ khi còn đích khác; tên bị che thì luôn bỏ.
             found.retain(|b| !(gone.next().unwrap_or(false) && (other || b.unless.as_ref().is_some_and(|u| u.written.is_some()))));
+        }
+        if ask.user.is_none() && found.len() > 1 {
+            // `pub use a::f;` che hàm `f` tới từ `pub use b::*;`. Lúc đang giải chưa biết `a::f`
+            // là hàm hay module, nên chỉ bỏ được ở đây.
+            let value = |b: &Binding| matches!(b.to, To::Item(_, true));
+            let named: Vec<_> = found.iter().filter(|b| value(b) && !b.glob && !b.guess && b.unless.is_none()).map(|b| (b.seen_by, b.cond)).collect();
+            for b in found.iter_mut().filter(|b| value(b) && b.glob) {
+                for &(_, cond) in named.iter().filter(|(seen, _)| seen.is_none() || *seen == b.seen_by) {
+                    let free = self.s.conds.not(cond);
+                    b.cond = self.s.conds.and(b.cond, free);
+                }
+            }
+            found.retain(|b| b.cond != NEVER);
         }
         found
     }
@@ -1995,7 +2024,7 @@ impl Map<'_> {
                     _ => next.push(way),
                 }
                 if next.len() >= MAX_WAYS {
-                    self.s.cut = true;
+                    self.s.cut_shared = true;
                     break;
                 }
             }
@@ -2120,7 +2149,21 @@ impl Map<'_> {
         self.s.file_walks = FILE_WALKS;
         self.s.cut = false;
         let source = self.source(file);
-        let modules = self.modules_of(file);
+        // Một file là hàng chục nghìn module (`cfg_attr(…, path)` nối nhau) thì xét mỗi đường
+        // dẫn ở từng module là treo.
+        const MAX_VIEWS: usize = 200_000;
+        const ALL_VIEWS: usize = 2_000_000;
+        let mut modules = self.modules_of(file);
+        let each = (source.refs.len() + source.calls.len()).max(1);
+        let views = if self.s.views > ALL_VIEWS { MAX_VIEWS / 10 } else { MAX_VIEWS };
+        let most = (views / each).max(1);
+        if modules.len() > 1 {
+            self.s.views += each * modules.len().min(most);
+        }
+        if modules.len() > most {
+            modules.truncate(most);
+            self.s.cut = true;
+        }
         let env = Rc::new(Env { source: Rc::clone(&source), up: None, cond: ALWAYS });
         let mut out = Vec::new();
         let mut seen: HashMap<String, Vec<Resolved>> = HashMap::new();
@@ -2170,6 +2213,7 @@ impl Map<'_> {
                 out.push(Dependency::new(r.line, spec, targets, told));
             }
         }
+        self.through_globs(&modules, &env, file, &used_targets, &mut out);
         self.s.used = used_targets;
         self.glued(&modules, &env, file, &mut out);
         if self.s.cut || self.s.cut_shared {
@@ -2222,6 +2266,65 @@ impl Map<'_> {
             at = s.outer.filter(|_| !s.module);
         }
         Vec::new()
+    }
+
+    /// `use crate::*;` rồi `T::new()` với `pub use net::T;` ở `lib.rs`: như viết `use crate::T;`,
+    /// nên là phụ thuộc tới `net.rs`. Chỉ thêm đích mà chưa câu `use` nào của file nói tới.
+    fn through_globs(&mut self, modules: &[ModId], env: &Rc<Env>, file: &str, used: &HashSet<Resolved>, out: &mut Vec<Dependency>) {
+        // Không biết khối nào thấy glob viết trong thân hàm, nên với nó tên của std là của std.
+        const PRELUDE: &[&str] = &["Option", "Some", "None", "Result", "Ok", "Err", "Vec", "String", "Box", "Default", "Iterator"];
+        let source = Rc::clone(&env.source);
+        let mut globs: Vec<(usize, &UsePath, Cond)> = Vec::new();
+        for (scope, s) in source.scopes.iter().enumerate() {
+            for g in &s.globs {
+                if !globs.iter().any(|(at, target, _)| *at == scope && **target == g.target) {
+                    globs.push((scope, &g.target, g.cond));
+                }
+            }
+        }
+        if globs.is_empty() {
+            return;
+        }
+        let code = self.tokens_of(file);
+        let names = bare_names(&code.toks);
+        let file_itself = Resolved::Path(file.to_string());
+        let mut told: HashSet<(usize, Resolved)> = HashSet::new();
+        for (scope, glob, cond) in globs {
+            // Module không phải gốc crate thì chính nó là đích, và câu `use` đã nói tới nó.
+            let mut from: Vec<(ModId, ModId, Cond)> = Vec::new();
+            for m in self.live(modules, cond) {
+                let r = PathRef::new(glob.clone(), Written::Use, 0, scope, cond);
+                for way in self.targets(m, env, &r, false) {
+                    let To::Module(t) = way.to else { continue };
+                    let Module { root, ref file, .. } = self.s.modules[t];
+                    if !way.guess && self.s.modules[root].file == *file && !from.contains(&(m, t, way.cond)) {
+                        from.push((m, t, way.cond));
+                    }
+                }
+            }
+            let block = !source.scopes[scope].module;
+            let here = |n: &&Bare| *n.inside == *source.scopes[scope].inline && !(block && PRELUDE.contains(&n.name));
+            for &Bare { name, line, .. } in names.iter().filter(|_| !from.is_empty()).filter(here) {
+                let mut ways = Vec::new();
+                for &(m, t, cond) in &from {
+                    let inside = self.enclosing(m, env, scope);
+                    for b in self.bindings(t, name, !self.sees(inside, Some(t)), OUTSIDE) {
+                        let when = self.s.conds.and(cond, b.cond);
+                        if when != NEVER && !b.guess && !b.to.is_vague() && self.sees(inside, b.seen_by) {
+                            ways.push(Way::sure(b.to, when));
+                        }
+                    }
+                }
+                let mut targets = self.settle(ways, file);
+                targets.retain(|t| {
+                    let known = matches!(t, Resolved::Path(_) | Resolved::Package(_));
+                    known && *t != file_itself && !used.contains(t) && told.insert((line, t.clone()))
+                });
+                if !targets.is_empty() {
+                    out.push(Dependency::new(line, format!("{}::*::{name}", glob.path), targets, false));
+                }
+            }
+        }
     }
 
     /// Đường dẫn mà macro trong repo ghép từ tham số của lời gọi: `g!(redis)` với
@@ -2351,8 +2454,7 @@ impl Map<'_> {
                     let env = Rc::new(Env { source, up: Some((Rc::clone(env), call.scope)), cond });
                     self.glued_in(m, &env, depth + 1, line, Vec::new(), fuel, out);
                 }
-                None if depth > 0 || d.def.glues => self.unread_heads(m, env, call, out),
-                None => {}
+                None => self.unread_heads(m, env, call, out),
             }
         }
         read
@@ -2361,7 +2463,8 @@ impl Map<'_> {
     /// Tham số của một lời gọi không khai triển được: chữ nào là crate đã khai thì không
     /// biết macro có dùng nó không.
     fn unread_heads(&mut self, m: ModId, env: &Rc<Env>, call: &Call, out: &mut Vec<(usize, String, Vec<Way>)>) {
-        const MAX_HEADS: usize = 256;
+        const MAX_HEADS: usize = 1024;
+        const MAX_PREFIXES: usize = 16;
         let code = self.tokens(m, &env.source);
         let args = code.arguments(call.open);
         // `g!(g!(g!(…)))`: lời gọi ngoài đã báo mọi chữ trong nó.
@@ -2371,7 +2474,50 @@ impl Map<'_> {
             }
             self.s.unread_to = code.end(call.open);
         }
+        let at = self.enclosing(m, env, call.scope);
+        let defs = self.defs_at(at, env, call);
+        let line = code.toks.get(call.open).map_or(0, |t| t.line);
+        // Lời gọi viết trong thân một macro khác: tham số là `$x`, chưa có gì để đoán.
+        let template = args.iter().any(|t| matches!(&t.tok, Tok::Word(w) if w.starts_with('$')) || t.tok == Tok::Punct('$'));
+        // `super::x::f` trong thân một macro khai ở file khác: của chỗ gọi, dù tham số là gì.
+        let written: Vec<(Def, Rc<RustFile>)> = defs
+            .iter()
+            .filter(|d| line > 0 && !template && self.relative_elsewhere(m, d))
+            .map(|d| (d.clone(), Rc::clone(&self.s.modules[d.at].source)))
+            .collect();
+        for (d, source) in written {
+            let name = call.path.rsplit("::").next();
+            for r in source.refs.iter().filter(|r| r.body_of.as_deref() == name && relative(&r.target)) {
+                // `super::$n::f`: tên phía sau xét ở dưới, cùng các tiền tố.
+                if r.target.path.contains('$') || r.target.path.split("::").all(|s| matches!(s, "self" | "super")) {
+                    continue;
+                }
+                let r = PathRef { scope: call.scope, cond: call.cond, body_of: None, ..r.clone() };
+                let spec = r.target.path.clone();
+                self.given(m, env, &r, (line, spec), d.cond, true, out);
+            }
+        }
+        if !defs.is_empty() && !defs.iter().any(|d| d.def.glues) {
+            return;
+        }
+        // `$crate::$n::f()`: chữ nhận vào là tên trong module đứng trước nó.
+        let mut prefixes: Vec<String> = Vec::new();
+        for d in defs.iter().filter(|_| !template) {
+            for prefix in &d.def.prefixes {
+                let own = (self.root_file(m), self.root_file(d.root));
+                let own = if own.0 == own.1 { Some("crate".to_string()) } else { self.crate_name(&own.1) };
+                let prefix = own.map_or_else(|| prefix.clone(), |own| prefix.replacen("$crate", &own, 1));
+                if !prefixes.contains(&prefix) {
+                    prefixes.push(prefix);
+                }
+            }
+        }
+        if prefixes.len() > MAX_PREFIXES {
+            prefixes.truncate(MAX_PREFIXES);
+            self.s.cut = true;
+        }
         let mut heads: Vec<(&str, usize)> = Vec::new();
+        let mut known: HashSet<&str> = HashSet::new();
         // Trong `#[…]` là thuộc tính, cờ `cfg`: `#[serde(…)]`, `#[cfg(freebsd14)]`.
         let mut skip = 0;
         for (k, t) in args.iter().enumerate() {
@@ -2390,11 +2536,21 @@ impl Map<'_> {
             let field = punct(k.checked_sub(1), '.') && !punct(k.checked_sub(2), '.');
             // `fn redis() { … }`: tên đang được đặt ra.
             let named = matches!(k.checked_sub(1).map(|k| &args[k].tok), Some(Tok::Word(w)) if matches!(w.as_str(), "fn" | "let"));
-            if bare && !joined && !field && !named && t.line > 0 && heads.len() < MAX_HEADS && heads.iter().all(|h| h.0 != name) {
+            if bare && !joined && !field && !named && t.line > 0 && known.insert(name) {
+                if heads.len() >= MAX_HEADS {
+                    self.s.cut = true;
+                    break;
+                }
                 heads.push((name, t.line));
             }
         }
         let file = self.root_file(m);
+        let at = |path: String, line: usize| PathRef::new(UsePath { path, rooted: false, external: false }, Written::Direct, line, call.scope, call.cond);
+        if let Some((_, line)) = heads.first() {
+            for prefix in prefixes.iter().filter(|p| p.split("::").any(|s| !matches!(s, "crate" | "self" | "super"))) {
+                self.given(m, env, &at(prefix.clone(), *line), (*line, prefix.clone()), ALWAYS, true, out);
+            }
+        }
         for (name, line) in heads {
             if matches!(name, "std" | "core" | "alloc" | "proc_macro" | "test" | "crate" | "self" | "super") {
                 continue;
@@ -2413,11 +2569,40 @@ impl Map<'_> {
             if !modules.is_empty() {
                 out.push((line, name.to_string(), modules));
             }
+            for prefix in &prefixes {
+                self.given(m, env, &at(format!("{prefix}::{name}"), line), (line, format!("{prefix}::{name}")), ALWAYS, false, out);
+            }
             // Không chắc là crate cũng tính: có khi chính lời gọi này làm nó không chắc.
             if krate && found.iter().any(|w| !w.guess && matches!(w.to, To::Crate(..) | To::Unsure(_))) {
                 let unsure = Way::sure(To::Unsure(name.into()), ALWAYS);
                 out.push((line, format!("::{name}"), vec![unsure]));
             }
+        }
+    }
+
+    /// Đích của một đường dẫn mà lời gọi macro không khai triển được có thể đã dùng. `items`:
+    /// kể cả khi nó chỉ là một tên trong chính module đứng trước nó, có thể không có thật.
+    #[allow(clippy::too_many_arguments)]
+    fn given(&mut self, m: ModId, env: &Rc<Env>, r: &PathRef, (line, spec): (usize, String), cond: Cond, items: bool, out: &mut Vec<(usize, String, Vec<Way>)>) {
+        let cond = self.s.conds.and(cond, r.cond);
+        if cond == NEVER {
+            return;
+        }
+        let found = self.targets(m, env, r, false);
+        let before = r.target.path.rsplit_once("::").map(|(path, _)| path.to_string());
+        let before = before.filter(|_| !items).map(|path| PathRef { target: UsePath { path, rooted: false, external: false }, ..r.clone() });
+        let before = before.map(|r| self.targets(m, env, &r, false)).unwrap_or_default();
+        let real = |to: &To| !matches!(to, To::Item(t, _) if before.iter().any(|b| b.to == To::Module(*t)));
+        let ways: Vec<Way> = found
+            .iter()
+            .filter(|w| real(&w.to))
+            .filter_map(|w| match w.to {
+                To::Module(t) | To::Item(t, _) if !w.guess => Some(Way::sure(To::Given(t), ALWAYS)),
+                _ => None,
+            })
+            .collect();
+        if !ways.is_empty() {
+            out.push((line, spec, ways));
         }
     }
 
@@ -2644,4 +2829,185 @@ fn shown(env: &Rc<Env>, r: &PathRef) -> String {
 fn hash(name: &str) -> u64 {
     use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
     BuildHasherDefault::<DefaultHasher>::default().hash_one(name)
+}
+
+/// Tên đứng một mình trong mã.
+struct Bare<'a> {
+    name: &'a str,
+    line: usize,
+    /// Các `mod x { … }` bọc ngoài.
+    inside: Rc<Vec<String>>,
+}
+
+/// Chỗ mà một tên do chính file đặt ra che tên cùng chữ tới từ glob.
+#[derive(Default)]
+struct Shadows<'a>(HashMap<(&'a str, usize), Vec<(usize, usize)>>);
+
+impl<'a> Shadows<'a> {
+    fn add(&mut self, name: &'a str, module: usize, from: usize, to: usize) {
+        self.0.entry((name, module)).or_default().push((from, to));
+    }
+
+    /// Gộp các khoảng chồng nhau, để tra bằng tìm nhị phân.
+    fn close(&mut self) {
+        for all in self.0.values_mut() {
+            all.sort_unstable();
+            let mut out: Vec<(usize, usize)> = Vec::new();
+            for &(from, to) in all.iter() {
+                match out.last_mut() {
+                    Some(last) if from <= last.1 => last.1 = last.1.max(to),
+                    _ => out.push((from, to)),
+                }
+            }
+            *all = out;
+        }
+    }
+
+    fn hides(&self, name: &str, module: usize, at: usize) -> bool {
+        let Some(all) = self.0.get(&(name, module)) else { return false };
+        let k = all.partition_point(|(from, _)| *from <= at);
+        k > 0 && at < all[k - 1].1
+    }
+}
+
+/// Tên có thể tới từ một `use …::*`, kèm dòng đầu tiên, trong từng module viết ở file: kiểu và
+/// hằng (`T::new()`, `x: T`), và hàm được gọi (`open()`). Bỏ chỗ mà tên là của chính file: item
+/// và `use` cùng khối, tham số kiểu, biến, tham số của hàm.
+fn bare_names(toks: &[Token]) -> Vec<Bare<'_>> {
+    const KEYWORDS: &[&str] = &[
+        "Self", "if", "while", "match", "return", "in", "for", "loop", "pub", "fn", "as", "else", "break", "move",
+        "unsafe", "where", "yield", "dyn", "impl", "extern", "let", "mut", "ref", "crate", "self", "super", "await",
+    ];
+    let word = |i: usize| match toks.get(i).map(|t| &t.tok) {
+        Some(Tok::Word(w)) => Some(w.as_str()),
+        _ => None,
+    };
+    let punct = |i: usize, c: char| toks.get(i).is_some_and(|t| t.tok == Tok::Punct(c));
+    let back = |i: usize, n: usize| i.checked_sub(n);
+    let ends = closings(toks);
+    // Chỗ hết phần đầu của item mở ở `i`, và chỗ hết cả item.
+    let item = |i: usize| {
+        let mut k = i;
+        while k < toks.len() && !punct(k, '{') && !punct(k, ';') {
+            k = ends[k].max(k) + 1;
+        }
+        (k, if punct(k, '{') { ends[k] + 1 } else { k })
+    };
+    let mut blocks: Vec<(usize, usize)> = vec![(0, toks.len())];
+    // Module đang đứng: số thứ tự, tên, chỗ hết.
+    let mut modules: Vec<(usize, Rc<Vec<String>>, usize)> = vec![(0, Rc::default(), toks.len())];
+    let mut opened = 0;
+    let mut found: Vec<(usize, &str, usize, Rc<Vec<String>>)> = Vec::new();
+    let mut hidden = Shadows::default();
+    // Ngoặc nhọn của `fn f<…>`, `impl<…>`, `for<…>`: tên đầu mỗi mục là tham số.
+    let mut generics = 0usize;
+    let mut head = (0, 0);
+    let mut skip = 0;
+    for i in 0..toks.len() {
+        while blocks.last().is_some_and(|b| i >= b.1) && blocks.len() > 1 {
+            blocks.pop();
+        }
+        while modules.last().is_some_and(|m| i >= m.2) && modules.len() > 1 {
+            modules.pop();
+        }
+        if i < skip {
+            continue;
+        }
+        let (module, inside) = modules.last().map(|(k, names, _)| (*k, Rc::clone(names))).unwrap_or_default();
+        let block = blocks.last().copied().unwrap_or((0, toks.len()));
+        if punct(i, '#') && (punct(i + 1, '[') || punct(i + 1, '!') && punct(i + 2, '[')) {
+            let open = if punct(i + 1, '[') { i + 1 } else { i + 2 };
+            skip = ends[open] + 1;
+            continue;
+        }
+        if punct(i, '{') {
+            blocks.push((i, ends[i]));
+            if let Some(name) = back(i, 1).and_then(word).filter(|_| back(i, 2).and_then(word) == Some("mod")) {
+                opened += 1;
+                let mut names = Vec::clone(&inside);
+                names.push(name.to_string());
+                modules.push((opened, Rc::new(names), ends[i]));
+            }
+        } else if punct(i, '<') {
+            let opens = matches!(back(i, 1).and_then(word), Some("impl" | "for"))
+                || matches!(back(i, 2).and_then(word), Some("fn" | "struct" | "enum" | "union" | "trait" | "type"));
+            generics += usize::from(opens || generics > 0);
+        } else if punct(i, '>') && !back(i, 1).is_some_and(|k| punct(k, '-') || punct(k, '=')) {
+            generics = generics.saturating_sub(1);
+        }
+        let Some(w) = word(i) else { continue };
+        match w {
+            "fn" | "struct" | "enum" | "union" | "trait" | "type" | "impl" if i >= head.0 => {
+                head = item(i);
+                generics = 0;
+            }
+            // Tên mà câu `use` đưa vào, và chính nó thì không phải chỗ dùng.
+            "use" => {
+                let end = (i..toks.len()).find(|&k| punct(k, ';')).unwrap_or(toks.len());
+                for k in i + 1..end {
+                    if let Some(name) = word(k).and_then(|w| w.rsplit("::").next()) {
+                        hidden.add(name, module, block.0, block.1);
+                    }
+                }
+                skip = end;
+                continue;
+            }
+            // `let (a, Some(b)) = …`.
+            "let" => {
+                for k in (i + 1..toks.len()).take(64).take_while(|&k| !punct(k, '=') && !punct(k, ';')) {
+                    if let Some(name) = word(k).filter(|w| w.starts_with(char::is_lowercase)) {
+                        hidden.add(name, module, i, block.1);
+                    }
+                }
+            }
+            _ => {}
+        }
+        let (first, path) = w.split_once("::").map_or((w, false), |(first, _)| (first, true));
+        let before = back(i, 1);
+        let after = |c: char| before.is_some_and(|k| punct(k, c));
+        if first.is_empty() || after('.') || after('$') || after(':') && back(i, 2).is_some_and(|k| punct(k, ':')) {
+            continue;
+        }
+        let colon = punct(i + 1, ':') && !punct(i + 2, ':');
+        let kept = before.and_then(word);
+        let made = matches!(kept, Some("struct" | "enum" | "union" | "trait" | "type" | "const" | "static" | "fn" | "mod" | "macro_rules"));
+        let upper = first.starts_with(char::is_uppercase);
+        let param = generics == 1 && (after('<') || after(',') || kept == Some("const"));
+        let bound = !upper && (colon || after('|') || punct(i + 1, '|') || punct(i + 1, '=') || kept == Some("for"));
+        if !path && param {
+            // `for<T>` thì không có phần thân riêng, tính cả khối cũng không sao.
+            hidden.add(first, module, i, if i < head.0 { head.1 } else { block.1 });
+        } else if !path && made {
+            hidden.add(first, module, block.0, block.1);
+        } else if !path && bound {
+            hidden.add(first, module, i, if i < head.0 { head.1 } else { block.1 });
+        } else if (upper || punct(i + 1, '(') && !path) && !punct(i + 1, '!') && !KEYWORDS.contains(&first) {
+            found.push((i, first, module, inside));
+        }
+    }
+    hidden.close();
+    let mut seen: HashSet<(&str, usize)> = HashSet::new();
+    let free = found.into_iter().filter(|(at, name, module, _)| !hidden.hides(name, *module, *at) && seen.insert((*name, *module)));
+    free.map(|(at, name, _, inside)| Bare { name, line: toks[at].line, inside }).collect()
+}
+
+/// Với mỗi ngoặc mở, chỗ ngoặc đóng của nó (hay hết file); token khác thì 0.
+fn closings(toks: &[Token]) -> Vec<usize> {
+    let mut out = vec![0; toks.len()];
+    let mut open: Vec<usize> = Vec::new();
+    for (i, t) in toks.iter().enumerate() {
+        match t.tok {
+            Tok::Punct('(' | '[' | '{') => {
+                out[i] = toks.len();
+                open.push(i);
+            }
+            Tok::Punct(')' | ']' | '}') => {
+                if let Some(at) = open.pop() {
+                    out[at] = i;
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }

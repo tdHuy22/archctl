@@ -72,9 +72,18 @@ pub fn known(baseline: &BTreeSet<String>, v: &Violation) -> bool {
         return true;
     }
     let spec = key.rfind('|').map_or(0, |at| at + 1);
-    // `crate`, hay một tên đứng một mình, thì rộng quá: không tính.
-    let ends = key[spec..].match_indices("::").skip(1).map(|(at, _)| spec + at);
-    ends.into_iter().any(|end| baseline.contains(&key[..end]))
+    let path = &key[spec..];
+    path.match_indices("::").any(|(at, _)| {
+        // Module có tên, không phải `crate`, `super::super` hay một tên đứng một mình: những
+        // cái đó rộng quá.
+        let named = path[..at].split("::").filter(|s| !matches!(*s, "crate" | "self" | "super")).count();
+        let deep = path[..at].contains("::") && named > 0;
+        // Phần thêm là hàm, kiểu, hay hàm của kiểu trong chính module ấy; `config::admin::f`
+        // đi vào một module con thì là phụ thuộc mới.
+        let more: Vec<&str> = path[at + 2..].split("::").collect();
+        let inside = more[..more.len() - 1].iter().all(|s| s.starts_with(char::is_uppercase));
+        deep && inside && baseline.contains(&key[..spec + at])
+    })
 }
 
 /// Mục trong baseline không còn vi phạm nào tương ứng. Chạy `baseline` lại sẽ
@@ -117,8 +126,9 @@ mod tests {
             status: crate::Status::Accepted,
             hint: String::new(),
         };
-        let baseline = parse("A->B|f.rs|crate::config\nA->B|g.rs|crate\nA->B|h.rs|redis\n");
+        let baseline = parse("A->B|f.rs|crate::config\nA->B|g.rs|crate\nA->B|h.rs|redis\nA->B|s.rs|super::super\n");
         assert!(known(&baseline, &of("B", "f.rs", "crate::config::load")));
+        assert!(known(&baseline, &of("B", "f.rs", "crate::config::Pool::new")));
         assert!(known(&baseline, &of("B", "f.rs", "crate::config")));
         assert!(known(&baseline, &of("B", "h.rs", "::redis")));
         for (to, file, spec) in [
@@ -128,6 +138,9 @@ mod tests {
             ("B", "f.rs", "crate::other"),
             ("B", "g.rs", "crate::config"),
             ("B", "h.rs", "redis::open"),
+            ("B", "s.rs", "super::super::secret::key"),
+            ("B", "s.rs", "super::super::key"),
+            ("B", "f.rs", "crate::config::admin::drop_all"),
         ] {
             assert!(!known(&baseline, &of(to, file, spec)), "{to} {file} {spec}");
         }

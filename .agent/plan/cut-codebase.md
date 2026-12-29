@@ -35,6 +35,14 @@ Dòng mã, không tính dòng trống, chú thích, test.
 | CLI, `serve`, giao diện, cài đặt | 4.167 | 9% |
 | Bộ quét Rust | 2.229 | 5% |
 
+## Done: deployment part on its own
+
+29/12/2026, bạn bảo tách phần triển khai thành phần riêng, chỉ chạy khi có liên quan. Đã làm: component
+`Deploy` (`crates/arch-core/src/deploy/**`, khoảng 18.100 dòng kể cả chú thích và test) và phần xét
+(`check/deployed.rs`). Phần đọc mã bị luật cấm gọi vào nó. Tổng số dòng không giảm; tốc độ không đổi đo
+được, vì từ trước cấu hình đã chỉ được nạp khi luật có `service`. Được: muốn bỏ hay đưa ra ngoài sau này
+thì chỉ còn một ranh giới để cắt.
+
 ## Prototype: core only
 
 Nhánh `proto/core-only`, dựng từ `d9c44ff`. Clippy sạch, 501 test đạt (trước 1.049; phần chênh là test

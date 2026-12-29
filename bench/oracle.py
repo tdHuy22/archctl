@@ -1792,6 +1792,12 @@ def check_paths(tally, file, want, paths, have):
     còn lại `check_lines` báo thừa. Archctl ghi mỗi đường dẫn một lần mỗi file, và `a::b` thành
     `::a::b` (crate) hay `self::a::b` (module con). Đường dẫn gốc `crate`, `self`, `super` không
     phụ thuộc vào tên trong phạm vi, nên thiếu một cái là lệch."""
+    # `crate::*::T`: tên `T` tới từ `use crate::*`. `syn` không phân giải tên nên chỉ soát được là
+    # câu glob đó có thật; đích của nó do test và mã sinh ngẫu nhiên kiểm.
+    globs = {spec for _, spec in want}
+    for line, spec in [k for k in have if "::*::" in k[1]]:
+        if spec.split("::*::")[0] in globs:
+            del have[(line, spec)]
     specs = {spec for _, spec in have}
     for line, spec in list(have - want):
         bare = spec.removeprefix("::")

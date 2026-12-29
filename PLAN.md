@@ -11,8 +11,8 @@ Cập nhật 2026-12-29. `origin/main` có phần Rust theo bản đồ crate (g
 
 Mục tiêu đang làm (bạn đặt 28/12/2026): vá hết giới hạn của phần Rust, và nghĩ cách cắt 80% mã mà chính xác, nhanh hơn.
 
-1. **CI sau lần push `main` 29/12/2026:** xem job "repo thật" đã xanh chưa. Lần trước (`c6518b6`, lần chạy 52260503360) đỏ ở một chỗ trong vllm vì `syn` trả về token thô; đã sửa `bench/oracle.py` (`994ba3c`).
-2. **Phần Rust theo bản đồ crate: đã gộp vào `main`** (29/12/2026, bạn bảo "Gộp và push main"). Các chỗ sửa sau lượt soát cuối mới kiểm bằng test, mã sinh ngẫu nhiên và 87 gói thật, chưa có ai soát lại.
+1. **CI trên `main` (`33901f7`, lần chạy 52426287926): xanh cả 5 job**, gồm "repo thật" từng đỏ.
+2. **Nhánh `feat/rust-crate-map-9rf24s` chờ gộp vào `main`** (bạn chưa bảo): vá nốt chỗ sót Rust và tách phần triển khai, xem mục dưới.
 3. **Phương án cắt mã:** [.agent/plan/cut-codebase.md](.agent/plan/cut-codebase.md), đã có số đo; bản thử ở nhánh `proto/core-only`, không để gộp. Bỏ tính năng nào là bạn quyết.
 4. **Cài bản mới:** `archctl` trong `PATH` còn là bản 21/12 (`290b58b`), nên hook để lọt `crate::b::g()`. Chờ bạn bảo.
 5. **Phát hành:** v0.1.2 là Latest và chưa có bản vá nào từ 26/12. Chờ bạn bảo.
@@ -30,6 +30,13 @@ Mục tiêu đang làm (bạn đặt 28/12/2026): vá hết giới hạn của p
 
 ### Đã làm, mới kiểm một phần
 
+- **Vá nốt chỗ sót và tách phần triển khai (29/12/2026, bạn bảo "sửa hết các chổ sót, lỗi, treo" và "tách thành phần riêng chỉ chạy khi có liên quan"):**
+  - Component `Deploy` (`crates/arch-core/src/deploy/`) và `check/deployed.rs`. `.arch/system.arch` thêm component này và luật cấm phần đọc mã gọi vào nó; không nới luật nào. Dò tên máy chỉ chạy ở component có `service`. Không giảm số dòng, không đổi tốc độ đo được.
+  - Rust: chạm trần thì in `⚠`; module đưa cho macro quá dài; tên trần sau `use crate::*` (`T::new()` với `pub use net::T;` ở `lib.rs`); `pub use a::f` che hàm cùng tên từ glob; ca treo 42 giây còn 1,3 giây. `.arch/baseline` tha cả tên bên trong đường dẫn đã tha, nên nâng bản ít phải ghi lại hơn.
+  - Soát ngữ cảnh mới cho các sửa trước đó: 8 lỗi, sửa hết, kèm test. Phần tên trần sau glob và phép che nói trên viết sau lượt soát đó, chưa có ai soát lại.
+  - `bench/oracle.py`: đường dẫn `crate::*::T` chỉ được đối chiếu là câu glob có thật, vì `syn` không phân giải tên; đích của nó kiểm bằng `rustc` trên mã sinh ngẫu nhiên.
+  - Đo: 1.104 test; `syn` 51.075 import, 0 lệch; `check <file>` khớp cả repo ở 742 file; tên trần sau glob so với `rustc`: 831 gói, 1.352 đích, sót 0, thừa 0. Giờ CPU 87 gói: `main` 7,8 giây, bản này 8,8 (`libc` 2,8 lên 3,9); `check <file>` nhanh hơn `main` khoảng 10–15%.
+
 - **Phần Rust đọc theo bản đồ module của từng crate (28/12/2026, bạn đặt mục tiêu "vá hết").** Bỏ cách tra từng file; mỗi crate một cây module sau khi khai triển macro, mỗi tên một tập đích kèm điều kiện `cfg`. `resolve/rustmap.rs`, `scan/rustitems.rs`, `scan/rustcfg.rs`. Test: `crates/arch-core/tests/rustmap.rs` (44 test; trong 19 test chạy lại được trên bản `c6518b6` thì 13 trượt). Đã vá: file dùng chung nhiều crate, đường dẫn về chính file rồi qua glob, trần 20.000 file, `'x'` và lifetime trong macro, `mod` và `super::` do macro ở file khác sinh ra, `#[macro_use]` trong `cfg_attr`, ghép nhầm nhánh `cfg`, quét chậm. Không quyết định được: macro của gói ngoài (`⚠`), và hai cờ tự đặt có loại trừ nhau hay không.
 
   Đo ở `fc2f448`, chuẩn là `rustc` trên mã sinh ngẫu nhiên: 316 crate, 23.306 chỗ dùng: bản cũ sót 8, nhầm 4, bản này sót 1, nhầm 0; 400 gói có file dùng chung, 7.022 chỗ dùng: bản cũ sót 2.532, nhầm 423, bản này 0 và 0. 45.000 file bị làm hỏng: không sập, không treo. Giờ CPU cho 87 gói thật: 12,5 giây còn 11,2 giây. **Chậm hơn:** `check <file>` ở gói lớn (`syn/src/expr.rs` 0,07 lên 0,46 giây, `libc/build.rs` 0,22 lên 1,28 giây) và vài ca cố tình (nặng nhất 11 giây, bản cũ 4 giây).
@@ -37,7 +44,7 @@ Mục tiêu đang làm (bạn đặt 28/12/2026): vá hết giới hạn của p
 - **Soát ngữ cảnh mới cho phần trên (28/12/2026):** hai lượt, một cho bộ giải tên, một cho phần đọc item, `cfg`, macro. Đã sửa kèm 12 test ở `crates/arch-core/tests/rustmap.rs`:
   - Lỗi do bản đồ module gây ra: lời gọi macro lồng trong một macro dài hơn 1.024 token bị bỏ im lặng; `use` một hàm hay macro che module cùng tên tới từ glob, rồi báo nhầm là crate; edition 2015 báo thừa crate; `cfg_attr` lồng nhau.
   - Có từ trước: `pub use crate::x` đưa lại tên từ glob; `#[cfg]` trên glob trong thân hàm; `$t:ty $(…)?`; hàm trong `extern "C" { }`; module tên `diagnostic`, `miri`…; `::$x::f`; phẩy cuối trong `cfg(…,)`; `;` trong `[T; 1]`.
-  - Không sửa: dòng mới trong báo cáo cho cạnh đã nằm trong `.arch/baseline` (vd. `crate::config::f` bên cạnh `crate::config`), nên nâng bản có thể phải ghi lại baseline. Chỗ sót hiếm còn lại ghi ở `docs/check.md`.
+  - Dòng mới cho cạnh đã nằm trong `.arch/baseline` (vd. `crate::config::f` bên cạnh `crate::config`): sửa ngày 29/12/2026, xem mục trên. Chỗ sót hiếm còn lại ghi ở `docs/check.md`.
   - Tốc độ `check <file>` ở gói lớn: chậm vì phải dựng bản đồ cả gói mới biết file thuộc crate nào. Thử giữ token giữa hai lượt đọc: nhanh hơn khoảng 10%, tốn thêm 25% bộ nhớ, đã bỏ.
   - Trên mã thật (86 gói ở `crates.txt` và archctl, 29/12/2026): `syn` khớp hết 51.041 import, 0 lệch. So với trước khi sửa (`b1ac934`), chỉ `libc` đổi: 89 đường dẫn tới hàm khai trong khối `extern` trước ghi về `lib.rs`, nay về đúng file khai. `check <file>` khớp `check` cả repo ở 742 file. 24.000 file bị làm hỏng: không sập, không treo. Giờ CPU cả 87 gói trên máy cloud: hai lần đo, bản `c6518b6` 7,6 và 7,3 giây, bản này 8,2 và 8,9 giây, tức chậm hơn khoảng 10–20% (số đo 28/12 ở trên là máy khác).
   - Kiểm: `cargo test --workspace`, clippy, `cargo +1.88 check`, `verify` 3/3, `check --strict` 0. So với `rustc` trên mã sinh ngẫu nhiên (`gen.py`, `gen2.py`, và bộ sinh của người soát): sót 0; còn 1 đích thừa có từ bản cũ, ở hai crate glob lẫn nhau.

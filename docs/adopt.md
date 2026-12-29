@@ -204,6 +204,11 @@ mở rộng luật, không phải khi vừa viết mã sai.
 `<Nguồn>-><Đích>|<file>|<ký hiệu>`. Đổi tên file làm mục cũ hết hiệu lực, và đó
 là hành vi đúng: file được viết lại thì vi phạm trong đó không còn được tha.
 
+Đã tha `crate::config` ở một file thì `crate::config::load` ở chính file đó, giữa
+đúng hai component đó, cũng được tha: cùng một cạnh, chỉ viết tới tên bên trong.
+Đi vào module con (`crate::config::admin::f`), hay mục chỉ có `crate`, `super::super`,
+một đoạn (`redis`), thì không tha rộng ra như vậy.
+
 `.arch/baseline` **phải vào git** — nó là trạng thái chung của cả đội. Khác với
 `.arch/.state`, vốn là bộ nhớ cục bộ và được `init` thêm vào `.gitignore`.
 

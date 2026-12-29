@@ -41,6 +41,8 @@ pub struct MacroDef {
     pub glues: bool,
     /// Thân viết `super::…` hay `self::…`: tính từ chỗ gọi, không phải từ chỗ khai.
     pub relative: bool,
+    /// Đường dẫn viết ngay trước một tham số: `$crate::api` của `$crate::api::$n::f()`.
+    pub prefixes: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -65,12 +67,12 @@ struct Repeat {
 
 /// Dùng chung chứ không chép: một biến có thể xuất hiện hàng nghìn lần.
 #[derive(Debug, Clone)]
-enum Bound {
-    One(Rc<[Token]>),
-    Many(Rc<Vec<Bound>>),
+enum Bound<'a> {
+    One(&'a [Token]),
+    Many(Rc<Vec<Bound<'a>>>),
 }
 
-type Bindings = HashMap<String, Bound>;
+type Bindings<'a> = HashMap<&'a str, Bound<'a>>;
 
 /// Đọc thân của `macro_rules! tên { … }`. Không đọc được thì định nghĩa không có
 /// nhánh nào, và mọi lời gọi đều không khớp.
@@ -117,7 +119,9 @@ fn definition(toks: &[Token]) -> Option<MacroDef> {
     }
     let glues = rules.iter().any(|(matcher, body)| glues(body, &opaque(matcher)));
     let relative = rules.iter().any(|(_, body)| relative(body));
-    Some(MacroDef { rules, glues, relative })
+    let mut prefixes = Vec::new();
+    rules.iter().for_each(|(_, body)| self::prefixes(body, &mut prefixes));
+    Some(MacroDef { rules, glues, relative, prefixes })
 }
 
 fn closing(open: char) -> Option<char> {
@@ -219,7 +223,13 @@ fn glues(nodes: &[Node], opaque: &HashSet<&str>) -> bool {
     let open = |name: &str| !opaque.contains(name);
     nodes.iter().enumerate().any(|(i, node)| match node {
         Node::Token(_) => false,
-        Node::Var(name, _) => open(name) && is_punct(nodes.get(i + 1), ':') && is_punct(nodes.get(i + 2), ':'),
+        Node::Var(name, _) => {
+            // `$crate::$n()`: `$n` là tên ở gốc crate, do nơi gọi chọn.
+            let base = |k: usize| matches!(nodes.get(k), Some(Node::Token(Token { tok: Tok::Word(w), .. })) if matches!(w.as_str(), "$crate" | "crate" | "self" | "super"));
+            let bare = |k: usize| k < 1 || !is_punct(nodes.get(k - 1), ':');
+            let after = i >= 3 && is_punct(nodes.get(i - 1), ':') && is_punct(nodes.get(i - 2), ':') && base(i - 3) && bare(i - 3);
+            open(name) && (after || is_punct(nodes.get(i + 1), ':') && is_punct(nodes.get(i + 2), ':'))
+        }
         Node::Group(_, inner) => {
             let called = i >= 2 && is_punct(nodes.get(i - 1), '!');
             let named = matches!(nodes.get(i.wrapping_sub(2)), Some(Node::Token(Token { tok: Tok::Word(w), .. })) if !is_plain(w));
@@ -242,6 +252,34 @@ fn relative(nodes: &[Node]) -> bool {
         Node::Repeat(r) => relative(&r.inner),
         _ => false,
     })
+}
+
+fn prefixes(nodes: &[Node], out: &mut Vec<String>) {
+    let word = |i: usize| match nodes.get(i) {
+        Some(Node::Token(Token { tok: Tok::Word(w), .. })) => Some(w.as_str()),
+        _ => None,
+    };
+    for (i, node) in nodes.iter().enumerate() {
+        match node {
+            Node::Var(..) => {
+                let mut at = i;
+                let mut parts = Vec::new();
+                while at >= 3 && is_punct(nodes.get(at - 1), ':') && is_punct(nodes.get(at - 2), ':') {
+                    let Some(w) = word(at - 3) else { break };
+                    parts.push(w);
+                    at -= 3;
+                }
+                parts.reverse();
+                let path = parts.join("::");
+                if !path.is_empty() && !out.contains(&path) {
+                    out.push(path);
+                }
+            }
+            Node::Group(_, inner) => prefixes(inner, out),
+            Node::Repeat(r) => prefixes(&r.inner, out),
+            Node::Token(_) => {}
+        }
+    }
 }
 
 /// Các biến `$x:expr`, `$x:ty`… của một mẫu.
@@ -299,7 +337,7 @@ fn weight(t: &Token) -> usize {
 }
 
 /// Khớp `nodes` vào đầu `args`; trả số token đã dùng.
-fn matches(nodes: &[Node], args: &[Token], bound: &mut Bindings, fuel: &mut usize) -> Option<usize> {
+fn matches<'a>(nodes: &'a [Node], args: &'a [Token], bound: &mut Bindings<'a>, fuel: &mut usize) -> Option<usize> {
     let mut at = 0;
     for (k, node) in nodes.iter().enumerate() {
         spend(fuel, 1)?;
@@ -326,7 +364,7 @@ fn matches(nodes: &[Node], args: &[Token], bound: &mut Bindings, fuel: &mut usiz
             Node::Var(name, kind) => {
                 let len = fragment(kind, &args[at..], &followers(&nodes[k + 1..]), fuel).filter(|n| *n <= args.len() - at)?;
                 spend(fuel, len)?;
-                bound.insert(name.clone(), Bound::One(args[at..at + len].into()));
+                bound.insert(name, Bound::One(&args[at..at + len]));
                 at += len;
             }
             Node::Repeat(Repeat { inner, separator, op, variables }) => {
@@ -357,8 +395,8 @@ fn matches(nodes: &[Node], args: &[Token], bound: &mut Bindings, fuel: &mut usiz
                 }
                 spend(fuel, variables.len() * (1 + rounds.len()))?;
                 for name in variables {
-                    let all = rounds.iter_mut().filter_map(|r| r.remove(name)).collect();
-                    bound.insert(name.clone(), Bound::Many(Rc::new(all)));
+                    let all = rounds.iter_mut().filter_map(|r| r.remove(name.as_str())).collect();
+                    bound.insert(name, Bound::Many(Rc::new(all)));
                 }
             }
         }
@@ -621,7 +659,7 @@ fn literal(args: &[Token]) -> Option<usize> {
     Some(i)
 }
 
-fn transcribe(nodes: &[Node], bound: &Bindings, own: &str, out: &mut Vec<Token>, fuel: &mut usize) -> Option<()> {
+fn transcribe<'a>(nodes: &'a [Node], bound: &Bindings<'a>, own: &str, out: &mut Vec<Token>, fuel: &mut usize) -> Option<()> {
     for node in nodes {
         spend(fuel, 1)?;
         match node {
@@ -637,7 +675,7 @@ fn transcribe(nodes: &[Node], bound: &Bindings, own: &str, out: &mut Vec<Token>,
                 transcribe(inner, bound, own, out, fuel)?;
                 out.push(Token { tok: Tok::Punct(closing(*open)?), line: 0 });
             }
-            Node::Var(name, _) => match bound.get(name) {
+            Node::Var(name, _) => match bound.get(name.as_str()) {
                 Some(Bound::One(value)) => {
                     spend(fuel, value.iter().map(|t| 1 + weight(t)).sum())?;
                     out.extend(value.iter().cloned());
@@ -649,18 +687,18 @@ fn transcribe(nodes: &[Node], bound: &Bindings, own: &str, out: &mut Vec<Token>,
                 spend(fuel, used.len())?;
                 let rounds = used
                     .iter()
-                    .filter_map(|v| if let Some(Bound::Many(all)) = bound.get(v) { Some(all.len()) } else { None })
+                    .filter_map(|v| if let Some(Bound::Many(all)) = bound.get(v.as_str()) { Some(all.len()) } else { None })
                     .max()?;
                 for round in 0..rounds {
                     spend(fuel, used.len())?;
                     let mut here = Bindings::new();
                     for v in used {
-                        let value = match bound.get(v) {
+                        let value = match bound.get(v.as_str()) {
                             Some(Bound::Many(all)) => all.get(round),
                             other => other,
                         };
                         if let Some(value) = value {
-                            here.insert(v.clone(), value.clone());
+                            here.insert(v, value.clone());
                         }
                     }
                     if round > 0 {
