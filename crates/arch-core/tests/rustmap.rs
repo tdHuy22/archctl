@@ -2435,6 +2435,7 @@ fn ten_tran_cac_cach_viet_kho() {
         ("q6", "#[derive(Debug)] enum E { A { a: T } } // § net"),
         ("q7", "#[derive(Debug)] struct S {\n #[br(pre_assert(open(1)))] a: u8, // § net\n}"),
         ("q8", "#[derive(Debug)] struct S {\n #[br(map(open))] a: u8, // § net\n}"),
+        ("q9", "enum E { A = unsafe { let open = 1; open + 1 }, B = 9 }"),
         ("n3", "#[display(\"{}\", open)] fn f() { let open: u8 = 1; } // § net"),
         ("b7", "fn f() { { use crate::own::T; g::<T>(); } }"),
     ];

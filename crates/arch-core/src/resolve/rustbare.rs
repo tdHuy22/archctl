@@ -790,8 +790,14 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
                 None if wrapped => block,
                 None if foreign => Block::Extern,
                 None if i == head.0 => kind,
-                // `enum E { A { x: T } }`.
-                None if block == Block::Enum && group.0 == from && code.word(i.wrapping_sub(1)).is_some() => Block::Fields,
+                // `enum E { A { x: T } }`, không phải `A = unsafe { … }`.
+                None if block == Block::Enum
+                    && group.0 == from
+                    && code.word_before(i, 1).is_some()
+                    && [',', '{', ']'].iter().any(|c| code.before(i, 2, *c)) =>
+                {
+                    Block::Fields
+                }
                 None => Block::Plain,
             };
             blocks.push(if wrapped { (from, to, this) } else { (i, code.ends[i], this) });
