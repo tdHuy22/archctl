@@ -122,6 +122,10 @@ pub struct Scope {
     pub enums: HashMap<String, Vec<String>>,
     /// Kiểu mà tên không phải một giá trị: `struct S { … }`, `enum`, `type`, `trait`.
     pub plain: HashSet<String>,
+    /// `struct S(u8);` có trường không `pub`: nơi khác không gọi `S(1)` được.
+    pub closed: HashSet<String>,
+    /// Biến thể `V { … }` của các `enum`: không phải một giá trị.
+    pub fielded: HashSet<String>,
     pub calls: Vec<Call>,
     pub macros: HashMap<String, Vec<Macro>>,
     /// `#[macro_use] mod x { … }`.
@@ -695,12 +699,18 @@ impl Reader<'_> {
                             self.declare(name, seen(toks, before_qualifiers(toks, i)), cond, What::Type);
                             let at = home.unwrap_or_else(|| self.at());
                             // `struct S(u8);`, `struct S;` là cả một hàm hay một hằng.
-                            if word != "struct" || head(toks, i + 2, &['{', '(', ';']).is_none_or(|k| is_punct(toks, k, '{')) {
-                                self.out.scopes[at].plain.insert(name.to_string());
+                            let body = head(toks, i + 2, &['{', '(', ';']).filter(|k| word == "struct" && !is_punct(toks, *k, '{'));
+                            match body {
+                                None => _ = self.out.scopes[at].plain.insert(name.to_string()),
+                                Some(k) if has_private(toks, k) => _ = self.out.scopes[at].closed.insert(name.to_string()),
+                                Some(_) => {}
                             }
                             if word == "enum" && i >= enum_end {
                                 let (found, end) = variants(toks, i + 2);
                                 enum_end = end;
+                                let fielded = found.iter().filter(|(_, fields)| *fields).map(|(name, _)| name.clone());
+                                self.out.scopes[at].fielded.extend(fielded);
+                                let found = found.into_iter().map(|(name, _)| name);
                                 self.out.scopes[at].enums.entry(name.to_string()).or_default().extend(found);
                             }
                         }
@@ -932,8 +942,35 @@ fn head(toks: &[Token], from: usize, stop: &[char]) -> Option<usize> {
     None
 }
 
-/// Tên các biến thể của `enum E<…> { … }`, đọc từ sau tên của nó, và chỗ hết.
-fn variants(toks: &[Token], from: usize) -> (Vec<String>, usize) {
+/// `(…)` mở ở `open` có trường không viết `pub`.
+fn has_private(toks: &[Token], open: usize) -> bool {
+    if !is_punct(toks, open, '(') {
+        return false;
+    }
+    let mut angle = 0usize;
+    let mut k = open + 1;
+    let mut starts = true;
+    while let Some(t) = toks.get(k) {
+        match &t.tok {
+            Tok::Punct(')') => return false,
+            Tok::Punct('#') if starts => {}
+            Tok::Punct('[') if starts && is_punct(toks, k - 1, '#') => k = rustmacro::group_end(toks, k).unwrap_or(k).max(k + 1) - 1,
+            Tok::Word(w) if starts && w == "pub" => starts = false,
+            _ if starts => return true,
+            Tok::Punct('(' | '[' | '{') => k = rustmacro::group_end(toks, k).unwrap_or(k).max(k + 1) - 1,
+            Tok::Punct('<') => angle += 1,
+            Tok::Punct('>') if !is_punct(toks, k - 1, '-') => angle = angle.saturating_sub(1),
+            Tok::Punct(',') if angle == 0 => starts = true,
+            _ => {}
+        }
+        k += 1;
+    }
+    false
+}
+
+/// Tên các biến thể của `enum E<…> { … }` và nó có viết `{ … }` không, đọc từ sau tên của
+/// enum, và chỗ hết.
+fn variants(toks: &[Token], from: usize) -> (Vec<(String, bool)>, usize) {
     let mut out = Vec::new();
     let Some(mut k) = head(toks, from, &['{']) else { return (out, from) };
     let mut depth = 0usize;
@@ -946,7 +983,7 @@ fn variants(toks: &[Token], from: usize) -> (Vec<String>, usize) {
                     break;
                 }
             }
-            Tok::Word(w) if depth == 1 && [',', '{', ']'].iter().any(|c| is_punct(toks, k - 1, *c)) => out.push(w.clone()),
+            Tok::Word(w) if depth == 1 && [',', '{', ']'].iter().any(|c| is_punct(toks, k - 1, *c)) => out.push((w.clone(), is_punct(toks, k + 1, '{'))),
             _ => {}
         }
         k += 1;

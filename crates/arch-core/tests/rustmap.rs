@@ -2453,6 +2453,10 @@ fn ten_tran_cac_cach_viet_kho() {
         ("t2", "enum L { Red, Two }\nimpl L { fn f(&self) -> u8 { use L::*; match self { Red => 1, Two => 2 } } }\nfn f() { let r = Red; } // § net"),
         ("t3", "fn f() { g(Call(1)); } // § net\nfn g(c: Call) {} // § own"),
         ("t4", "fn f() -> Box<dyn Iterator<Item = u8>> { g() }\ntype Error = std::fmt::Error; // § @std"),
+        ("t5", "fn f<T>(x: T) where\n    T: Clone,\n    Call: From<T> {} // § own"),
+        ("t6", "fn f(a: u8) -> bool { a < Red as u8 } // § net\nfn g(i: usize, net: u8) -> bool { i < net as usize }"),
+        ("t7", "struct Circle { r: u8 }\nfn f(c: Circle) { let Circle { r } = c; }"),
+        ("t8", "enum L { Two }\nfn f() { #[cfg(windows)] use L::*; g(Two); g(Red); } // § net"),
         ("n3", "#[display(\"{}\", open)] fn f() { let open: u8 = 1; } // § net"),
         ("b7", "fn f() { { use crate::own::T; g::<T>(); } }"),
     ];

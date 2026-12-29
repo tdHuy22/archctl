@@ -322,6 +322,32 @@ impl<'a> Code<'a> {
         i + 1
     }
 
+    /// `,` ở `i` nằm trong một `<…>` còn mở.
+    fn in_angles(&self, i: usize) -> bool {
+        const MAX_BACK: usize = 128;
+        let (mut angle, mut group) = (0usize, 0usize);
+        for k in (i.saturating_sub(MAX_BACK)..i).rev() {
+            match self.toks[k].tok {
+                Tok::Punct(')' | ']' | '}') => group += 1,
+                Tok::Punct('(' | '[' | '{') if group == 0 => return false,
+                Tok::Punct('(' | '[' | '{') => group -= 1,
+                _ if group > 0 => {}
+                Tok::Punct(';') => return false,
+                Tok::Punct('>') if !self.before(k, 1, '-') && !self.before(k, 1, '=') => angle += 1,
+                Tok::Punct('<') if angle == 0 => return true,
+                Tok::Punct('<') => angle -= 1,
+                _ if self.word(k) == Some("where") => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// `<` ở `i` mở một `<T as Trait>::…`; không phải phép so `a < b as u8`.
+    fn qualifies(&self, i: usize) -> bool {
+        self.is(i, '<') && self.is(self.angles(i) + 1, ':')
+    }
+
     /// Chỗ hết phần đầu của item mở ở `i`, và chỗ hết cả item. `{` trong `impl S<{ N }>` không
     /// phải thân.
     fn item(&self, i: usize) -> (usize, usize) {
@@ -1061,9 +1087,15 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
                 }
                 continue;
             }
+            // `Iterator<Item = u8>`; `where T: Clone, Conn: From<T>` thì không phải.
+            _ if upper
+                && !path
+                && (code.assigns(i + 1) || code.colon(i + 1))
+                && (code.before(i, 1, '<') || code.before(i, 1, ',') && code.in_angles(i - 1)) =>
+            {
+                continue;
+            }
             // Biến thể của `enum`, tên trường, đường dẫn viết đủ.
-            // `Iterator<Item = u8>`.
-            _ if upper && !path && (code.assigns(i + 1) || code.colon(i + 1)) && (code.before(i, 1, '<') || code.before(i, 1, ',')) => continue,
             _ if variant || !upper && (path || code.colon(i + 1)) => continue,
             _ if called && path => continue,
             _ if called => Kind::Macro,
@@ -1075,6 +1107,8 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
             _ if path => Kind::Type,
             // `[u8; LIMIT]`; dấu chấm phẩy của câu lệnh thì ở ngay trong `{`.
             _ if code.is(i + 1, '(') || sized.contains(&group.0) && !turbofish => Kind::Value,
+            // `Red as u8`; `<T as Trait>::f` thì là kiểu.
+            _ if code.word(i + 1) == Some("as") && kept != Some("crate") && !(code.before(i, 1, '<') && code.qualifies(i - 1)) => Kind::Value,
             // `stat: *mut stat`: kiểu, dù có tham số cùng tên.
             _ if i < head.0 && block != Block::Enum
                 || block == Block::Fields
@@ -1083,7 +1117,7 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
                 || closure_types.iter().any(|(from, to)| *from < i && i < *to)
                 || code.before(i, 1, '>') && code.before(i, 2, '-')
                 || turbofish
-                || code.before(i, 1, '<') && code.word(i + 1) == Some("as")
+                || code.before(i, 1, '<') && code.word(i + 1) == Some("as") && code.qualifies(i - 1)
                 || matches!(code.word_before(i, 1), Some("as" | "dyn" | "impl"))
                 || matches!(code.word_before(i, 1), Some("mut" | "const")) && code.before(i, 2, '*') =>
             {
@@ -1091,6 +1125,8 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
             }
             // `Conn { a: 1 }`, `Conn { a, b }`.
             _ if code.is(i + 1, '{') && code.word(i + 2).is_some() && (code.colon(i + 3) || code.is(i + 3, ',')) => Kind::Literal,
+            // `let Conn { a } = …`, `Conn { .. } => …`.
+            _ if code.is(i + 1, '{') && code.is(code.ends[i + 1] + 1, '=') && !code.is(code.ends[i + 1] + 2, '=') => Kind::Literal,
             // `let f = stat;`: một giá trị.
             _ if valued == group.0 && code.assigns(i.wrapping_sub(1)) && (code.is(i + 1, ';') || code.word(i + 1) == Some("else")) => Kind::Value,
             _ => Kind::Either,

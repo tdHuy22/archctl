@@ -377,6 +377,8 @@ const MAX_TURNS: usize = 200_000;
 /// `pub use` lẫn nhau thì câu nào cũng hết lượt khi chưa biết tên nào ở module nào.
 const MAX_UNSOLVED: usize = 2;
 const FEW_TURNS: usize = 5_000;
+const MANY_UNSOLVED: usize = 40;
+const LAST_TURNS: usize = 200;
 /// Macro gọi macro sâu hơn thế này ở tầng module thì coi như không đọc được, như rustc.
 const MAX_NESTED: usize = 128;
 /// Số đường dẫn được lần khi tra một tên qua các `use` trong thân hàm. Ba glob mỗi tầng,
@@ -1410,7 +1412,11 @@ impl Map<'_> {
 
     fn solve(&mut self, plain: bool) -> bool {
         let t = usize::from(plain);
-        let mut left = if self.s.tables[t].unsolved > MAX_UNSOLVED { FEW_TURNS } else { MAX_TURNS };
+        let mut left = match self.s.tables[t].unsolved {
+            0..=MAX_UNSOLVED => MAX_TURNS,
+            n if n <= MANY_UNSOLVED => FEW_TURNS,
+            _ => LAST_TURNS,
+        };
         loop {
             let [early, last] = &mut self.s.tables[t].queues;
             let (at, late) = match early.pop_front() {
@@ -2379,6 +2385,7 @@ impl Map<'_> {
         });
         // `use Kind::*` trong thân hàm che tên từ glob ở ngoài. Câu trong cùng chứa mỗi tên, và
         // câu bọc ngoài của từng câu.
+        const MAX_NESTED_GLOBS: usize = 32;
         let last = |r: &PathRef| r.target.path.rsplit("::").next().unwrap_or_default().to_string();
         let mut kinds: Vec<(usize, usize, &PathRef)> = Vec::new();
         for r in source.refs.iter().filter(|r| r.written == Written::Glob && last(r).starts_with(char::is_uppercase)) {
@@ -2454,27 +2461,30 @@ impl Map<'_> {
                 let mut ways = Vec::new();
                 let mut inner = within.get(&at).copied();
                 let mut hidden = false;
-                while let Some(k) = inner.filter(|k| !hidden && block.is_none_or(|(open, _)| kinds[*k].0 > open)) {
+                // Lồng sâu quá thì thà báo thừa.
+                for _ in 0..MAX_NESTED_GLOBS {
+                    let Some(k) = inner.filter(|k| !hidden && block.is_none_or(|(open, _)| kinds[*k].0 > open)) else { break };
                     let r = kinds[k].2;
                     if let std::collections::hash_map::Entry::Vacant(place) = brought.entry(k) {
-                        let mut found = HashSet::new();
+                        // Chỉ che khi biết đúng enum nào; không biết thì báo cả hai.
+                        let mut found: HashSet<String> = HashSet::new();
                         for &m in modules {
                             for way in self.targets(m, env, r, false) {
-                                if let To::Item(t, _) = way.to {
-                                    found.extend(self.enum_variants(t, &last(r)));
+                                let To::Item(t, _) = way.to else { continue };
+                                for p in &self.pieces(t, false).all {
+                                    let s = &p.source.scopes[p.scope];
+                                    let names = s.enums.get(&last(r)).into_iter().flatten();
+                                    found.extend(names.filter(|n| !s.fielded.contains(*n)).cloned());
                                 }
                             }
                         }
-                        let std: &[&str] = match &*last(r) {
-                            "Ordering" => &["Less", "Equal", "Greater"],
-                            "Option" => &["Some", "None"],
-                            "Result" => &["Ok", "Err"],
-                            _ => &[],
-                        };
-                        found.extend(std.iter().map(|s| s.to_string()));
+                        if matches!(&*r.target.path, "std::cmp::Ordering" | "core::cmp::Ordering") {
+                            found.extend(["Less", "Equal", "Greater"].map(String::from));
+                        }
                         place.insert(found);
                     }
-                    hidden = brought[&k].contains(name);
+                    let when = source.cond_at(r.at);
+                    hidden = (when == ALWAYS || when == site) && (r.cond == ALWAYS || r.cond == site) && brought[&k].contains(name);
                     inner = outer[k];
                 }
                 if hidden && !matches!(kind, Kind::Macro | Kind::Attribute) {
@@ -2570,7 +2580,7 @@ impl Map<'_> {
                 {
                     solid |= self.pieces(at, false).all.iter().map(|p| &p.source.scopes[p.scope]).any(|s| {
                         let typed = |all: &Vec<Decl>| all.iter().any(|d| matches!(d.what, What::Type));
-                        s.decls.get(name).is_some_and(typed) && !s.plain.contains(name)
+                        s.decls.get(name).is_some_and(typed) && !s.plain.contains(name) && !s.closed.contains(name)
                     });
                 }
                 out.push(Way::sure(b.to, b.cond));
