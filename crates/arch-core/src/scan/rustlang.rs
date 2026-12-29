@@ -101,9 +101,11 @@ pub(crate) fn open_strings(toks: Vec<Token>, lex: impl Fn(&str) -> Vec<Token>) -
     ];
     // Chỗ mà chuỗi là chữ, dù trông như đường dẫn.
     const TEXT: &[&str] = &[
-        "about", "alias", "all", "any", "case", "cfg", "code", "content", "debug", "deprecated", "display", "doc", "error",
-        "expect", "expected", "export_name", "feature", "help", "label", "link", "message", "name", "namespace", "not", "note",
-        "reason", "rename", "tag", "target", "test_case", "title", "url", "values",
+        "about", "alias", "all", "any", "case", "cfg", "code", "content", "debug", "default_value", "deprecated", "description",
+        "display", "doc", "error", "expect", "expected", "expecting", "export_name", "feature", "fields", "help", "input", "label",
+        "link", "long_about", "message", "module", "name", "namespace", "not", "note", "parameterized", "reason", "rename",
+        "rename_all", "serialize", "signature", "summary", "tag", "target", "test_case", "test_matrix", "text_signature", "title",
+        "to_string", "url", "value_name", "values", "version",
     ];
     // `#[x(f = "crate::a::f")]`: thuộc tính lạ, mà chuỗi là trọn một đường dẫn từ gốc crate.
     let rooted = |text: &str| {
@@ -171,7 +173,7 @@ pub(crate) fn open_strings(toks: Vec<Token>, lex: impl Fn(&str) -> Vec<Token>) -
                     k => KEYS.contains(&k),
                 });
                 let key = key.or_else(|| {
-                    let inside = within(&out).filter(|w| !TEXT.contains(w))?;
+                    let inside = within(&out).filter(|w| !w.split("::").any(|w| TEXT.contains(&w)))?;
                     (rooted(text) && named.is_none_or(|k| !TEXT.contains(&k))).then_some(inside)
                 });
                 let mut found = if key.is_some() { lex(text) } else { Vec::new() };

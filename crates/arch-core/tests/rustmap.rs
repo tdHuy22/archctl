@@ -2331,7 +2331,7 @@ pub fn go() {}
 fn ten_tran_cac_cach_viet_kho() {
     let one = |name: &str, body: &str| format!("=== src/{name}.rs\nuse crate::*; // § lib\n{body}\n");
     let mut repo = String::from(
-        "=== Cargo.toml\n[package]\nname = \"app\"\nedition = \"2024\"\n=== src/net.rs\npub struct T; pub struct Error; pub fn K() {} pub struct st { a: u8 } pub fn st(x: u8) {} pub fn open(x: u8) -> u8 { x } pub const LIMIT: u8 = 1; pub static mut COUNT: u8 = 0; pub const low: u8 = 1; pub fn r#move(a: u8) {}\n#[macro_export] macro_rules! unrelated { () => {} } macro_rules! mac { () => { 1 } } pub(crate) use mac;\n",
+        "=== Cargo.toml\n[package]\nname = \"app\"\nedition = \"2024\"\n=== src/net.rs\npub struct T; pub struct Error; pub fn K() {} pub struct st { a: u8 } pub fn st(x: u8) {} pub fn open(x: u8) -> u8 { x } pub const LIMIT: u8 = 1; pub static mut COUNT: u8 = 0; pub const low: u8 = 1; pub fn r#move(a: u8) {} pub enum Shape { Red, Sq(u8), Circle { r: u8 } } pub use Shape::*;\n#[macro_export] macro_rules! unrelated { () => {} } macro_rules! mac { () => { 1 } } pub(crate) use mac;\n",
     );
     let cases = [
         ("a1", "fn f(p: *const T) {} // § net"),
@@ -2442,11 +2442,18 @@ fn ten_tran_cac_cach_viet_kho() {
         ("r4", "fn f() { let g = st; } // § net"),
         ("r5", "struct K { a: u8 }\nfn f() { let g = K { a: 1 }; let h = K { a, b: 2 }; }"),
         ("r6", "fn f(a: u8) { match a { other => 1 }; }"),
+        ("s1", "fn f() { let r = Red; g(Sq(1)); let c = Circle { r: 1 }; } // § net"),
+        ("s2", "fn f(a: u8) { match a { again => 1, _ => 0 }; } // § net"),
+        ("s6", "fn f() { let r = Inner; } // § own"),
+        ("s7", "fn f() { let st { a } = g(); } // § net"),
+        ("s3", "fn f() { rsx! { own { class: \"top\" } } }"),
+        ("s4", "enum L { Red }\nuse L::Red; // § -\nfn f() { let r = Red; }"),
+        ("s5", "#[case::one(\"crate::net::open\")] fn f() {}\n#[parameterized(input = {\"crate::net::open\"})] fn g() {}"),
         ("n3", "#[display(\"{}\", open)] fn f() { let open: u8 = 1; } // § net"),
         ("b7", "fn f() { { use crate::own::T; g::<T>(); } }"),
     ];
     let mods: String = cases.iter().map(|(name, _)| format!("mod {name}; ")).collect();
-    repo.push_str(&format!("=== src/own.rs\npub struct T; pub struct K {{ a: u8 }} macro_rules! mac {{ () => {{ 1 }} }} pub(crate) use mac;\n=== src/lib.rs\n{mods}mod net; mod own; pub use net::{{T, Error, open, LIMIT, COUNT, st, K, low, low as high, open as other, r#move}}; pub use own::*; pub(crate) use net::mac;\n"));
+    repo.push_str(&format!("=== src/own.rs\npub use crate::net::low as again; pub enum Deep {{ Inner }} pub use Deep::*; pub struct T; pub struct K {{ a: u8 }} macro_rules! mac {{ () => {{ 1 }} }} pub(crate) use mac;\n=== src/lib.rs\n{mods}mod net; mod own; pub use net::{{T, Error, open, LIMIT, COUNT, st, K, low, low as high, open as other, r#move}}; pub use net::Shape::*; pub use own::*; pub(crate) use net::mac;\n"));
     for (name, body) in cases {
         repo.push_str(&one(name, &body.replace("use crate::own::T; g::<T>(); } }", "use crate::own::T; g::<T>(); } } // § own")));
     }

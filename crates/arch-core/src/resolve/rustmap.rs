@@ -297,6 +297,10 @@ pub struct State {
     macros: HashMap<ModId, Macros>,
     exported: HashMap<ModId, Macros>,
     named: HashMap<(ModId, String), Defs>,
+    /// Biến thể mà `use E::*` đưa vào mỗi module: `(nơi khai enum, điều kiện, ai thấy)`.
+    variants: HashMap<ModId, Rc<Variants>>,
+    /// Tên này ở module này có phải một `const` không.
+    constants: HashMap<(ModId, String), bool>,
     /// Gói → file → các module của file đó.
     placed: HashMap<String, Placed>,
     /// File đặt bằng `#[path]` ở ngoài gói đặt nó.
@@ -318,6 +322,7 @@ pub struct State {
     cut_shared: bool,
 }
 
+type Variants = HashMap<String, Vec<(ModId, Cond, Option<ModId>)>>;
 type Placed = Rc<HashMap<String, Vec<ModId>>>;
 
 /// Một đích đang lần dở.
@@ -2490,7 +2495,7 @@ impl Map<'_> {
         }
         let beyond = !self.sees(inside, Some(t));
         if !self.may_have(t, (name, hash(name)), beyond, false) {
-            return Vec::new();
+            return self.variants_of(t, inside, name, kind);
         }
         let mut out = Vec::new();
         for b in self.bindings(t, name, beyond, OUTSIDE) {
@@ -2507,26 +2512,18 @@ impl Map<'_> {
             }
         }
         if kind == Kind::Constant {
-            let constant = |all: &Vec<Decl>| all.iter().any(|d| matches!(d.what, What::Constant));
-            let mut olds: Option<HashSet<String>> = None;
-            out.retain(|w| match w.to {
-                To::Item(at, true) => {
-                    let pieces = self.pieces(at, false);
-                    // `pub use a::low as hi`: nơi khai không có `hi`.
-                    let renamed = !self.declares(at, name);
-                    let olds = if renamed { olds.get_or_insert_with(|| self.old_names(name)).clone() } else { HashSet::new() };
-                    pieces.all.iter().any(|p| {
-                        let decls = &p.source.scopes[p.scope].decls;
-                        decls.get(name).is_some_and(constant) || olds.iter().any(|n| decls.get(n).is_some_and(constant))
-                    })
-                }
-                _ => false,
-            });
+            out.retain(|w| matches!(w.to, To::Item(..)));
+            if !out.is_empty() && !self.is_constant(t, name, 0) {
+                out.clear();
+            }
+        }
+        if out.is_empty() {
+            out = self.variants_of(t, inside, name, kind);
         }
         // Gốc crate đưa lại cả `struct stat` lẫn `fn stat`: chỗ viết cho biết là cái nào.
         let value = |w: &Way| matches!(w.to, To::Item(_, true));
         let wants = match kind {
-            Kind::Type => Some(false),
+            Kind::Type | Kind::Literal => Some(false),
             Kind::Value => Some(true),
             _ => None,
         };
@@ -2538,29 +2535,106 @@ impl Map<'_> {
         out
     }
 
-    /// Các tên từng được đổi thành `name` bằng `use a::x as name`, trong những file đã đọc.
-    fn old_names(&self, name: &str) -> HashSet<String> {
-        const MAX_ROUNDS: usize = 8;
-        let mut found: HashSet<String> = HashSet::new();
-        let mut next = vec![name.to_string()];
-        for _ in 0..MAX_ROUNDS {
-            let mut more = Vec::new();
-            for scope in self.s.files.values().flat_map(|f| &f.scopes) {
-                for decl in next.iter().filter_map(|n| scope.decls.get(n)).flatten() {
-                    if let What::Use(p) = &decl.what {
-                        let old = p.path.rsplit("::").next().unwrap_or(&p.path);
-                        if old != name && found.insert(old.to_string()) {
-                            more.push(old.to_string());
+    /// `name` trong `m` là một `const`, kể cả qua `use a::low as hi` và `use …::*`. Dây `use` quá
+    /// dài thì coi là có.
+    fn is_constant(&mut self, m: ModId, name: &str, depth: usize) -> bool {
+        const MAX_DEPTH: usize = 64;
+        if depth > MAX_DEPTH {
+            return true;
+        }
+        let key = (m, name.to_string());
+        if let Some(found) = self.s.constants.get(&key) {
+            return *found;
+        }
+        // Dây `use` vòng lại chính nó.
+        self.s.constants.insert(key.clone(), false);
+        let pieces = self.pieces(m, false);
+        let decls: Vec<&Decl> = pieces.all.iter().filter_map(|p| p.source.scopes[p.scope].decls.get(name)).flatten().collect();
+        let mut found = decls.iter().any(|d| matches!(d.what, What::Constant));
+        for d in &decls {
+            let What::Use(p) = &d.what else { continue };
+            if found {
+                break;
+            }
+            let (from, old) = p.path.rsplit_once("::").unwrap_or(("self", &p.path));
+            let from = UsePath { path: from.to_string(), ..p.clone() };
+            for way in self.follow(m, &from, ALWAYS, Asking { line: true, from: m, ..OUTSIDE }) {
+                found |= matches!(way.to, To::Module(t) if self.is_constant(t, old, depth + 1));
+            }
+        }
+        if !found && decls.is_empty() {
+            for glob in self.value(m, GLOBS, false, OUTSIDE).iter() {
+                let To::Module(t) = glob.to else { continue };
+                found = found || self.may_have(t, (name, hash(name)), true, false) && self.is_constant(t, name, depth + 1);
+            }
+        }
+        self.s.constants.insert(key, found);
+        found
+    }
+
+    /// Biến thể `name` mà `t` có nhờ `use E::*`, viết ở chính nó hay ở module nó lấy glob.
+    fn variants_of(&mut self, t: ModId, inside: ModId, name: &str, kind: Kind) -> Vec<Way> {
+        if matches!(kind, Kind::Macro | Kind::Attribute | Kind::Constant | Kind::Untyped) || !name.starts_with(char::is_uppercase) {
+            return Vec::new();
+        }
+        let all = self.variants(t);
+        let found = all.get(name).into_iter().flatten().filter(|v| self.sees(inside, v.2));
+        found.map(|v| Way::sure(To::Item(v.0, true), v.1)).collect()
+    }
+
+    fn variants(&mut self, t: ModId) -> Rc<Variants> {
+        const MAX_MODULES: usize = 10_000;
+        if let Some(found) = self.s.variants.get(&t) {
+            return Rc::clone(found);
+        }
+        let mut out = Variants::new();
+        let mut met = HashSet::from([t]);
+        let mut todo = vec![(t, ALWAYS, None)];
+        while let Some((m, cond, seen_by)) = todo.pop() {
+            let pieces = self.pieces(m, false);
+            for piece in &pieces.all {
+                for glob in &piece.source.scopes[piece.scope].variants {
+                    let own = self.seen_by(m, &glob.seen);
+                    // Module khác thì không thấy `use E::*` riêng của `m`.
+                    if m != t && !self.sees(t, own) {
+                        continue;
+                    }
+                    let own = self.narrower(own, seen_by);
+                    let local = piece.written(glob.call, glob.cond, &mut self.s.conds);
+                    let local = self.s.conds.and(piece.cond, local);
+                    let local = self.when(m, local);
+                    let local = self.s.conds.and(cond, local);
+                    if local == NEVER {
+                        continue;
+                    }
+                    let last = glob.target.path.rsplit("::").next().unwrap_or_default();
+                    for way in self.follow(m, &glob.target, local, Asking { line: true, from: m, ..OUTSIDE }) {
+                        let To::Item(at, _) = way.to else { continue };
+                        let home = self.pieces(at, false);
+                        let enums = || home.all.iter().map(|p| &p.source.scopes[p.scope].enums);
+                        // `use e::E as K; pub use K::*;`: không thấy `K` thì lấy mọi enum ở đó.
+                        let known = enums().any(|e| e.contains_key(last));
+                        for name in enums().flatten().filter(|(e, _)| !known || *e == last).flat_map(|(_, all)| all) {
+                            let to = out.entry(name.clone()).or_default();
+                            if !to.contains(&(at, way.cond, own)) {
+                                to.push((at, way.cond, own));
+                            }
                         }
                     }
                 }
             }
-            next = more;
-            if next.is_empty() {
-                break;
+            for glob in self.value(m, GLOBS, false, OUTSIDE).iter() {
+                let To::Module(next) = glob.to else { continue };
+                if glob.guess || m != t && !self.sees(t, glob.seen_by) || met.len() >= MAX_MODULES || !met.insert(next) {
+                    continue;
+                }
+                let cond = self.s.conds.and(cond, glob.cond);
+                todo.push((next, cond, self.narrower(glob.seen_by, seen_by)));
             }
         }
-        found
+        let out = Rc::new(out);
+        self.s.variants.insert(t, Rc::clone(&out));
+        out
     }
 
     /// Đường dẫn mà macro trong repo ghép từ tham số của lời gọi: `g!(redis)` với

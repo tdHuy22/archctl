@@ -118,6 +118,8 @@ pub struct Scope {
     pub globs: Vec<Glob>,
     /// `use Kind::*`: chỉ đưa vào biến thể.
     pub variants: Vec<Glob>,
+    /// Biến thể của mỗi `enum` khai ở đây.
+    pub enums: HashMap<String, Vec<String>>,
     pub calls: Vec<Call>,
     pub macros: HashMap<String, Vec<Macro>>,
     /// `#[macro_use] mod x { … }`.
@@ -538,6 +540,7 @@ impl Reader<'_> {
     fn walk(&mut self) {
         let toks = self.toks;
         let mut closed = Block::Other;
+        let mut enum_end = 0;
         // Đã thấy `fn tên`, chưa tới thân: độ sâu `(`, `[` từ đó, và độ sâu `{` ở đó.
         let mut signature: Option<usize> = None;
         let mut signature_depth = 0;
@@ -688,6 +691,12 @@ impl Reader<'_> {
                         let (home, call) = self.home();
                         if call.is_none() && home.is_none_or(|h| h == self.at()) || name.starts_with(char::is_uppercase) {
                             self.declare(name, seen(toks, before_qualifiers(toks, i)), cond, What::Type);
+                            if word == "enum" && i >= enum_end {
+                                let (found, end) = variants(toks, i + 2);
+                                enum_end = end;
+                                let at = home.unwrap_or_else(|| self.at());
+                                self.out.scopes[at].enums.entry(name.to_string()).or_default().extend(found);
+                            }
                         }
                     }
                     i += 1;
@@ -894,6 +903,36 @@ fn extern_block(toks: &[Token], i: usize) -> Option<usize> {
     let at = i.checked_sub(1)?;
     let at = if matches!(toks[at].tok, Tok::Str(_)) { at.checked_sub(1)? } else { at };
     (next_word(toks, at) == Some("extern")).then_some(at)
+}
+
+/// Tên các biến thể của `enum E<…> { … }`, đọc từ sau tên của nó, và chỗ hết.
+fn variants(toks: &[Token], from: usize) -> (Vec<String>, usize) {
+    /// Token của `<…> where …`.
+    const MAX_HEAD: usize = 1024;
+    let mut out = Vec::new();
+    let mut k = from;
+    while !is_punct(toks, k, '{') {
+        if k >= toks.len() || k > from + MAX_HEAD || is_punct(toks, k, ';') || is_punct(toks, k, '}') {
+            return (out, k);
+        }
+        k += 1;
+    }
+    let mut depth = 0usize;
+    while k < toks.len() {
+        match &toks[k].tok {
+            Tok::Punct('{' | '(' | '[') => depth += 1,
+            Tok::Punct('}' | ')' | ']') => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            Tok::Word(w) if depth == 1 && [',', '{', ']'].iter().any(|c| is_punct(toks, k - 1, *c)) => out.push(w.clone()),
+            _ => {}
+        }
+        k += 1;
+    }
+    (out, k)
 }
 
 fn uses_macros(toks: &[Token], squares: &Squares, i: usize) -> bool {

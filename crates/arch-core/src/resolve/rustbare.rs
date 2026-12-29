@@ -25,7 +25,9 @@ pub struct Bare<'a> {
 pub enum Kind {
     /// `T::new()`.
     Type,
-    /// Như trên, mà file tự có hằng cùng tên ở đó (`Buf<LEN>`): chỉ còn có thể là kiểu.
+    /// `Conn { a: 1 }`: kiểu, biến thể, hay thành phần của macro giao diện; không phải module.
+    Literal,
+    /// Như `Type`, mà file tự có hằng cùng tên ở đó (`Buf<LEN>`): chỉ còn có thể là kiểu.
     Unvalued,
     /// `open(…)`, `"{LIMIT}"`.
     Value,
@@ -66,7 +68,7 @@ use Space::{Type, Value};
 impl Kind {
     fn spaces(self) -> &'static [Space] {
         match self {
-            Kind::Type | Kind::Unvalued => &[Type],
+            Kind::Type | Kind::Unvalued | Kind::Literal => &[Type],
             // Chỗ của kiểu đã nhận ra riêng, nên biến cùng tên là đủ để che.
             Kind::Value | Kind::Either | Kind::Untyped => &[Value],
             Kind::Macro => &[Space::Macro],
@@ -350,7 +352,9 @@ impl<'a> Code<'a> {
     fn pattern(&self, from: usize, to: usize) -> Vec<(usize, &'a str)> {
         let named = |k: &usize| {
             let field = self.colon(k + 1) && k + 1 != to;
-            !field && !self.is(k + 1, '(') && !self.is(k + 1, '!') && !self.before(*k, 1, '.')
+            // `let stat { a, b } = …`.
+            let whole = k + 1 < to && self.is(k + 1, '{');
+            !field && !whole && !self.is(k + 1, '(') && !self.is(k + 1, '!') && !self.before(*k, 1, '.')
         };
         let words = (from..to.min(from + MAX_PATTERN)).filter(named).filter_map(|k| Some((k, self.word(k)?)));
         let raw = |k: usize, w: &str| self.plain(k) || k + 1 == to && w == "union";
@@ -1079,7 +1083,7 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
                 Kind::Type
             }
             // `Conn { a: 1 }`, `Conn { a, b }`.
-            _ if code.is(i + 1, '{') && code.word(i + 2).is_some() && (code.colon(i + 3) || code.is(i + 3, ',')) => Kind::Type,
+            _ if code.is(i + 1, '{') && code.word(i + 2).is_some() && (code.colon(i + 3) || code.is(i + 3, ',')) => Kind::Literal,
             // `let f = stat;`: một giá trị.
             _ if valued == group.0 && code.assigns(i.wrapping_sub(1)) && (code.is(i + 1, ';') || code.word(i + 1) == Some("else")) => Kind::Value,
             _ => Kind::Either,
