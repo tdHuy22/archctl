@@ -674,6 +674,9 @@ cảnh báo: mọi import tuyệt đối thành gói bên thứ ba.
   nơi mà `check <file>` còn báo được đích.
 - **Rust: gốc crate đưa lại cả `struct stat` lẫn `fn stat`** từ hai file: `x: stat` ra file của
   kiểu, `stat(1)` ra file của hàm, còn `let f = stat;` thì tính cả hai.
+- **Rust: tên hàm viết trần trong thuộc tính của gói ngoài**, `#[x(open)]`, không tính, vì không
+  phân biệt được với tùy chọn của thuộc tính đó (`#[arg(long)]`). `x = open`, `open()`, tên viết
+  hoa, tham số của `case`, `values`, `value_parser` và đường dẫn `crate::open` thì tính.
 - **Rust: hai glob cùng đưa vào một tên thì tính cả hai.** `use a::*; use b::*;` mà cả hai
   có `redis`: rustc coi là mơ hồ hay chọn theo luật che nhau, archctl báo cả hai đích.
 - **Rust: `#[path = "…"]`** tuyệt đối hay ra ngoài repo thì dừng ở file khai nó.

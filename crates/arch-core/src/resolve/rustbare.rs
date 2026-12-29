@@ -141,6 +141,8 @@ const OPENING: &[&str] = &[
 
 /// Mẫu, danh sách tham số dài hơn thế này thì thôi đọc: mã thật không tới.
 const MAX_PATTERN: usize = 1024;
+/// Token trước chữ `fn`: `pub(in crate::a) const unsafe extern "C"`.
+const MAX_QUALIFIERS: usize = 10;
 /// Tìm chỗ hết của một biểu thức, quá thì lấy hết ngoặc bọc ngoài.
 const MAX_BODY: usize = 1024;
 /// Bước cho việc khớp lời gọi macro với luật của nó, cả file.
@@ -200,10 +202,14 @@ impl<'a> Code<'a> {
             return true;
         }
         let ends = |k: usize| [')', ',', ';', '}', '.', '?'].iter().any(|c| self.is(k, *c));
-        if !OPENING.contains(&w) || self.word(i + 1).is_some() {
+        let item = matches!(w, "struct" | "enum" | "union" | "trait" | "type" | "mod" | "use" | "static");
+        if let Some(next) = self.word(i + 1) {
+            // `r#type as u8`, `for r#type in v`.
+            return OPENING.contains(&w) && (matches!(next, "as" | "in") || item && next == "if");
+        }
+        if !OPENING.contains(&w) {
             return false;
         }
-        let item = matches!(w, "struct" | "enum" | "union" | "trait" | "type" | "mod" | "use" | "static");
         // `match (a) { … }` mở một khối, `r#match(a);` thì không.
         ends(i + 1) || self.is(i + 1, '(') && (item || w != "fn" && w != "impl" && w != "dyn" && ends(self.ends[i + 1] + 1))
     }
@@ -468,8 +474,8 @@ fn formatted(text: &str) -> Vec<&str> {
 /// Tên mà thuộc tính ở `from..to` dùng: macro trong `derive(…)` ở mọi độ sâu, và chính nó, trừ
 /// khi nó là thuộc tính phụ của một `derive` (`#[error("…")]`).
 ///
-/// Kèm các tên trong giá trị của tham số, `true`: `#[arg(default_value_t = PORT)]`.
-fn attribute<'a>(code: &Code<'a>, from: usize, to: usize, helper: bool) -> Vec<(usize, &'a str, bool)> {
+/// Kèm các tên trong giá trị của tham số: `#[arg(default_value_t = PORT)]`.
+fn attribute<'a>(code: &Code<'a>, from: usize, to: usize, helper: bool) -> Vec<(usize, &'a str, Kind)> {
     let mut out = Vec::new();
     // Phần sau điều kiện của `cfg_attr(x, a, b)` cũng là thuộc tính.
     let mut heads = vec![from];
@@ -486,7 +492,7 @@ fn attribute<'a>(code: &Code<'a>, from: usize, to: usize, helper: bool) -> Vec<(
         if w == "derive" && code.is(k + 1, '(') {
             derived = code.ends[k + 1];
         } else if (k < derived || !helper && heads.contains(&k)) && !BUILTIN.contains(&w) && !code.before(k, 1, ':') && !code.is(k + 1, ':') {
-            out.push((k, w, false));
+            out.push((k, w, Kind::Attribute));
         }
     }
     for &head in &heads {
@@ -494,7 +500,10 @@ fn attribute<'a>(code: &Code<'a>, from: usize, to: usize, helper: bool) -> Vec<(
             continue;
         }
         let end = code.seek(head, MAX_PATTERN, |k| k >= to || head > from && code.is(k, ',')).unwrap_or(to);
-        let mut value = 0;
+        // Tham số của các thuộc tính này toàn là biểu thức, còn của `wasm_bindgen` thì là nhãn.
+        let of = code.word(head).map_or("", |w| w.rsplit("::").next().unwrap_or(w));
+        let mut value = if matches!(of, "case" | "values" | "test_case") { end } else { 0 };
+        let labels = of == "wasm_bindgen";
         let mut params = (0, 0);
         for k in head + 1..end.min(head + MAX_PATTERN) {
             if code.assigns(k) && k >= value {
@@ -506,9 +515,19 @@ fn attribute<'a>(code: &Code<'a>, from: usize, to: usize, helper: bool) -> Vec<(
             let Some(w) = code.word(k) else { continue };
             let first = w.split("::").next().unwrap_or(w);
             let upper = first.starts_with(char::is_uppercase);
-            let named = k < value && w == first && !code.assigns(k + 1) && !code.is(k + 1, '!') && !code.colon(k + 1);
+            if w == "value_parser" && code.is(k + 1, '(') {
+                value = value.max(code.ends[k + 1].min(end));
+                continue;
+            }
+            // `make()`: tùy chọn của thuộc tính thì không viết ngoặc rỗng.
+            let call = code.is(k + 1, '(') && code.is(k + 2, ')');
+            if w == first && code.is(k + 1, '!') && !code.is(k + 2, '=') {
+                out.push((k, w, Kind::Macro));
+                continue;
+            }
+            let named = (k < value || call) && !labels && w == first && !code.assigns(k + 1) && !code.is(k + 1, '!') && !code.colon(k + 1);
             if (upper && !code.assigns(k + 1) || named && !KEYWORDS.contains(&w)) && k >= params.1 && !code.before(k, 1, '.') && !code.before(k, 1, ':') {
-                out.push((k, first, true));
+                out.push((k, first, Kind::Either));
             }
         }
     }
@@ -549,6 +568,8 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
     // Tới token này thì là chỗ của kiểu: sau `:` của `let`, `const`, tham số closure.
     let mut typed = (0, 0);
     let mut closure_types: Vec<(usize, usize)> = Vec::new();
+    // Loạt thuộc tính liền nhau gần nhất: chỗ đầu, ngay sau chỗ cuối.
+    let mut attributes = (0, 0);
     // Trong `f::<…>`.
     let mut turbo = (0, 0);
     // `[` đang mở mà đã qua dấu `;`: `[u8; N]`.
@@ -584,9 +605,12 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
             if after || derives {
                 derived = code.ends[open] + 1;
             }
+            if i != attributes.1 {
+                attributes.0 = i;
+            }
+            attributes.1 = code.ends[open] + 1;
             let helper = matches!(block, Block::Enum | Block::Fields) || i < head.0 || after && inner.len() > 1;
-            for (at, name, value) in attribute(&code, open + 1, code.ends[open], helper) {
-                let kind = if value { Kind::Either } else { Kind::Attribute };
+            for (at, name, kind) in attribute(&code, open + 1, code.ends[open], helper) {
                 found.push(Bare { at, name, line: toks[at].line, module, kind });
             }
             skip = code.ends[open] + 1;
@@ -695,7 +719,11 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
                 };
             }
             // `impl Iterator + use<'a>` không phải câu `use`.
-            "use" if !code.is(i + 1, '<') => {
+            // Còn `r#use: u8` là một trường.
+            "use" if !code.before(i, 1, '.')
+                && !code.plain(i)
+                && (code.word(i + 1).is_some() || code.is(i + 1, '{') || code.is(i + 1, ':') && code.is(i + 2, ':')) =>
+            {
                 let end = (i..toks.len()).find(|&k| code.is(k, ';')).unwrap_or(toks.len());
                 if block != Block::Module {
                     names.blocks.insert(i, (from, to));
@@ -779,6 +807,10 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
             for (at, name) in code.parameters(i) {
                 binders.insert(at);
                 hidden.add(name, module, &[Value], head);
+                // `#[instrument(fields(user = user))]` nói tới tham số của hàm ngay sau nó.
+                if attributes.1 > 0 && i - attributes.1 <= MAX_QUALIFIERS && !(attributes.1..i).any(|k| [';', '{', '}'].iter().any(|c| code.is(k, *c))) {
+                    hidden.add(name, module, &[Value], attributes);
+                }
             }
         }
         if code.is(i + 1, '!')
@@ -821,6 +853,7 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
         let variant = block == Block::Enum && group.0 == from && [',', '{', ']'].iter().any(|c| code.before(i, 1, *c));
         let param = generics == (1, groups.len()) && !path && (code.before(i, 1, '<') || code.before(i, 1, ',') || kept == Some("const"));
         let called = code.is(i + 1, '!') && !code.is(i + 2, '=');
+        let turbofish = turbo.0 < i && i < turbo.1 && !(group.0 > turbo.0 && code.is(group.0, '{'));
         let kind = match () {
             _ if param => {
                 // `for<T>` thì không có phần thân riêng, tính cả khối cũng không sao.
@@ -854,7 +887,7 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
             }
             _ if path => Kind::Type,
             // `[u8; LIMIT]`; dấu chấm phẩy của câu lệnh thì ở ngay trong `{`.
-            _ if code.is(i + 1, '(') || sized.contains(&group.0) => Kind::Value,
+            _ if code.is(i + 1, '(') || sized.contains(&group.0) && !turbofish => Kind::Value,
             // `stat: *mut stat`: kiểu, dù có tham số cùng tên.
             _ if i < head.0 && block != Block::Enum
                 || block == Block::Fields
@@ -862,7 +895,7 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
                 || typed.0 < i && i < typed.1
                 || closure_types.iter().any(|(from, to)| *from < i && i < *to)
                 || code.before(i, 1, '>') && code.before(i, 2, '-')
-                || turbo.0 < i && i < turbo.1 && !(group.0 > turbo.0 && code.is(group.0, '{'))
+                || turbofish
                 || matches!(code.word_before(i, 1), Some("as" | "dyn" | "impl"))
                 || matches!(code.word_before(i, 1), Some("mut" | "const")) && code.before(i, 2, '*') =>
             {

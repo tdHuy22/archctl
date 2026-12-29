@@ -331,10 +331,10 @@ impl MacroDef {
 
     /// Token nào của `args` là tên biến mà lời gọi đặt ra ở chỗ gọi, xem [`MacroDef::binds`].
     pub fn variables_set(&self, args: &[Token], fuel: &mut usize) -> Option<Vec<(usize, bool)>> {
-        fn collect<'a>(bound: &Bound<'a>, name: &str, out: &mut Vec<&'a [Token]>) {
+        fn collect<'a>(bound: &Bound<'a>, out: &mut Vec<&'a [Token]>) {
             match bound {
                 Bound::One(toks) => out.push(toks),
-                Bound::Many(rounds) => rounds.iter().for_each(|b| collect(b, name, out)),
+                Bound::Many(rounds) => rounds.iter().for_each(|b| collect(b, out)),
             }
         }
         spend(fuel, CALL_COST + args.len())?;
@@ -353,7 +353,7 @@ impl MacroDef {
             for (name, again) in binds {
                 let mut found = Vec::new();
                 if let Some(b) = bound.get(name.as_str()) {
-                    collect(b, name, &mut found);
+                    collect(b, &mut found);
                 }
                 for part in found.into_iter().filter(|p| p.len() == 1) {
                     let at = (part.as_ptr() as usize - toks.as_ptr() as usize) / size_of::<Token>();

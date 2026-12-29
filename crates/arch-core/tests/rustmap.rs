@@ -2352,6 +2352,16 @@ fn ten_tran_cac_cach_viet_kho() {
         ("g1", "fn f() { const LIMIT: usize = 2; let a: Buf<LIMIT> = Buf; }"),
         ("g2", "fn f() { select! { x = open => { g(x); } } } // § net"),
         ("g3", "fn f() { o.map(|open| p::<u8, u8>(open, |q| q)); }"),
+        ("g4", "struct J { r#use: u8, k: T } // § net"),
+        ("g5", "fn f() { let a = j.r#use + open(); } // § net"),
+        ("g6", "fn f<T>() { let v = [0u8; size_of::<T>()]; }"),
+        ("g7", "fn f(st: u8) { let v = [0u8; size_of::<st>()]; } // § net"),
+        ("g8", "fn f(open: u8) { g(r#type as u8, open); for r#type in v { g(open); } }"),
+        ("g9", "#[instrument(fields(a = open))]\npub fn f(open: u8) {}"),
+        ("h1", "#[wasm_bindgen(js_name = open)] pub fn f() {}"),
+        ("h2", "#[case(open(1), 1)] fn f() {} // § net"),
+        ("h3", "#[uses(open(), 1)] fn f() {} // § net"),
+        ("h4", "#[uses(x = mac!())] fn f() {} // § net"),
         ("b7", "fn f() { { use crate::own::T; g::<T>(); } }"),
     ];
     let mods: String = cases.iter().map(|(name, _)| format!("mod {name}; ")).collect();

@@ -34,7 +34,7 @@ Mục tiêu đang làm (bạn đặt 28/12/2026): vá hết giới hạn của p
   - Component `Deploy` (`crates/arch-core/src/deploy/`) và `check/deployed.rs`. `.arch/system.arch` thêm component này và luật cấm phần đọc mã gọi vào nó; không nới luật nào. Dò tên máy chỉ chạy ở component có `service`. Không giảm số dòng, không đổi tốc độ đo được.
   - Rust: chạm trần thì in `⚠`; module đưa cho macro quá dài; tên trần sau `use crate::*` (`T::new()` với `pub use net::T;` ở `lib.rs`); `pub use a::f` che hàm cùng tên từ glob; ca treo 42 giây còn 1,3 giây. `.arch/baseline` tha cả tên bên trong đường dẫn đã tha, nên nâng bản ít phải ghi lại hơn.
   - Tên trần sau glob đọc ở `resolve/rustbare.rs`: kiểu, hằng, hàm (cả `map(open)`), macro, `derive`, `"{LIMIT}"`.
-  - Soát ngữ cảnh mới bốn lượt; mọi lỗi xác nhận được đều đã sửa kèm test. Lượt cuối ra chỗ sót đáng kể nhất: `mod tests { use super::*; }` không thấy tên mà file có từ `use crate::*`. File sinh bằng máy có hàng nghìn `mod` cùng glob không còn chậm (8.000 `mod`: 7,4 xuống 0,3 giây).
+  - Soát ngữ cảnh mới năm lượt; mọi lỗi xác nhận được đều đã sửa kèm test. Chỗ sót đáng kể nhất mà chúng ra: `mod tests { use super::*; }` không thấy tên mà file có từ `use crate::*`. File sinh bằng máy có hàng nghìn `mod` cùng glob không còn chậm (8.000 `mod`: 7,4 xuống 0,3 giây).
   - `bench/oracle.py`: đường dẫn `crate::*::T` chỉ được đối chiếu là câu glob có thật, vì `syn` không phân giải tên; đích của nó kiểm bằng `rustc` trên mã sinh ngẫu nhiên.
   - Đo: 1.107 test; `syn` 51.093 import, 0 lệch; `check <file>` khớp cả repo ở 742 file; tên trần sau glob so với `rustc`: 1.531 gói, 2.632 đích, sót 0, thừa 0. Giờ CPU 87 gói: `main` 7,8 giây, bản này 9,7 (`libc` 2,7 lên 4,5); `check <file>` nhanh hơn `main` khoảng 10–15%.
 
