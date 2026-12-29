@@ -2367,6 +2367,10 @@ fn ten_tran_cac_cach_viet_kho() {
         ("h7", "#[wasm_bindgen(js_name = T)] pub struct J;"),
         ("h8", "#[wasm_bindgen(extends = T)] pub struct J; // § net"),
         ("h9", "#[deco(a = |open| open)] pub struct J;"),
+        ("k1", "#[uses(open, 1)] fn f() {} // § net"),
+        ("k2", "#[uses(open)] fn f(open: u8) {}"),
+        ("k3", "struct S {\n #[arg(open)] a: u8,\n #[serde(open)] b: u8,\n}"),
+        ("k4", "#[error(\"{}\", open(.0))] struct S; // § net"),
         ("b7", "fn f() { { use crate::own::T; g::<T>(); } }"),
     ];
     let mods: String = cases.iter().map(|(name, _)| format!("mod {name}; ")).collect();

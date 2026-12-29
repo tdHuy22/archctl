@@ -130,6 +130,13 @@ const BUILTIN: &[&str] = &[
     "used", "warn",
 ];
 
+/// Thuộc tính quen của các gói phổ biến: tên trần trong ngoặc là tùy chọn, không phải hàm.
+const OPTIONS: &[&str] = &[
+    "arg", "args", "async_trait", "backtrace", "builder", "clap", "command", "diagnostic", "display", "error", "from", "getset",
+    "group", "instrument", "pyclass", "pyfunction", "pymethods", "pyo3", "serde", "serde_as", "source", "sqlx", "structopt",
+    "strum", "tokio", "tracing", "value", "wasm_bindgen",
+];
+
 /// `derive` của std: không kèm thuộc tính phụ nào ngoài `#[default]`.
 const DERIVES: &[&str] = &["Clone", "Copy", "Debug", "Default", "Eq", "Hash", "Ord", "PartialEq", "PartialOrd"];
 
@@ -505,7 +512,15 @@ fn attribute<'a>(code: &Code<'a>, from: usize, to: usize, helper: bool) -> Vec<(
         let of = |names: &[&str]| code.word(head).is_some_and(|w| w.split("::").any(|s| names.contains(&s)));
         let cases = of(&["case", "values", "test_case"]);
         let labels = of(&["wasm_bindgen"]);
-        let mut value = if cases { end } else { 0 };
+        // `#[arg(long)]` là tùy chọn. Thuộc tính lạ thì không biết: `#[x(open)]` cứ tính là tên,
+        // vì tên đó còn phải có thật ở gốc crate mới thành phụ thuộc.
+        let options = of(OPTIONS);
+        let mut value = if options { 0 } else { end };
+        // `#[error("{}", name(.0))]`: sau chuỗi là các biểu thức.
+        let text = head + 2;
+        if of(&["error", "display"]) && matches!(code.toks.get(text).map(|t| &t.tok), Some(Tok::Str(_))) && code.is(text + 1, ',') {
+            value = end;
+        }
         let mut params = (0, 0);
         let mut own: HashSet<&str> = HashSet::new();
         for k in head + 1..end.min(head + MAX_PATTERN) {

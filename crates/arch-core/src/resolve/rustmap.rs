@@ -2353,6 +2353,16 @@ impl Map<'_> {
             }
             globs.push((at, &r.target, r.cond, block));
         }
+        // Khối nằm trong một khối đã có đúng câu glob đó thì khối ngoài đã xét cả rồi.
+        globs.sort_by_key(|g| g.3);
+        let mut reach: HashMap<(&Vec<String>, &UsePath, Cond), usize> = HashMap::new();
+        globs.retain(|&(at, glob, cond, block)| {
+            let Some((open, close)) = block else { return true };
+            let end = reach.entry((&*source.scopes[at].inline, glob, cond)).or_default();
+            let new = open >= *end;
+            *end = close.max(*end);
+            new
+        });
         let mut by_module: HashMap<&Vec<String>, Vec<&Bare>> = HashMap::new();
         let mut first = HashSet::new();
         for b in &names.all {
