@@ -120,6 +120,8 @@ pub struct Scope {
     pub variants: Vec<Glob>,
     /// Biến thể của mỗi `enum` khai ở đây.
     pub enums: HashMap<String, Vec<String>>,
+    /// Kiểu mà tên không phải một giá trị: `struct S { … }`, `enum`, `type`, `trait`.
+    pub plain: HashSet<String>,
     pub calls: Vec<Call>,
     pub macros: HashMap<String, Vec<Macro>>,
     /// `#[macro_use] mod x { … }`.
@@ -691,10 +693,14 @@ impl Reader<'_> {
                         let (home, call) = self.home();
                         if call.is_none() && home.is_none_or(|h| h == self.at()) || name.starts_with(char::is_uppercase) {
                             self.declare(name, seen(toks, before_qualifiers(toks, i)), cond, What::Type);
+                            let at = home.unwrap_or_else(|| self.at());
+                            // `struct S(u8);`, `struct S;` là cả một hàm hay một hằng.
+                            if word != "struct" || head(toks, i + 2, &['{', '(', ';']).is_none_or(|k| is_punct(toks, k, '{')) {
+                                self.out.scopes[at].plain.insert(name.to_string());
+                            }
                             if word == "enum" && i >= enum_end {
                                 let (found, end) = variants(toks, i + 2);
                                 enum_end = end;
-                                let at = home.unwrap_or_else(|| self.at());
                                 self.out.scopes[at].enums.entry(name.to_string()).or_default().extend(found);
                             }
                         }
@@ -905,18 +911,31 @@ fn extern_block(toks: &[Token], i: usize) -> Option<usize> {
     (next_word(toks, at) == Some("extern")).then_some(at)
 }
 
-/// Tên các biến thể của `enum E<…> { … }`, đọc từ sau tên của nó, và chỗ hết.
-fn variants(toks: &[Token], from: usize) -> (Vec<String>, usize) {
-    /// Token của `<…> where …`.
+/// Dấu đầu tiên thuộc `stop` sau tên của một kiểu, không kể trong `<…>`; `where` thì coi như
+/// không có.
+fn head(toks: &[Token], from: usize, stop: &[char]) -> Option<usize> {
     const MAX_HEAD: usize = 1024;
-    let mut out = Vec::new();
+    let mut angle = 0usize;
     let mut k = from;
-    while !is_punct(toks, k, '{') {
-        if k >= toks.len() || k > from + MAX_HEAD || is_punct(toks, k, ';') || is_punct(toks, k, '}') {
-            return (out, k);
+    for _ in 0..MAX_HEAD {
+        match &toks.get(k)?.tok {
+            Tok::Punct(c) if angle == 0 && stop.contains(c) => return Some(k),
+            Tok::Punct('{' | '(' | '[') => k = rustmacro::group_end(toks, k)?.max(k + 1) - 1,
+            Tok::Punct('<') => angle += 1,
+            Tok::Punct('>') if !is_punct(toks, k - 1, '-') && !is_punct(toks, k - 1, '=') => angle = angle.saturating_sub(1),
+            Tok::Punct(';' | '}') => return None,
+            Tok::Word(w) if w == "where" && stop.contains(&'(') => return None,
+            _ => {}
         }
         k += 1;
     }
+    None
+}
+
+/// Tên các biến thể của `enum E<…> { … }`, đọc từ sau tên của nó, và chỗ hết.
+fn variants(toks: &[Token], from: usize) -> (Vec<String>, usize) {
+    let mut out = Vec::new();
+    let Some(mut k) = head(toks, from, &['{']) else { return (out, from) };
     let mut depth = 0usize;
     while k < toks.len() {
         match &toks[k].tok {

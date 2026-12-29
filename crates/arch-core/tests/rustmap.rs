@@ -2331,7 +2331,7 @@ pub fn go() {}
 fn ten_tran_cac_cach_viet_kho() {
     let one = |name: &str, body: &str| format!("=== src/{name}.rs\nuse crate::*; // § lib\n{body}\n");
     let mut repo = String::from(
-        "=== Cargo.toml\n[package]\nname = \"app\"\nedition = \"2024\"\n=== src/net.rs\npub struct T; pub struct Error; pub fn K() {} pub struct st { a: u8 } pub fn st(x: u8) {} pub fn open(x: u8) -> u8 { x } pub const LIMIT: u8 = 1; pub static mut COUNT: u8 = 0; pub const low: u8 = 1; pub fn r#move(a: u8) {} pub enum Shape { Red, Sq(u8), Circle { r: u8 } } pub use Shape::*;\n#[macro_export] macro_rules! unrelated { () => {} } macro_rules! mac { () => { 1 } } pub(crate) use mac;\n",
+        "=== Cargo.toml\n[package]\nname = \"app\"\nedition = \"2024\"\n=== src/net.rs\npub struct T; pub struct Error; pub fn K() {} pub struct st { a: u8 } pub fn st(x: u8) {} pub fn open(x: u8) -> u8 { x } pub const LIMIT: u8 = 1; pub static mut COUNT: u8 = 0; pub const low: u8 = 1; pub fn r#move(a: u8) {} pub enum Shape { Red, Sq(u8), Circle { r: u8 }, Call(u8), Item } pub use Shape::*;\n#[macro_export] macro_rules! unrelated { () => {} } macro_rules! mac { () => { 1 } } pub(crate) use mac;\n",
     );
     let cases = [
         ("a1", "fn f(p: *const T) {} // § net"),
@@ -2449,11 +2449,15 @@ fn ten_tran_cac_cach_viet_kho() {
         ("s3", "fn f() { rsx! { own { class: \"top\" } } }"),
         ("s4", "enum L { Red }\nuse L::Red; // § -\nfn f() { let r = Red; }"),
         ("s5", "#[case::one(\"crate::net::open\")] fn f() {}\n#[parameterized(input = {\"crate::net::open\"})] fn g() {}"),
+        ("t1", "struct Circle { r: u8 }\nimpl Circle { fn a(&self) -> Circle { Circle { r: 1 } } }"),
+        ("t2", "enum L { Red, Two }\nimpl L { fn f(&self) -> u8 { use L::*; match self { Red => 1, Two => 2 } } }\nfn f() { let r = Red; } // § net"),
+        ("t3", "fn f() { g(Call(1)); } // § net\nfn g(c: Call) {} // § own"),
+        ("t4", "fn f() -> Box<dyn Iterator<Item = u8>> { g() }\ntype Error = std::fmt::Error; // § @std"),
         ("n3", "#[display(\"{}\", open)] fn f() { let open: u8 = 1; } // § net"),
         ("b7", "fn f() { { use crate::own::T; g::<T>(); } }"),
     ];
     let mods: String = cases.iter().map(|(name, _)| format!("mod {name}; ")).collect();
-    repo.push_str(&format!("=== src/own.rs\npub use crate::net::low as again; pub enum Deep {{ Inner }} pub use Deep::*; pub struct T; pub struct K {{ a: u8 }} macro_rules! mac {{ () => {{ 1 }} }} pub(crate) use mac;\n=== src/lib.rs\n{mods}mod net; mod own; pub use net::{{T, Error, open, LIMIT, COUNT, st, K, low, low as high, open as other, r#move}}; pub use net::Shape::*; pub use own::*; pub(crate) use net::mac;\n"));
+    repo.push_str(&format!("=== src/own.rs\npub use crate::net::low as again; pub struct Call {{ a: u8 }} pub enum Deep {{ Inner }} pub use Deep::*; pub struct T; pub struct K {{ a: u8 }} macro_rules! mac {{ () => {{ 1 }} }} pub(crate) use mac;\n=== src/lib.rs\n{mods}mod net; mod own; pub use net::{{T, Error, open, LIMIT, COUNT, st, K, low, low as high, open as other, r#move}}; pub use net::Shape::*; pub use own::*; pub(crate) use net::mac;\n"));
     for (name, body) in cases {
         repo.push_str(&one(name, &body.replace("use crate::own::T; g::<T>(); } }", "use crate::own::T; g::<T>(); } } // § own")));
     }
@@ -2484,4 +2488,51 @@ fn ten_tran_doi_khang_khong_treo() {
         assert!(clock.elapsed().as_secs() < 20, "{line}: {:?}", clock.elapsed());
     }
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Biến thể tới qua hai glob khác `cfg`, và hằng tới qua các glob trỏ vòng nhau.
+#[test]
+fn bien_the_va_hang_qua_nhieu_glob() {
+    kiem(
+        "nhieu-glob",
+        r#"=== Cargo.toml
+[package]
+name = "app"
+edition = "2021"
+=== src/lib.rs
+mod common; mod a; mod b; mod c; mod x; mod y; mod z;
+#[cfg(windows)] mod win;
+#[cfg(unix)] mod unix;
+#[cfg(windows)] pub use win::*;
+#[cfg(unix)] pub use unix::*;
+pub use a::low as h1;
+pub use b::low as h2;
+=== src/common.rs
+pub enum E { Red }
+pub use E::*;
+=== src/win.rs
+pub use crate::common::*; // § common
+=== src/unix.rs
+pub use crate::common::*; // § common
+=== src/a.rs
+pub use crate::b::*; // § b
+pub use crate::c::*; // § c
+=== src/b.rs
+pub use crate::a::*; // § a
+=== src/c.rs
+pub const low: u8 = 1;
+=== src/x.rs
+use crate::*;
+#[cfg(unix)] fn f() { g(Red) } // § common
+=== src/z.rs
+use crate::*;
+#[cfg(windows)] fn f() { g(Red) } // § common
+=== src/y.rs
+use crate::*;
+fn f(a: u8) {
+    match a { h1 => {} _ => {} } // § a
+    match a { h2 => {} _ => {} } // § b
+}
+"#,
+    );
 }

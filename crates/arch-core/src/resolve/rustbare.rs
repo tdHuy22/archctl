@@ -951,6 +951,10 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
                     }
                 }
             }
+            // `type A = T;`.
+            "type" if code.word(i + 1).is_some() => {
+                typed = (i + 1, code.seek(i + 1, MAX_BODY, |k| k >= group.1 || code.is(k, ';')).unwrap_or(i + 1));
+            }
             "const" | "static" => {
                 let colon = i + if code.word(i + 1) == Some("mut") { 3 } else { 2 };
                 if code.colon(colon) {
@@ -1058,6 +1062,8 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
                 continue;
             }
             // Biến thể của `enum`, tên trường, đường dẫn viết đủ.
+            // `Iterator<Item = u8>`.
+            _ if upper && !path && (code.assigns(i + 1) || code.colon(i + 1)) && (code.before(i, 1, '<') || code.before(i, 1, ',')) => continue,
             _ if variant || !upper && (path || code.colon(i + 1)) => continue,
             _ if called && path => continue,
             _ if called => Kind::Macro,
@@ -1077,6 +1083,7 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
                 || closure_types.iter().any(|(from, to)| *from < i && i < *to)
                 || code.before(i, 1, '>') && code.before(i, 2, '-')
                 || turbofish
+                || code.before(i, 1, '<') && code.word(i + 1) == Some("as")
                 || matches!(code.word_before(i, 1), Some("as" | "dyn" | "impl"))
                 || matches!(code.word_before(i, 1), Some("mut" | "const")) && code.before(i, 2, '*') =>
             {
