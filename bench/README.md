@@ -363,3 +363,17 @@ luật. Rồi khi chuyển vào `target/`, bộ đếm file đếm ra 0 ở cả
 một lỗi chứ không phải một lần đạt.
 
 Một phép kiểm không thể đổ thì tệ hơn không có: nó vẫn cộng vào con số đạt.
+
+## Rust: so với `rustc` trên mã sinh ngẫu nhiên
+
+Chạy tay khi sửa phần Rust; CI không chạy. Cần `rustc`. File tạm nằm ở `target/rust-gate/`.
+
+| Lệnh | So gì |
+| --- | --- |
+| `BASE=<bản cũ> NEW=<bản mới> python3 bench/rust_gen.py 300 400` | crate nhiều module, `cfg`, `pub use`, seed 300 đến 400 |
+| `BASE=<bản cũ> NEW=<bản mới> python3 bench/rust_gen_shared.py 100 200` | gói có file dùng chung cho nhiều crate |
+| `python3 bench/rust_names.py <binary> 1000 60` | tên trần sau `use crate::*`, trong 60 giây |
+| `python3 bench/rust_syn.py . <binary> [gói…]` | `import` so với `syn`, trên các gói trong `~/.cargo/registry` |
+
+Với `rust_names.py`: `sot` là đích bị sót, `thua` là đích báo thừa, `bad` là mã sinh ra không
+biên dịch được nên bỏ. Còn vài ca `sot` khi hằng và biến thể viết chữ thường trùng tên nhau.

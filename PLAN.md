@@ -11,9 +11,9 @@ Cập nhật 2026-12-29. `origin/main` có phần Rust theo bản đồ crate (g
 
 Mục tiêu đang làm (bạn đặt 28/12/2026): vá hết giới hạn của phần Rust, và nghĩ cách cắt 80% mã mà chính xác, nhanh hơn.
 
-1. **CI trên `main` (`1fb4d6d`, lần chạy 52508063959): xanh cả 5 job**, gồm macOS và "repo thật".
-2. **Nhánh `feat/rust-crate-map-9rf24s`:** đã gộp hết phần mã vào `main` (`1fb4d6d`, 29/12/2026).
-3. **Phương án cắt mã:** [.agent/plan/cut-codebase.md](.agent/plan/cut-codebase.md), đã có số đo; bản thử ở nhánh `proto/core-only`, không để gộp. Bỏ tính năng nào là bạn quyết.
+1. **CI của lần push cuối (29/12/2026):** xem trang Actions; lần trước (`1fb4d6d`) xanh cả 5 job.
+2. **Nhánh:** chỉ còn `main`. Các nhánh `feat/rust-crate-map*` đã gộp. `wip/rust-gate` (`ce829ad`): bốn script đáng giữ đã đưa vào `bench/rust_*.py`, còn lại bỏ. `proto/core-only` (`4b78b58`) đã xóa, số đo còn ở file phương án.
+3. **Phương án cắt mã:** [.agent/plan/cut-codebase.md](.agent/plan/cut-codebase.md), đã có số đo; bản thử đã xóa cùng nhánh `proto/core-only`. Bỏ tính năng nào là bạn quyết.
 4. **Cài bản mới:** `archctl` trong `PATH` còn là bản 21/12 (`290b58b`), nên hook để lọt `crate::b::g()`. Chờ bạn bảo.
 5. **Phát hành:** v0.1.2 là Latest và chưa có bản vá nào từ 26/12. Chờ bạn bảo.
 6. **Bảo vệ nhánh `main`:** repo công khai nên bật được, hiện chưa bật; CI đỏ không chặn được push. Bạn quyết.
@@ -29,6 +29,8 @@ Mục tiêu đang làm (bạn đặt 28/12/2026): vá hết giới hạn của p
 - Trong container cloud, `verify_qua_han_thi_giet_ca_nhom_va_ghi_hong` trượt vì PID 1 dọn zombie chậm, `kill -0` vẫn thấy tiến trình đã chết. Chạy dưới một tiến trình cha biết dọn (`PR_SET_CHILD_SUBREAPER`) thì đạt.
 
 ### Đã làm, mới kiểm một phần
+
+- **Biến thể enum đưa lại đích danh (29/12/2026):** `pub use e::Red;` mà `e` lấy `Red` từ `E::*` thì file viết `Red` sau `use crate::*` từng bị sót im lặng. Kiểu và giá trị nay tra ở hai không gian tên riêng (`Kind::meets`, `Kind::covered`), nên `use uuid::Uuid;` không che biến thể `Uuid(…)`. Một lượt soát tìm ra hai lỗi hồi quy (kiểu gói ngoài che biến thể, bộ nhớ tăng bình phương), đã sửa kèm test; phần sửa sau lượt soát mới qua test và bộ đo. Còn sót: hằng và biến thể viết chữ thường trùng tên nhau với `red { r }`.
 
 - **Vá nốt chỗ sót và tách phần triển khai (29/12/2026, bạn bảo "sửa hết các chổ sót, lỗi, treo" và "tách thành phần riêng chỉ chạy khi có liên quan"):**
   - Component `Deploy` (`crates/arch-core/src/deploy/`) và `check/deployed.rs`. `.arch/system.arch` thêm component này và luật cấm phần đọc mã gọi vào nó; không nới luật nào. Dò tên máy chỉ chạy ở component có `service`. Không giảm số dòng, không đổi tốc độ đo được.

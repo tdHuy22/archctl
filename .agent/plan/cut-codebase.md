@@ -7,7 +7,7 @@ phương án kèm số đo. `main` chưa bỏ tính năng nào.
 
 - Giữ đủ tính năng thì chỉ cắt được khoảng 10%: đó là phần mã trùng nhau.
 - Bỏ mọi thứ ngoài lõi "đọc import, xét luật" thì cắt được **69%**, đã dựng và đo ở nhánh
-  `proto/core-only`. Độ đúng của phần còn lại không đổi, chạy nhanh hơn.
+  `proto/core-only` (đã xóa ngày 29/12/2026, commit cuối `4b78b58`). Độ đúng của phần còn lại không đổi, chạy nhanh hơn.
 - Tới 80% phải bỏ thêm một thứ của chính lõi: bớt ngôn ngữ, bớt độ đúng của Rust, hay nhận
   dependency. Cách nào cũng trái "chính xác hơn" hoặc luật `no_deps`.
 
@@ -98,7 +98,7 @@ archctl không tự hiểu Compose, Helm, Terraform nữa. Mỗi repo có một 
 ```
 
 Đã thử với một file Compose có 2 vi phạm: bắt đúng cả 2 như bộ quét hiện tại. Cần 65 dòng trong archctl,
-khoảng 20 dòng nối vào `check`, script 25 dòng. Mã thử: `.agent/plan/facts-demo/` ở nhánh `proto/core-only`.
+khoảng 20 dòng nối vào `check`, script 25 dòng. Mã thử nằm ở nhánh đã xóa.
 
 - `inputs` đổi mà chưa chạy lại script: `⚠`, và `--strict` trượt.
 - archctl không chạy script nào, đúng luật "không chạy build của repo trong `check`".
