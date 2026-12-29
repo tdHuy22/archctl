@@ -2384,6 +2384,9 @@ fn ten_tran_cac_cach_viet_kho() {
         ("m6", "fn a() { let open = 1; { use crate::*; { use self::K::*; open(1) } } } // § net lib"),
         ("m7", "fn a() { use crate::*; fn open(x: u8) {} open(1) }"),
         ("m8", "fn a() { struct T {} { use crate::*; let a = T; } } // § net lib"),
+        ("m9", "#[display(\"{} {}\", open, st)] pub struct S<K, V> where K: A, V: B { open: K, st: V }"),
+        ("n1", "fn a() { struct T { a: u8 } { use self::K::*; let c = T { a: 1 }; } }"),
+        ("n2", "fn a() { const LIMIT: usize = 2; { use self::K::*; let a: Buf<LIMIT> = Buf; } }"),
         ("b7", "fn f() { { use crate::own::T; g::<T>(); } }"),
     ];
     let mods: String = cases.iter().map(|(name, _)| format!("mod {name}; ")).collect();

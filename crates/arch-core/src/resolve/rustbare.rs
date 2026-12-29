@@ -422,7 +422,10 @@ impl<'a> Code<'a> {
 
     /// Tên trường của `struct`, hay biến thể của `enum`, khai ở `i`, sau các thuộc tính khác.
     fn fields_after(&self, i: usize) -> HashSet<&'a str> {
-        let open = self.seek(i, MAX_PATTERN, |k| ['{', ';', ',', '}'].iter().any(|c| self.is(k, *c)));
+        let stops = |k: usize| ['{', ';', ',', '}'].iter().any(|c| self.is(k, *c));
+        let open = self.seek(i, MAX_PATTERN, |k| stops(k) || matches!(self.word(k), Some("struct" | "enum" | "union")));
+        // `struct S<K, V>`: dấu phẩy chưa phải là hết.
+        let open = open.map(|k| if stops(k) { k } else { self.item(k).0 });
         let Some(open) = open.filter(|k| self.is(*k, '{')) else { return HashSet::new() };
         let mut k = open + 1;
         let mut out = HashSet::new();
@@ -1003,6 +1006,7 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
     let mut steps = MACRO_FUEL;
     let mut opened: Vec<(usize, usize)> = Vec::new();
     let mut next = globbed.iter().peekable();
+    let mut again: Vec<Bare> = Vec::new();
     found.sort_by_key(|b| b.at);
     found.retain_mut(|b| {
         while let Some(&block) = next.next_if(|g| g.0 <= b.at) {
@@ -1027,12 +1031,18 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
             Kind::Type => (Value, Kind::Unvalued),
             _ => return true,
         };
-        let covered = hidden.hides(b.name, b.module, &[other], b.at);
-        if covered && opened.last().is_none_or(|g| hidden.hides_since(b, &[other], g.0, &mut steps)) {
+        if hidden.hides(b.name, b.module, &[other], b.at) {
+            // Glob ở khối trong thì vẫn cho được cả hai loại.
+            let k = opened.partition_point(|g| hidden.hides_since(b, &[other], g.0, &mut steps));
+            if let Some(g) = opened.get(k) {
+                again.push(Bare { only: b.only.max(Some(g.0)), ..*b });
+            }
             b.kind = left;
         }
         true
     });
+    found.extend(again);
+    found.sort_by_key(|b| b.at);
     names.all = found;
     names
 }
