@@ -2461,7 +2461,8 @@ fn ten_tran_cac_cach_viet_kho() {
         ("t11", "fn f(x: <[Call] as AsRef<u8>>::Y) {} // § own"),
         ("t10", "struct Circle { r: u8 }\nfn f(c: Option<Circle>) { if let Some(Circle { r }) = c {} }\nfn g(c: Circle) { match c { Circle { r } if r > 1 => {} Circle { .. } => {} } }\nfn h(r: u8) -> Circle { Circle { r } }"),
         ("t12", "struct Circle { r: u8 }\nfn f(v: Vec<u8>) { v.into_iter().map(|r| Circle { r }); }\nfn g(c: Circle) { match c { Circle { ref r } if *r > 1 => {} _ => {} } }"),
-        ("t13", "fn f(a: u8, b: usize, net: u8) -> bool { a < Red as u8 && b > ::std::mem::size_of::<u8>() } // § net"),
+        ("t13", "fn f(a: u8, b: usize, net: u8) -> bool { a < Red as u8 && b > ::std::mem::size_of::<u8>() } // § net @std"),
+        ("t14", "fn f(a: usize, b: usize) -> bool { a < b || b > ::core::mem::size_of::<u8>() } // § @core\nfn g() { <Vec<(u8, &&u8)>>::std::mem(); }"),
         ("n3", "#[display(\"{}\", open)] fn f() { let open: u8 = 1; } // § net"),
         ("b7", "fn f() { { use crate::own::T; g::<T>(); } }"),
     ];

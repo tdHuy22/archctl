@@ -431,8 +431,13 @@ fn closes_type(toks: &[Token], at: usize) -> bool {
     if !is_punct(toks, at, '>') || arrow(at) {
         return false;
     }
+    let joins = |i: usize| {
+        let after = i > 0 && (matches!(toks[i - 1].tok, Tok::Word(_)) || is_punct(toks, i - 1, ')'));
+        is_punct(toks, i, '|') && is_punct(toks, i + 1, '|') || after && is_punct(toks, i, '&') && is_punct(toks, i + 1, '&')
+    };
     let mut level = 0usize;
     let mut brackets = 0usize;
+    let mut parens = 0usize;
     for i in (at.saturating_sub(MAX_BACK)..=at).rev() {
         if is_punct(toks, i, ']') {
             brackets += 1;
@@ -440,6 +445,17 @@ fn closes_type(toks: &[Token], at: usize) -> bool {
             brackets = brackets.saturating_sub(1);
         } else if brackets == 0 && is_punct(toks, i, ';') {
             // Hết câu mà không có `<`: `x > ::b::C` là phép so sánh.
+            return false;
+        } else if brackets == 0 && is_punct(toks, i, ')') {
+            parens += 1;
+        } else if brackets == 0 && is_punct(toks, i, '(') {
+            // `x < y; f(a > ::b::C)`: `<` nằm ngoài ngoặc này.
+            if parens == 0 {
+                return false;
+            }
+            parens -= 1;
+        } else if brackets == 0 && parens == 0 && joins(i) {
+            // `a < b && c > ::d::E`: hai phép so.
             return false;
         } else if is_punct(toks, i, '>') && !arrow(i) {
             level += 1;
