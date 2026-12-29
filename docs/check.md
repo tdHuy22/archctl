@@ -673,18 +673,18 @@ cảnh báo: mọi import tuyệt đối thành gói bên thứ ba.
   gói nào chạm trần này. Hết trần 200 triệu bước của cả repo thì `check` cả repo in `⚠` ở
   nơi mà `check <file>` còn báo được đích.
 - **Rust: gốc crate đưa lại cả `struct stat` lẫn `fn stat`** từ hai file: `x: stat` ra file của
-  kiểu, `stat(1)` ra file của hàm, còn `let f = stat;` thì tính cả hai.
-  Tương tự, file tự khai `struct Conn` mà gốc crate có hàm tên `Conn` thì `Conn { a: 1 }` vẫn
-  tính cả hàm đó.
+  kiểu, `stat(1)` và `let f = stat;` ra file của hàm. Chỗ viết không cho biết là cái nào, như
+  `g(stat)`, thì tính cả hai.
 - **Rust: tên viết trần trong thuộc tính của gói ngoài**, `#[x(open)]`, tính là hàm `open` khi
   gốc crate đưa lại hàm đó; với thuộc tính quen (`arg`, `serde`, `instrument`…) thì là tùy chọn.
   Báo thừa khi tùy chọn của một thuộc tính lạ trùng tên một hàm như vậy.
-  Chuỗi là đường dẫn hay kiểu trong `serde`, `schemars`, `derivative`, `educe`, `prost`,
-  `darling`, `builder`, `validate` được đọc như mã: `#[serde(default = "crate::a::f")]`,
-  `with = "m"`. Chuỗi của thuộc tính khác thì không, vì không biết nó là mã hay là chữ.
-  Mặc định của trường `prost` chỉ tính khi có `::`, vì trường kiểu chuỗi cũng viết như vậy.
-- **Rust: `pub use a::open as hi`** với `open` là hàm, mà file khai nó có một `const` nào đó:
-  biến `hi` trong mẫu `match` bị tính nhầm là hằng của file ấy.
+- **Rust: chuỗi trong thuộc tính.** Ở `serde`, `schemars`, `derivative`, `educe`, `prost`,
+  `darling`, `builder`, `validate`, chuỗi là đường dẫn hay kiểu được đọc như mã:
+  `#[serde(default = "crate::a::f")]`, `with = "m"`. Mặc định của trường `prost` chỉ tính khi
+  có `::`. Ở thuộc tính khác thì đọc khi chuỗi là trọn một đường dẫn bắt đầu bằng `crate::`,
+  `self::`, `super::`, hay khi khóa của nó luôn là mã (`with`, `serialize_with`, `custom`…);
+  khóa luôn là chữ (`name`, `rename`, `doc`, `target`…) thì không. Còn lại, như
+  `#[x(run = "open")]`, thì là chữ: archctl không biết macro đó hiểu chuỗi ra sao.
 - **Rust: hai glob cùng đưa vào một tên thì tính cả hai.** `use a::*; use b::*;` mà cả hai
   có `redis`: rustc coi là mơ hồ hay chọn theo luật che nhau, archctl báo cả hai đích.
 - **Rust: `#[path = "…"]`** tuyệt đối hay ra ngoài repo thì dừng ở file khai nó.

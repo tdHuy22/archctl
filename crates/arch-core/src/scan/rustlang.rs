@@ -94,7 +94,24 @@ pub(crate) fn open_strings(toks: Vec<Token>, lex: impl Fn(&str) -> Vec<Token>) -
         "format_with", "from", "function", "getter", "hash_with", "into", "oneof", "remote", "schema_with", "serialize_as",
         "serialize_with", "skip_serializing_if", "try_from", "with",
     ];
-    if !toks.iter().any(|t| matches!(&t.tok, Tok::Word(w) if ATTRIBUTES.contains(&w.as_str()))) {
+    // Khóa mà ở thuộc tính nào cũng là mã.
+    const CODE: &[&str] = &[
+        "compare_with", "custom", "deserialize_with", "format_with", "function", "getter", "hash_with", "schema_with",
+        "serialize_with", "skip_serializing_if", "with",
+    ];
+    // Chỗ mà chuỗi là chữ, dù trông như đường dẫn.
+    const TEXT: &[&str] = &[
+        "about", "alias", "all", "any", "case", "cfg", "code", "content", "debug", "deprecated", "display", "doc", "error",
+        "expect", "expected", "export_name", "feature", "help", "label", "link", "message", "name", "namespace", "not", "note",
+        "reason", "rename", "tag", "target", "test_case", "title", "url", "values",
+    ];
+    // `#[x(f = "crate::a::f")]`: thuộc tính lạ, mà chuỗi là trọn một đường dẫn từ gốc crate.
+    let rooted = |text: &str| {
+        let name = |s: &str| s.starts_with(|c: char| c == '_' || c.is_alphabetic()) && s.chars().all(|c| c == '_' || c.is_alphanumeric());
+        let mut parts = text.split("::");
+        matches!(parts.next(), Some("crate" | "self" | "super")) && text.contains("::") && parts.all(name)
+    };
+    if !toks.iter().any(|t| matches!(t.tok, Tok::Punct('#'))) {
         return toks;
     }
     let code = |found: &[Token]| {
@@ -141,20 +158,26 @@ pub(crate) fn open_strings(toks: Vec<Token>, lex: impl Fn(&str) -> Vec<Token>) -
             }
             Tok::Punct(']') => depth = depth.saturating_sub(1),
             Tok::Word(w) if depth > 0 && ATTRIBUTES.contains(&w.as_str()) => of = Some(w.clone()),
-            Tok::Str(text) if depth > 0 && of.is_some() && n > 1 && is_punct(&out, n - 1, '=') => {
+            Tok::Str(text) if depth > 0 && n > 1 && (rooted(text) || is_punct(&out, n - 1, '=')) => {
                 let of = of.as_deref().unwrap_or_default();
-                let key = next_word(&out, n - 2).filter(|k| match *k {
+                let named = next_word(&out, n - 2).filter(|_| is_punct(&out, n - 1, '='));
+                let key = named.filter(|k| match *k {
                     // `bound(serialize = "T: X")`; trong `rename(…)` thì là chữ.
                     "serialize" | "deserialize" => within(&out) == Some("bound"),
                     "map" | "and_then" => of == "darling",
                     // Trường kiểu chuỗi có mặc định là chữ.
                     "default" if of == "prost" => text.contains("::"),
+                    k if of.is_empty() => CODE.contains(&k) || KEYS.contains(&k) && text.contains("::"),
                     k => KEYS.contains(&k),
+                });
+                let key = key.or_else(|| {
+                    let inside = within(&out).filter(|w| !TEXT.contains(w))?;
+                    (rooted(text) && named.is_none_or(|k| !TEXT.contains(&k))).then_some(inside)
                 });
                 let mut found = if key.is_some() { lex(text) } else { Vec::new() };
                 if code(&found) {
                     // `with = "m"` gọi `m::serialize`.
-                    if key == Some("with") && of == "serde"
+                    if named == Some("with") && of == "serde"
                         && let [Token { tok: Tok::Word(w), .. }] = &mut found[..]
                         && !w.contains("::")
                     {

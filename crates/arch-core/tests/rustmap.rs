@@ -2436,11 +2436,17 @@ fn ten_tran_cac_cach_viet_kho() {
         ("q7", "#[derive(Debug)] struct S {\n #[br(pre_assert(open(1)))] a: u8, // § net\n}"),
         ("q8", "#[derive(Debug)] struct S {\n #[br(map(open))] a: u8, // § net\n}"),
         ("q9", "enum E { A = unsafe { let open = 1; open + 1 }, B = 9 }"),
+        ("r1", "#[derive(Debug)] struct S {\n #[x(check = \"crate::net::open\")] a: u8, // § net\n #[x(\"super::net::open\")] b: u8, // § net\n}"),
+        ("r2", "#[derive(Debug)] struct S {\n #[x(with = \"open\")] a: u8, // § net\n}"),
+        ("r3", "#[derive(Debug)] struct S {\n #[x(name = \"crate::net::open\")] a: u8, #[doc(alias = \"crate::net\")] b: u8, #[error(\"crate::net\")] c: u8,\n #[serde(rename(serialize = \"crate::net\"))] d: u8, #[x(label = \"open\")] e: u8,\n}"),
+        ("r4", "fn f() { let g = st; } // § net"),
+        ("r5", "struct K { a: u8 }\nfn f() { let g = K { a: 1 }; let h = K { a, b: 2 }; }"),
+        ("r6", "fn f(a: u8) { match a { other => 1 }; }"),
         ("n3", "#[display(\"{}\", open)] fn f() { let open: u8 = 1; } // § net"),
         ("b7", "fn f() { { use crate::own::T; g::<T>(); } }"),
     ];
     let mods: String = cases.iter().map(|(name, _)| format!("mod {name}; ")).collect();
-    repo.push_str(&format!("=== src/own.rs\npub struct T; pub struct K {{ a: u8 }} macro_rules! mac {{ () => {{ 1 }} }} pub(crate) use mac;\n=== src/lib.rs\n{mods}mod net; mod own; pub use net::{{T, Error, open, LIMIT, COUNT, st, K, low, low as high, r#move}}; pub use own::*; pub(crate) use net::mac;\n"));
+    repo.push_str(&format!("=== src/own.rs\npub struct T; pub struct K {{ a: u8 }} macro_rules! mac {{ () => {{ 1 }} }} pub(crate) use mac;\n=== src/lib.rs\n{mods}mod net; mod own; pub use net::{{T, Error, open, LIMIT, COUNT, st, K, low, low as high, open as other, r#move}}; pub use own::*; pub(crate) use net::mac;\n"));
     for (name, body) in cases {
         repo.push_str(&one(name, &body.replace("use crate::own::T; g::<T>(); } }", "use crate::own::T; g::<T>(); } } // § own")));
     }

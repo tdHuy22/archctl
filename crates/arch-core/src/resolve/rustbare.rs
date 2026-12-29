@@ -709,6 +709,8 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
     let mut derived = usize::MAX;
     // Tới token này thì là chỗ của kiểu: sau `:` của `let`, `const`, tham số closure.
     let mut typed = (0, 0);
+    // Ngoặc bọc câu `let` đang đọc.
+    let mut valued = usize::MAX;
     let mut closure_types: Vec<(usize, usize)> = Vec::new();
     // Loạt thuộc tính liền nhau gần nhất: chỗ đầu, ngay sau chỗ cuối.
     let mut attributes = (0, 0);
@@ -857,6 +859,9 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
                 }
             }
         }
+        if code.is(i, ';') {
+            valued = usize::MAX;
+        }
         let Some(w) = code.word(i) else { continue };
         let item_here = i >= head.0;
         match w {
@@ -908,6 +913,7 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
                 if code.colon(end) {
                     typed = (end, code.seek(end, MAX_BODY, |k| k >= group.1 || code.assigns(k) || code.is(k, ';')).unwrap_or(end));
                 }
+                valued = group.0;
                 let tested = matches!(code.word_before(i, 1), Some("if" | "while")) || code.before(i, 1, '&') || code.before(i, 1, '|');
                 let (start, close) = if tested {
                     let body = code.body(end + 1, group.1).unwrap_or(end);
@@ -1072,6 +1078,10 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
             {
                 Kind::Type
             }
+            // `Conn { a: 1 }`, `Conn { a, b }`.
+            _ if code.is(i + 1, '{') && code.word(i + 2).is_some() && (code.colon(i + 3) || code.is(i + 3, ',')) => Kind::Type,
+            // `let f = stat;`: một giá trị.
+            _ if valued == group.0 && code.assigns(i.wrapping_sub(1)) && (code.is(i + 1, ';') || code.word(i + 1) == Some("else")) => Kind::Value,
             _ => Kind::Either,
         };
         found.push(Bare { at: i, name: first, line: toks[i].line, module, kind, only: None });

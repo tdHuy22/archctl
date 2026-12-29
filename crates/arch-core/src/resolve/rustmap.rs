@@ -2508,14 +2508,16 @@ impl Map<'_> {
         }
         if kind == Kind::Constant {
             let constant = |all: &Vec<Decl>| all.iter().any(|d| matches!(d.what, What::Constant));
+            let mut olds: Option<HashSet<String>> = None;
             out.retain(|w| match w.to {
                 To::Item(at, true) => {
                     let pieces = self.pieces(at, false);
                     // `pub use a::low as hi`: nơi khai không có `hi`.
                     let renamed = !self.declares(at, name);
+                    let olds = if renamed { olds.get_or_insert_with(|| self.old_names(name)).clone() } else { HashSet::new() };
                     pieces.all.iter().any(|p| {
                         let decls = &p.source.scopes[p.scope].decls;
-                        decls.get(name).is_some_and(constant) || renamed && decls.values().any(constant)
+                        decls.get(name).is_some_and(constant) || olds.iter().any(|n| decls.get(n).is_some_and(constant))
                     })
                 }
                 _ => false,
@@ -2534,6 +2536,31 @@ impl Map<'_> {
             out.retain(|w| value(w) == wants || !matches!(w.to, To::Item(..)));
         }
         out
+    }
+
+    /// Các tên từng được đổi thành `name` bằng `use a::x as name`, trong những file đã đọc.
+    fn old_names(&self, name: &str) -> HashSet<String> {
+        const MAX_ROUNDS: usize = 8;
+        let mut found: HashSet<String> = HashSet::new();
+        let mut next = vec![name.to_string()];
+        for _ in 0..MAX_ROUNDS {
+            let mut more = Vec::new();
+            for scope in self.s.files.values().flat_map(|f| &f.scopes) {
+                for decl in next.iter().filter_map(|n| scope.decls.get(n)).flatten() {
+                    if let What::Use(p) = &decl.what {
+                        let old = p.path.rsplit("::").next().unwrap_or(&p.path);
+                        if old != name && found.insert(old.to_string()) {
+                            more.push(old.to_string());
+                        }
+                    }
+                }
+            }
+            next = more;
+            if next.is_empty() {
+                break;
+            }
+        }
+        found
     }
 
     /// Đường dẫn mà macro trong repo ghép từ tham số của lời gọi: `g!(redis)` với
