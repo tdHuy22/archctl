@@ -519,14 +519,14 @@ pub fn cmd_verify(args: &[String]) -> ExitCode {
         let at = arch_core::verify::now();
         // Băm file Terraform cũng lấy trước khi chạy: plan mà lệnh này ghi chỉ
         // chứng minh cho đúng các file đó (TM-57).
-        let tf = arch_core::scan::deploy::tf_hash(&root, &arch_core::check::deploy_files(&root, &arch_core::read_ignores(&root)));
+        let tf = arch_core::deploy::tf_hash(&root, &arch_core::check::deploy_files(&root, &arch_core::read_ignores(&root)));
         // Lệnh ghi plan: xoá trước các file plan mà lệnh nêu, nên file nào có
         // mặt sau khi chạy là do chính lệnh ghi (TM-57). Plan là thứ sinh ra,
         // ghi lại được; lệnh hỏng thì không còn plan cũ nào bị tưởng là mới.
         let writes_plan = v.command.contains(".arch/tf-plan");
-        let named = |p: &String| arch_core::scan::deploy::names_plan(&v.command, p) && !p.contains(char::is_whitespace) && !p.contains('#');
+        let named = |p: &String| arch_core::deploy::names_plan(&v.command, p) && !p.contains(char::is_whitespace) && !p.contains('#');
         if writes_plan {
-            for p in arch_core::scan::deploy::plan_files(&root).into_iter().filter(named) {
+            for p in arch_core::deploy::plan_files(&root).into_iter().filter(named) {
                 let _ = std::fs::remove_file(root.join(&p));
             }
         }
@@ -549,16 +549,16 @@ pub fn cmd_verify(args: &[String]) -> ExitCode {
         // Lệnh khai là ghi plan Terraform: băm plan và mã module tải về lấy
         // sau khi chạy xong, gắn plan với đúng lệnh này (TM-57).
         let (plans, mods) = if passed && writes_plan {
-            let plans: Vec<(String, String)> = arch_core::scan::deploy::plan_files(&root)
+            let plans: Vec<(String, String)> = arch_core::deploy::plan_files(&root)
                 .into_iter()
                 .filter(named)
                 .map(|p| {
-                    let h = arch_core::scan::deploy::file_hash(&root, &p);
+                    let h = arch_core::deploy::file_hash(&root, &p);
                     (p, h)
                 })
                 .collect();
             let files = arch_core::check::deploy_files(&root, &arch_core::read_ignores(&root));
-            (plans, Some(arch_core::scan::deploy::modules_hash(&root, &files)))
+            (plans, Some(arch_core::deploy::modules_hash(&root, &files)))
         } else {
             (Vec::new(), None)
         };

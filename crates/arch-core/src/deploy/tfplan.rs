@@ -334,7 +334,7 @@ pub fn read(root: &str, plan: &J, modules: Option<&J>, fs: &Fs<'_>) -> Out {
     for m in modules.and_then(|m| m.get("Modules")).and_then(J::as_array).unwrap_or(&[]) {
         if let (Some(k), Some(d)) = (m.get("Key").and_then(J::as_str), m.get("Dir").and_then(J::as_str)) {
             // Chỉ thư mục trong repo (TM-60).
-            if let Some(d) = super::deploy::within(root, d) {
+            if let Some(d) = crate::base::within(root, d) {
                 dirs.insert(k.to_string(), d);
             }
         }
@@ -365,7 +365,7 @@ pub fn read(root: &str, plan: &J, modules: Option<&J>, fs: &Fs<'_>) -> Out {
             let src = mc.get("source").and_then(J::as_str).unwrap_or("");
             let ckey = if key.is_empty() { name.clone() } else { format!("{key}.{name}") };
             let cdir = if src.starts_with("./") || src.starts_with("../") {
-                dir.as_deref().and_then(|d| super::deploy::within(d, src))
+                dir.as_deref().and_then(|d| crate::base::within(d, src))
             } else {
                 dirs.get(&ckey).cloned()
             };

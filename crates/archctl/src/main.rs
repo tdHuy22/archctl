@@ -1257,6 +1257,7 @@ fn cmd_diff(args: &[String]) -> ExitCode {
 /// Không cần `.arch/`: `--root` là gốc, không thì thư mục gần nhất có
 /// `.arch/system.arch`, không nữa thì thư mục hiện tại.
 fn cmd_scan(args: &[String]) -> ExitCode {
+    use arch_core::deploy;
     use arch_core::resolve::{Resolved, Resolver};
     use arch_core::scan::{self, Lang};
 
@@ -1301,7 +1302,7 @@ fn cmd_scan(args: &[String]) -> ExitCode {
             .into_iter()
             .filter(|f| {
                 scan::is_supported(f)
-                    || scan::deploy::touches_deploy(f)
+                    || deploy::touches_deploy(f)
                     || f.ends_with(".proto")
                     || scan::pipeline::is_dvc_file(f)
             })
@@ -1316,11 +1317,11 @@ fn cmd_scan(args: &[String]) -> ExitCode {
             .iter()
             .filter(|f| {
                 let name = f.rsplit('/').next().unwrap_or(f);
-                scan::deploy::is_compose(name)
-                    || scan::deploy::is_dockerfile(name)
-                    || scan::deploy::is_manifest_file(name)
-                    || scan::k8s::is_kustomization(name)
-                    || scan::deploy::is_tf_file(name)
+                deploy::is_compose(name)
+                    || deploy::is_dockerfile(name)
+                    || deploy::is_manifest_file(name)
+                    || deploy::k8s::is_kustomization(name)
+                    || deploy::is_tf_file(name)
             })
             .cloned()
             .collect()
@@ -1332,7 +1333,7 @@ fn cmd_scan(args: &[String]) -> ExitCode {
     // `.proto` nào khai `Quant`) thì không in.
     let mut proto_index = scan::grpc::ProtoIndex::default();
     for p in arch_core::check::proto_files(&root, &arch_core::read_ignores(&root)) {
-        if let Ok(text) = scan::deploy::read_in(&root, &p, arch_core::check::MAX_FILE_BYTES) {
+        if let Ok(text) = arch_core::base::read_in(&root, &p, arch_core::check::MAX_FILE_BYTES) {
             proto_index.add(&p, &scan::grpc::read_proto(&text));
         }
     }
@@ -1347,9 +1348,9 @@ fn cmd_scan(args: &[String]) -> ExitCode {
     // viên, cho thước đo.
     let known: Option<std::collections::HashSet<String>> = (!all_hosts).then(|| {
         let all = arch_core::check::deploy_files(&root, &arch_core::read_ignores(&root));
-        scan::deploy::load(&root, &all, &scan::deploy::Options { k8s: true, names: true, ..Default::default() }).names
+        deploy::load(&root, &all, &deploy::Options { k8s: true, names: true, ..Default::default() }).names
     });
-    let shown_host = |h: &scan::hosts::CodeHost| {
+    let shown_host = |h: &deploy::hosts::CodeHost| {
         known.as_ref().is_none_or(|k| k.contains(&h.host.name) || h.host.name.split('.').next().is_some_and(|f| k.contains(f)))
     };
     let mut json_files: Vec<String> = Vec::new();
@@ -1385,6 +1386,7 @@ fn cmd_scan(args: &[String]) -> ExitCode {
         };
         let view = scan::source_view(file, arch_core::strip_bom(&src));
         let scanned = lang.scan_file(file, &view, &Default::default(), &[]);
+        let hosts = deploy::hosts::scan(&scanned.toks, lang);
         if !as_json {
             say!("{file} ({})", lang.name());
         }
@@ -1505,8 +1507,8 @@ fn cmd_scan(args: &[String]) -> ExitCode {
                 say!("         quá {} cạnh pipeline; phần sau không xét", scan::pipeline::MAX_EDGES);
             }
             // Tên máy trong chuỗi: chỉ tên và cổng, không bao giờ chuỗi gốc (TM-33).
-            let skipped = if scan::hosts::skipped_path(file) { " (file test, ví dụ: không xét)" } else { "" };
-            for h in scanned.hosts.hosts.iter().filter(|h| shown_host(h)) {
+            let skipped = if deploy::hosts::skipped_path(file) { " (file test, ví dụ: không xét)" } else { "" };
+            for h in hosts.hosts.iter().filter(|h| shown_host(h)) {
                 say!("  {:>5}  {}  → tên máy trong mã{skipped}", h.line, h.shown());
             }
         }
@@ -1643,10 +1645,9 @@ fn cmd_scan(args: &[String]) -> ExitCode {
                 scanned.queues.cut,
                 queues,
                 pipeline,
-                scan::hosts::skipped_path(file),
-                scanned.hosts.cut,
-                scanned
-                    .hosts
+                deploy::hosts::skipped_path(file),
+                hosts.cut,
+                hosts
                     .hosts
                     .iter()
                     .filter(|h| shown_host(h))
@@ -1706,7 +1707,7 @@ fn scan_dvc(root: &Path, files: &[String], as_json: bool) -> String {
     use arch_core::scan::pipeline;
     let mut out: Vec<String> = Vec::new();
     for file in files {
-        let text = match arch_core::scan::deploy::read_in(root, file, arch_core::check::MAX_FILE_BYTES) {
+        let text = match arch_core::base::read_in(root, file, arch_core::check::MAX_FILE_BYTES) {
             Ok(t) => t,
             Err(why) => {
                 if as_json {
@@ -1804,7 +1805,7 @@ fn origin_text(origin: &arch_core::scan::grpc::Origin) -> String {
 fn scan_protos(root: &Path, files: &[String], as_json: bool) -> String {
     let mut out: Vec<String> = Vec::new();
     for file in files {
-        let text = match arch_core::scan::deploy::read_in(root, file, arch_core::check::MAX_FILE_BYTES) {
+        let text = match arch_core::base::read_in(root, file, arch_core::check::MAX_FILE_BYTES) {
             Ok(t) => t,
             Err(why) => {
                 if !as_json {
@@ -1861,7 +1862,7 @@ fn scan_deploy(
     verbatim: bool,
     plan_verifies: Vec<String>,
 ) -> String {
-    use arch_core::scan::{compose, deploy, dockerfile, k8s};
+    use arch_core::deploy::{self, compose, dockerfile, k8s};
     let opt = |v: Option<&str>| v.map_or_else(|| "null".to_string(), json::string);
     let command = |c: &Option<(dockerfile::Command, usize)>| match c {
         None => "null".to_string(),
@@ -1908,7 +1909,7 @@ fn scan_deploy(
         // File YAML khác compose: chỉ in khi có dáng manifest hay là
         // `skaffold.yaml`; repo có hàng nghìn file YAML không liên quan.
         let other = !deploy::is_compose(name) && !deploy::is_dockerfile(name);
-        let text = match deploy::read_head(root, file, deploy::MAX_DEPLOY_BYTES) {
+        let text = match arch_core::base::read_head(root, file, deploy::MAX_DEPLOY_BYTES) {
             Ok((t, false)) => t,
             Ok((t, true)) if other && !k8s::may_be(&t) => continue,
             Ok(_) => {
@@ -2198,7 +2199,7 @@ fn scan_deploy(
 }
 
 /// Lệnh in ra JSON: `argc`, `argv` khi `--verbatim`, dòng.
-type CommandJson<'a> = &'a dyn Fn(&Option<(arch_core::scan::dockerfile::Command, usize)>) -> String;
+type CommandJson<'a> = &'a dyn Fn(&Option<(arch_core::deploy::dockerfile::Command, usize)>) -> String;
 
 /// Dữ kiện của một file manifest Kubernetes hay `skaffold.yaml`, cho `scan
 /// --json`. Như compose: chỉ khoá và dòng của biến môi trường, không giá trị
@@ -2210,7 +2211,7 @@ fn scan_k8s_file(
     quoted: &dyn Fn(&str) -> String,
     lines: Option<&[usize]>,
 ) -> Option<String> {
-    use arch_core::scan::{dockerfile::Command, k8s};
+    use arch_core::deploy::{dockerfile::Command, k8s};
     let name = file.rsplit('/').next().unwrap_or(file);
     let maybe = |v: Option<&str>| v.map_or_else(|| "null".to_string(), quoted);
     let pairs = |v: &[(String, String)]| {

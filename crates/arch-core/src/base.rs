@@ -46,6 +46,195 @@ pub fn read_config(path: &Path) -> Option<String> {
     (text.len() as u64 <= MAX_FILE_BYTES).then_some(text)
 }
 
+/// Nối `path` (do file người khác viết) vào thư mục `base` của repo. `None`
+/// nếu tuyệt đối, là URL, có tiền tố ổ đĩa, hay đi ra ngoài gốc dự án.
+pub fn within(base: &str, path: &str) -> Option<String> {
+    if path.starts_with('/') || path.starts_with('~') || path.contains('\\') || path.contains("://")
+    {
+        return None;
+    }
+    let mut parts: Vec<&str> = base.split('/').filter(|s| !s.is_empty()).collect();
+    for seg in path.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            s if !plain_segment(s) => return None,
+            s => parts.push(s),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// Một đoạn tên bình thường của đường dẫn. `C:` hay `C:x` là tiền tố ổ đĩa:
+/// trên Windows `root.join("C:/Windows/win.ini")` bỏ `root` và mở file ngoài
+/// repo (claude-security F18). Ở đó `:` còn mở luồng dữ liệu phụ của NTFS.
+fn plain_segment(seg: &str) -> bool {
+    let b = seg.as_bytes();
+    let drive = b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':';
+    !drive && !(cfg!(windows) && seg.contains(':'))
+}
+
+/// `root` nối với `rel`, chỉ từ các đoạn tên bình thường. Phép kiểm và lần mở
+/// dùng cùng một đường dẫn này, nên không thể hiểu `rel` theo hai cách.
+pub(crate) fn path_in(root: &Path, rel: &str) -> Option<PathBuf> {
+    let mut p = root.to_path_buf();
+    for seg in rel.split('/').filter(|s| !s.is_empty()) {
+        let mut parts = Path::new(seg).components();
+        let normal = matches!(parts.next(), Some(std::path::Component::Normal(_))) && parts.next().is_none();
+        if !normal || !plain_segment(seg) || seg.contains('\\') {
+            return None;
+        }
+        p.push(seg);
+    }
+    Some(p)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    File,
+    Dir,
+}
+
+/// Loại của đường dẫn trong repo, không đi theo symlink ở bất kỳ đoạn nào.
+pub(crate) fn kind_in(root: &Path, rel: &str) -> Option<Kind> {
+    path_in(root, rel)?;
+    let mut p = root.to_path_buf();
+    let mut meta = p.symlink_metadata().ok()?;
+    for seg in rel.split('/').filter(|s| !s.is_empty()) {
+        p.push(seg);
+        meta = p.symlink_metadata().ok()?;
+        if meta.file_type().is_symlink() {
+            return None;
+        }
+    }
+    if meta.is_file() {
+        Some(Kind::File)
+    } else if meta.is_dir() {
+        Some(Kind::Dir)
+    } else {
+        None
+    }
+}
+
+/// Mở để đọc mà không đi theo symlink ở đoạn cuối và không chờ trên FIFO:
+/// `kind_in` đã kiểm, nhưng một tiến trình chạy song song có thể tráo file
+/// giữa lúc kiểm và lúc mở (TM-9).
+fn open_plain(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        // Hằng số khác nhau theo hệ điều hành và cả kiến trúc (`O_NOFOLLOW` của
+        // Linux ARM là `O_LARGEFILE` của x86). Chỉ đặt ở chỗ biết chắc; chỗ
+        // khác vẫn có phép so `(dev, ino)` trong [`read_in`].
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd"
+        ))]
+        const FLAGS: i32 = 0x0100 /* O_NOFOLLOW */ | 0x0004 /* O_NONBLOCK */;
+        #[cfg(all(
+            any(target_os = "linux", target_os = "android"),
+            any(target_arch = "x86", target_arch = "x86_64")
+        ))]
+        const FLAGS: i32 = 0o400000 /* O_NOFOLLOW */ | 0o4000 /* O_NONBLOCK */;
+        #[cfg(all(
+            any(target_os = "linux", target_os = "android"),
+            any(target_arch = "arm", target_arch = "aarch64")
+        ))]
+        const FLAGS: i32 = 0o100000 /* O_NOFOLLOW */ | 0o4000 /* O_NONBLOCK */;
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            all(
+                any(target_os = "linux", target_os = "android"),
+                any(
+                    target_arch = "x86",
+                    target_arch = "x86_64",
+                    target_arch = "arm",
+                    target_arch = "aarch64"
+                )
+            )
+        )))]
+        const FLAGS: i32 = 0;
+        opts.custom_flags(FLAGS);
+    }
+    opts.open(path)
+}
+
+/// Đọc file trong repo: chỉ file thường, không qua symlink, tối đa `max` byte.
+pub fn read_in(root: &Path, rel: &str, max: u64) -> Result<String, String> {
+    match read_head(root, rel, max)? {
+        (text, false) => Ok(text),
+        (_, true) => Err(format!("quá {} KB", max >> 10)),
+    }
+}
+
+/// Như [`read_in`], nhưng file dài hơn `max` thì trả `max` byte đầu (cắt ở
+/// ranh giới ký tự) kèm cờ "còn nữa": để biết một file YAML lớn có phải
+/// manifest không mà không đọc hết nó.
+pub fn read_head(root: &Path, rel: &str, max: u64) -> Result<(String, bool), String> {
+    use std::io::Read as _;
+    let Some(path) = path_in(root, rel) else {
+        return Err("đường dẫn ra ngoài repo".into());
+    };
+    match kind_in(root, rel) {
+        Some(Kind::File) => {}
+        Some(Kind::Dir) => return Err("là thư mục".into()),
+        None if path.symlink_metadata().is_ok() => {
+            return Err("không phải file thường, hay có symlink trên đường dẫn".into());
+        }
+        None => return Err("không có".into()),
+    }
+    let checked = path.symlink_metadata().map_err(|e| e.to_string())?;
+    let file = open_plain(&path).map_err(|e| e.to_string())?;
+    // Kiểm lại trên chính file đã mở: giữa lúc kiểm đường dẫn và lúc mở, một
+    // tiến trình khác có thể tráo vào FIFO, thiết bị, hay symlink ra ngoài
+    // repo. Cùng `(dev, ino)` với thứ đã kiểm thì là cùng một file.
+    let opened = file.metadata().map_err(|e| e.to_string())?;
+    if !opened.is_file() || !same_file(&checked, &opened) {
+        return Err("không phải file thường".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(max + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    let more = bytes.len() as u64 > max;
+    if more {
+        bytes.truncate(max as usize);
+    }
+    match String::from_utf8(bytes) {
+        Ok(text) => Ok((text, more)),
+        // Cắt giữa một ký tự nhiều byte: bỏ mảnh cuối.
+        Err(e) if more && e.utf8_error().error_len().is_none() => {
+            let at = e.utf8_error().valid_up_to();
+            let mut bytes = e.into_bytes();
+            bytes.truncate(at);
+            Ok((String::from_utf8(bytes).unwrap_or_default(), more))
+        }
+        Err(_) => Err("không phải văn bản UTF-8".into()),
+    }
+}
+
+#[cfg(unix)]
+fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+#[cfg(not(unix))]
+fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    a.len() == b.len() && a.modified().ok() == b.modified().ok()
+}
+
 /// Mẫu glob trong `.arch/.archignore`. Thiếu file thì danh sách rỗng.
 pub fn read_ignores(root: &Path) -> Vec<String> {
     let text = read_config(&root.join(IGNORE_FILE)).unwrap_or_default();

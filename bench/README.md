@@ -201,7 +201,7 @@ bộ trích, nên một lỗi trong bộ trích làm cả hai sai giống nhau m
   chỗ nó đứng (tham số, gán có kiểu hay không, khoá dict, giá trị mặc định của
   `getenv`, vế sau `or`) lấy từ `ast` và `go/ast`; chuỗi ghép ngầm `'a' 'b'`
   tách theo `tokenize`, vì `ast` gộp chúng còn mọi lexer thì không; luật đổi
-  chuỗi thành tên máy viết lại theo đặc tả trong `scan/hosts.rs`. Go cần
+  chuỗi thành tên máy viết lại theo đặc tả trong `deploy/hosts.rs`. Go cần
   `--require go` như phần import. File Java: chuỗi và khoá (khai báo, phép
   gán, lời gọi đọc cấu hình, `? :`, phần tử annotation) lấy từ cây của
   tree-sitter-java trong `java_truth.py` (`literals`), cùng luật đổi chuỗi của

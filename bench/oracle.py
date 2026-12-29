@@ -1082,7 +1082,7 @@ def compare_terraform(t, archctl, tofu, mirror, tf_python, root, workdir, refuse
     diff_tf(t, want_all, archctl_tf(archctl, root), plans, "")
     # Đường plan: chính plan đó, qua `archctl verify` thật (biên nhận, chứng
     # nhận từng file) rồi `scan --plan`, so với thước đo trên cùng plan. Bắt
-    # lỗi khi chép ngữ nghĩa của `tf_truth.py` sang Rust (`scan/tfplan.rs`).
+    # lỗi khi chép ngữ nghĩa của `tf_truth.py` sang Rust (`deploy/tfplan.rs`).
     have_plan, unread = archctl_tf_plan(archctl, root, files, plans, workdir)
     # Mọi mục về chính file plan (cũ, không đọc được, không phải JSON, không phải
     # file thường) và mọi lệch giữa hai nguồn: không lọc theo câu chữ, để lỗi
@@ -1390,7 +1390,7 @@ def deploy_version():
 
 
 def is_deploy_name(name):
-    """Tên file compose hay Dockerfile, theo đúng luật của `scan/deploy.rs`."""
+    """Tên file compose hay Dockerfile, theo đúng luật của `deploy/mod.rs`."""
     lower = name.lower()
     stem = lower[len("docker-"):] if lower.startswith("docker-") else lower
     compose = (lower.endswith((".yml", ".yaml")) and stem.startswith("compose") and stem[7:8] in (".", "-", "_")

@@ -13,7 +13,7 @@
 use super::{Dependency, Resolved, Resolver, dir_of, join};
 use crate::scan::lexer::{Tok, Token};
 use crate::scan::rustcfg::{ALWAYS, Cond, Conds, NEVER};
-use crate::scan::deploy::read_in;
+use crate::base::read_in;
 use crate::scan::rustitems::{self, Call, Code, Decl, MAX_ARGS, PathRef, RustFile, Seen, Space, UsePath, What, Written};
 use crate::scan::rustmacro::group_end;
 use crate::scan::{MACRO_FUEL, MacroDef, join_paths, macro_fuel, mentions, names_test, rust_tokens};

@@ -9,6 +9,7 @@ pub mod base;
 pub mod baseline;
 pub mod cbuild;
 pub mod check;
+pub mod deploy;
 pub mod discover;
 pub mod export;
 pub mod diff;

@@ -173,7 +173,7 @@ pub fn discover(root: &Path, ignores: &[String]) -> Discovery {
 /// kiểm hết chúng. Dựng từ nhiều chỗ khác nhau (monorepo, hai ứng dụng cùng có
 /// `api`) thì mỗi chỗ dựng một service, nguồn ghi rõ thư mục.
 fn discover_services(root: &Path, deploy_files: &[String], owners: &Owners, scans: &[Scanned], out: &mut Discovery) {
-    use crate::scan::deploy::{self, Key};
+    use crate::deploy::{self, Key};
     let hosts: BTreeSet<&str> = scans.iter().flat_map(|s| s.hosts.iter().map(|h| h.host.name.as_str())).collect();
     // Biến môi trường mà mã đọc làm tên topic: giữ giá trị của chúng (TM-19).
     let env_words: Vec<String> = scans
@@ -232,7 +232,7 @@ fn discover_services(root: &Path, deploy_files: &[String], owners: &Owners, scan
         };
         units.push(Unit { base: pascal_case(name), sources: vec![source], svcs: vec![s], k8s: false });
     }
-    let image = |s: &deploy::Svc| s.image.as_deref().map(|i| crate::scan::k8s::image_name(i).0.to_string());
+    let image = |s: &deploy::Svc| s.image.as_deref().map(|i| crate::deploy::k8s::image_name(i).0.to_string());
     // Nơi dựng: Dockerfile, không có thì tên image dựng sẵn.
     let identity = |s: &deploy::Svc| s.built.clone().or_else(|| image(s)).unwrap_or_default();
     // Bảng băm thay vì tìm tuần tự: hàng chục nghìn workload thì tìm tuần
@@ -461,7 +461,7 @@ fn entry_seeds(
     root: &Path,
     resolver: &Resolver,
     owners: &Owners,
-    svc: &crate::scan::deploy::Svc,
+    svc: &crate::deploy::Svc,
 ) -> Result<BTreeSet<String>, String> {
     let lost = svc.starts.iter().find_map(|st| {
         if let Some(why) = st.cut.first() {
@@ -589,7 +589,7 @@ struct Scanned {
     queues: crate::scan::queue::Queues,
     pipeline: crate::scan::pipeline::Graph,
     /// Tên máy viết thẳng trong chuỗi; rỗng với file test, ví dụ.
-    hosts: Vec<crate::scan::hosts::CodeHost>,
+    hosts: Vec<crate::deploy::hosts::CodeHost>,
 }
 
 impl Scanned {
@@ -634,7 +634,7 @@ fn scan_files(root: &Path, files: &[String], wanted: impl Fn(&str) -> bool) -> V
             rpc: scan.rpc,
             queues: scan.queues,
             pipeline: scan.pipeline,
-            hosts: if crate::scan::hosts::skipped_path(file) { Vec::new() } else { scan.hosts.hosts },
+            hosts: if crate::deploy::hosts::skipped_path(file) { Vec::new() } else { crate::deploy::hosts::scan(&scan.toks, lang).hosts },
         };
         // Cùng các đích như `check` thấy.
         for dep in resolver.dependencies(lang, file, scan.imports) {
@@ -814,7 +814,7 @@ fn observe_rpc(root: &Path, ignores: &[String], scans: &[Scanned], owners: &Owne
     }
     let mut index = ProtoIndex::default();
     for p in check::proto_files(root, ignores) {
-        if let Ok(text) = crate::scan::deploy::read_in(root, &p, check::MAX_FILE_BYTES) {
+        if let Ok(text) = crate::base::read_in(root, &p, check::MAX_FILE_BYTES) {
             index.add(&p, &read_proto(&text));
         }
     }

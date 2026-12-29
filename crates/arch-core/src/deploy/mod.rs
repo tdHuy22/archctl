@@ -7,18 +7,33 @@
 //! khỏi gốc dự án, không đi theo symlink, chỉ file thường, có trần dung lượng.
 //! Thứ không đọc được thì vào [`Deploy::unread`], không im lặng bỏ qua (TM-12).
 
-use super::command::{self, Launch};
-use super::compose;
-use super::dockerfile::{self, Command, Dockerfile, join_container};
-use super::helm;
-use super::kustomize;
-use super::terraform;
-use super::tfplan;
-use super::k8s;
+pub mod command;
+pub mod compose;
+pub mod dockerfile;
+pub mod hcl;
+pub mod helm;
+pub mod hosts;
+pub mod k8s;
+pub mod kustomize;
+pub mod terraform;
+pub mod tfplan;
+
+use crate::base::{Kind, kind_in, read_head, read_in, within};
+use crate::scan::walk;
+use command::Launch;
+use dockerfile::{Command, Dockerfile, join_container};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
+
+#[cfg(test)]
+thread_local! {
+    /// Số lần nạp cấu hình, và số file bị dò tên máy, của luồng này: để test
+    /// chứng minh phần triển khai không chạy khi không liên quan.
+    pub(crate) static LOADS: Cell<usize> = const { Cell::new(0) };
+    pub(crate) static HOST_SCANS: Cell<usize> = const { Cell::new(0) };
+}
 
 /// Trần cho file compose, Dockerfile, script và `env_file`. File cấu hình do
 /// người viết không bao giờ tới mức này.
@@ -126,6 +141,13 @@ fn aside(path: &str) -> bool {
     let dirs = path.rsplit_once('/').map_or("", |(d, _)| d);
     dirs.split('/')
         .any(|d| ASIDE.contains(&d) || d.starts_with('.'))
+}
+
+/// File cấu hình triển khai của sản phẩm trong repo.
+pub fn deploy_files(root: &Path, extra_ignores: &[String]) -> Vec<String> {
+    let mut files = walk::all_files(root, extra_ignores);
+    files.retain(|f| is_deploy_file(f));
+    files
 }
 
 /// File cấu hình triển khai của sản phẩm, không nằm trong thư mục test, ví dụ:
@@ -392,195 +414,6 @@ pub enum Entry {
     },
     /// Package Go (thư mục) trong repo.
     Dir(String),
-}
-
-/// Nối `path` (do file người khác viết) vào thư mục `base` của repo. `None`
-/// nếu tuyệt đối, là URL, có tiền tố ổ đĩa, hay đi ra ngoài gốc dự án.
-pub fn within(base: &str, path: &str) -> Option<String> {
-    if path.starts_with('/') || path.starts_with('~') || path.contains('\\') || path.contains("://")
-    {
-        return None;
-    }
-    let mut parts: Vec<&str> = base.split('/').filter(|s| !s.is_empty()).collect();
-    for seg in path.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                parts.pop()?;
-            }
-            s if !plain_segment(s) => return None,
-            s => parts.push(s),
-        }
-    }
-    Some(parts.join("/"))
-}
-
-/// Một đoạn tên bình thường của đường dẫn. `C:` hay `C:x` là tiền tố ổ đĩa:
-/// trên Windows `root.join("C:/Windows/win.ini")` bỏ `root` và mở file ngoài
-/// repo (claude-security F18). Ở đó `:` còn mở luồng dữ liệu phụ của NTFS.
-fn plain_segment(seg: &str) -> bool {
-    let b = seg.as_bytes();
-    let drive = b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':';
-    !drive && !(cfg!(windows) && seg.contains(':'))
-}
-
-/// `root` nối với `rel`, chỉ từ các đoạn tên bình thường. Phép kiểm và lần mở
-/// dùng cùng một đường dẫn này, nên không thể hiểu `rel` theo hai cách.
-fn path_in(root: &Path, rel: &str) -> Option<PathBuf> {
-    let mut p = root.to_path_buf();
-    for seg in rel.split('/').filter(|s| !s.is_empty()) {
-        let mut parts = Path::new(seg).components();
-        let normal = matches!(parts.next(), Some(std::path::Component::Normal(_))) && parts.next().is_none();
-        if !normal || !plain_segment(seg) || seg.contains('\\') {
-            return None;
-        }
-        p.push(seg);
-    }
-    Some(p)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Kind {
-    File,
-    Dir,
-}
-
-/// Loại của đường dẫn trong repo, không đi theo symlink ở bất kỳ đoạn nào.
-pub(crate) fn kind_in(root: &Path, rel: &str) -> Option<Kind> {
-    path_in(root, rel)?;
-    let mut p = root.to_path_buf();
-    let mut meta = p.symlink_metadata().ok()?;
-    for seg in rel.split('/').filter(|s| !s.is_empty()) {
-        p.push(seg);
-        meta = p.symlink_metadata().ok()?;
-        if meta.file_type().is_symlink() {
-            return None;
-        }
-    }
-    if meta.is_file() {
-        Some(Kind::File)
-    } else if meta.is_dir() {
-        Some(Kind::Dir)
-    } else {
-        None
-    }
-}
-
-/// Mở để đọc mà không đi theo symlink ở đoạn cuối và không chờ trên FIFO:
-/// `kind_in` đã kiểm, nhưng một tiến trình chạy song song có thể tráo file
-/// giữa lúc kiểm và lúc mở (TM-9).
-fn open_plain(path: &Path) -> std::io::Result<std::fs::File> {
-    let mut opts = std::fs::OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        // Hằng số khác nhau theo hệ điều hành và cả kiến trúc (`O_NOFOLLOW` của
-        // Linux ARM là `O_LARGEFILE` của x86). Chỉ đặt ở chỗ biết chắc; chỗ
-        // khác vẫn có phép so `(dev, ino)` trong [`read_in`].
-        #[cfg(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "freebsd",
-            target_os = "openbsd",
-            target_os = "netbsd"
-        ))]
-        const FLAGS: i32 = 0x0100 /* O_NOFOLLOW */ | 0x0004 /* O_NONBLOCK */;
-        #[cfg(all(
-            any(target_os = "linux", target_os = "android"),
-            any(target_arch = "x86", target_arch = "x86_64")
-        ))]
-        const FLAGS: i32 = 0o400000 /* O_NOFOLLOW */ | 0o4000 /* O_NONBLOCK */;
-        #[cfg(all(
-            any(target_os = "linux", target_os = "android"),
-            any(target_arch = "arm", target_arch = "aarch64")
-        ))]
-        const FLAGS: i32 = 0o100000 /* O_NOFOLLOW */ | 0o4000 /* O_NONBLOCK */;
-        #[cfg(not(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "freebsd",
-            target_os = "openbsd",
-            target_os = "netbsd",
-            all(
-                any(target_os = "linux", target_os = "android"),
-                any(
-                    target_arch = "x86",
-                    target_arch = "x86_64",
-                    target_arch = "arm",
-                    target_arch = "aarch64"
-                )
-            )
-        )))]
-        const FLAGS: i32 = 0;
-        opts.custom_flags(FLAGS);
-    }
-    opts.open(path)
-}
-
-/// Đọc file trong repo: chỉ file thường, không qua symlink, tối đa `max` byte.
-pub fn read_in(root: &Path, rel: &str, max: u64) -> Result<String, String> {
-    match read_head(root, rel, max)? {
-        (text, false) => Ok(text),
-        (_, true) => Err(format!("quá {} KB", max >> 10)),
-    }
-}
-
-/// Như [`read_in`], nhưng file dài hơn `max` thì trả `max` byte đầu (cắt ở
-/// ranh giới ký tự) kèm cờ "còn nữa": để biết một file YAML lớn có phải
-/// manifest không mà không đọc hết nó.
-pub fn read_head(root: &Path, rel: &str, max: u64) -> Result<(String, bool), String> {
-    use std::io::Read as _;
-    let Some(path) = path_in(root, rel) else {
-        return Err("đường dẫn ra ngoài repo".into());
-    };
-    match kind_in(root, rel) {
-        Some(Kind::File) => {}
-        Some(Kind::Dir) => return Err("là thư mục".into()),
-        None if path.symlink_metadata().is_ok() => {
-            return Err("không phải file thường, hay có symlink trên đường dẫn".into());
-        }
-        None => return Err("không có".into()),
-    }
-    let checked = path.symlink_metadata().map_err(|e| e.to_string())?;
-    let file = open_plain(&path).map_err(|e| e.to_string())?;
-    // Kiểm lại trên chính file đã mở: giữa lúc kiểm đường dẫn và lúc mở, một
-    // tiến trình khác có thể tráo vào FIFO, thiết bị, hay symlink ra ngoài
-    // repo. Cùng `(dev, ino)` với thứ đã kiểm thì là cùng một file.
-    let opened = file.metadata().map_err(|e| e.to_string())?;
-    if !opened.is_file() || !same_file(&checked, &opened) {
-        return Err("không phải file thường".into());
-    }
-    let mut bytes = Vec::new();
-    file.take(max + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    let more = bytes.len() as u64 > max;
-    if more {
-        bytes.truncate(max as usize);
-    }
-    match String::from_utf8(bytes) {
-        Ok(text) => Ok((text, more)),
-        // Cắt giữa một ký tự nhiều byte: bỏ mảnh cuối.
-        Err(e) if more && e.utf8_error().error_len().is_none() => {
-            let at = e.utf8_error().valid_up_to();
-            let mut bytes = e.into_bytes();
-            bytes.truncate(at);
-            Ok((String::from_utf8(bytes).unwrap_or_default(), more))
-        }
-        Err(_) => Err("không phải văn bản UTF-8".into()),
-    }
-}
-
-#[cfg(unix)]
-fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt as _;
-    a.dev() == b.dev() && a.ino() == b.ino()
-}
-
-#[cfg(not(unix))]
-fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
-    a.len() == b.len() && a.modified().ok() == b.modified().ok()
 }
 
 /// Đường dẫn lấy từ cấu hình, để in trong thông báo: URL thì bỏ phần
@@ -854,6 +687,8 @@ struct Record {
 /// Nạp mọi project compose trong `files` (đường dẫn tương đối của repo), và
 /// manifest Kubernetes khi `opts.k8s`.
 pub fn load(root: &Path, files: &[String], opts: &Options) -> Deploy {
+    #[cfg(test)]
+    LOADS.with(|n| n.set(n.get() + 1));
     let mut shared = Shared::new(root);
     shared.env_words = opts.env_words.clone();
     let mut builds: Vec<BuildRef> = Vec::new();
@@ -3061,8 +2896,8 @@ fn plan_paths(root: &str, single: bool) -> Vec<String> {
 fn apply_plans(shared: &Shared<'_>, files: &[String], names: &[String], t: &mut terraform::Out) {
     let roots = t.roots.clone();
     let single = roots.len() == 1;
-    let receipts = read_in(shared.root, super::receipt::RECEIPTS_FILE, 1 << 20)
-        .map(|s| super::receipt::parse(&s))
+    let receipts = read_in(shared.root, crate::scan::receipt::RECEIPTS_FILE, 1 << 20)
+        .map(|s| crate::scan::receipt::parse(&s))
         .unwrap_or_default();
     // Biên nhận đạt của một lệnh khai là ghi plan, mang băm `.tf` hiện tại và
     // băm plan cùng mã module tải về hiện tại. Lệnh khác ghi đè plan sau đó
@@ -4181,7 +4016,7 @@ pub fn entry_files(root: &Path, entry: &Entry) -> Result<Vec<String>, String> {
                         .filter_map(|e| e.file_name().into_string().ok())
                         .map(|n| if d.is_empty() { n } else { format!("{d}/{n}") })
                         .filter(|f| {
-                            super::Lang::for_path(f).is_some()
+                            crate::scan::Lang::for_path(f).is_some()
                                 && !f.ends_with("_test.go")
                                 && kind_in(root, f) == Some(Kind::File)
                         })
@@ -4304,6 +4139,8 @@ fn describe(l: &Launch) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::base::path_in;
+    use std::path::PathBuf;
 
     #[test]
     fn duong_dan_khong_ra_ngoai_goc() {

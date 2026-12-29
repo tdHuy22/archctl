@@ -97,7 +97,7 @@ Mục tiêu đang làm (bạn đặt 28/12/2026): vá hết giới hạn của p
 
 - **Cạnh mạng viết trong mã, đợt 4 việc 8.1** (2026-10-15, commit `d2ecab8`; bạn chốt "làm
   theo đề xuất, miễn hiệu quả", trang https://claude.ai/artifact/EjLmvkEkkAFPDkyNyTnTwW).
-  `scan/hosts.rs` đọc tên máy trong chuỗi của mã Python, JS/TS, Go, Rust, C/C++ theo
+  `deploy/hosts.rs` đọc tên máy trong chuỗi của mã Python, JS/TS, Go, Rust, C/C++ theo
   luật tên máy của biến môi trường, với khoá là chỗ chuỗi đứng; tên khớp service của
   repo là cạnh từ mọi service chạy component đó, thiếu `link` là vi phạm (`check`,
   hook), `init` sinh `link`, `scan` in (lọc theo tên service, `--all-hosts`). Lexer:

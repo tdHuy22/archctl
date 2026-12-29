@@ -6,7 +6,7 @@
 //! và output của archctl đi vào log CI và context của agent.
 
 use super::dockerfile::{Command, shell_words};
-use super::yaml::{self, Node};
+use crate::scan::yaml::{self, Node};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct File {

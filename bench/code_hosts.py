@@ -3,7 +3,7 @@
 Chuỗi và chỗ nó đứng lấy từ parser chuẩn, không từ lexer của archctl:
 `ast` cho Python, `go/ast` cho Go (dựng một lần thành binary tạm). Luật đổi
 chuỗi thành tên máy viết lại ở đây theo đúng đặc tả trong
-`crates/arch-core/src/scan/hosts.rs` và `compose::hosts_scan`; chỗ hai bên lệch
+`crates/arch-core/src/deploy/hosts.rs` và `compose::hosts_scan`; chỗ hai bên lệch
 là chỗ lexer hay bộ tìm khoá của archctl đọc sai.
 
 So `(dòng, máy:cổng)`; khoá chỉ dùng để quyết chuỗi trần có tính không. JS/TS

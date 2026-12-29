@@ -492,7 +492,7 @@ fn local_source(dir: &str, src: &str) -> Option<String> {
     if !(src.starts_with("./") || src.starts_with("../")) {
         return None;
     }
-    super::deploy::within(dir, src)
+    crate::base::within(dir, src)
 }
 
 impl Cx<'_> {
@@ -579,12 +579,12 @@ impl Cx<'_> {
             let src = body.attr("source").and_then(|a| a.expr.literal()).unwrap_or_default();
             let Some(dir) = local_source(&m.dir, &src) else {
                 // Chỉ phần trước `?`: query của nguồn S3, HTTP có thể mang khoá (TM-50).
-                let shown = super::deploy::shown_path(src.split('?').next().unwrap_or(""));
+                let shown = super::shown_path(src.split('?').next().unwrap_or(""));
                 self.unread(at, format!("module `{name}` từ registry hay URL (`{shown}`) không tải"));
                 continue;
             };
             if !(self.fs.is_dir)(&dir) {
-                self.unread(at, format!("module `{name}`: thư mục `{}` không có", super::deploy::shown_path(&src)));
+                self.unread(at, format!("module `{name}`: thư mục `{}` không có", super::shown_path(&src)));
                 continue;
             }
             let Some(child) = self.module(&dir) else {

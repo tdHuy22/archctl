@@ -1,6 +1,6 @@
 //! Duyệt cây file của repo: thư mục nào bỏ qua, file nào thuộc loại nào.
 
-use super::{Lang, deploy, pipeline};
+use super::{Lang, pipeline};
 use crate::glob;
 use std::path::Path;
 
@@ -52,11 +52,10 @@ pub fn pipeline_files(root: &Path, extra_ignores: &[String]) -> Vec<String> {
     files
 }
 
-/// File cấu hình triển khai của sản phẩm trong repo.
-pub fn deploy_files(root: &Path, extra_ignores: &[String]) -> Vec<String> {
+/// Mọi file dưới gốc, trừ những thư mục bỏ qua: loại file là việc của nơi gọi.
+pub fn all_files(root: &Path, extra_ignores: &[String]) -> Vec<String> {
     let mut files = Vec::new();
     walk(root, "", extra_ignores, &mut files);
-    files.retain(|f| deploy::is_deploy_file(f));
     files
 }
 

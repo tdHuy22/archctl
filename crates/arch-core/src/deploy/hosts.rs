@@ -16,9 +16,9 @@
 //! ghép lúc chạy (f-string, nối chuỗi, biến) thì không đọc: f-string bỏ phần
 //! `{...}`, template JS thay `${...}` bằng `\0`.
 
-use super::Lang;
+use crate::scan::Lang;
 use super::compose::{self, Host};
-use super::lexer::{Tok, Token};
+use crate::scan::lexer::{Tok, Token};
 
 /// Tên máy giữ lại cho một file, và cho một chuỗi. Chuỗi được đọc hết, dài
 /// bao nhiêu cũng vậy: cắt ở một độ dài nào đó là chỗ để giấu một URL (TM-32),
@@ -92,6 +92,8 @@ pub struct CodeHosts {
 }
 
 pub fn scan(toks: &[Token], lang: Lang) -> CodeHosts {
+    #[cfg(test)]
+    super::HOST_SCANS.with(|n| n.set(n.get() + 1));
     let mut out = CodeHosts::default();
     let mut seen: std::collections::HashSet<(usize, Host)> = std::collections::HashSet::new();
     // Python và C ghép chuỗi liền nhau lúc dịch: `"http://" "db:5432"` là một chuỗi.
@@ -382,7 +384,7 @@ fn normalize(text: &str) -> (String, Stripped) {
 /// (TM-35). Thư mục ví dụ, tài liệu, fixture thì vẫn xét: mã chạy thật có thể
 /// import chúng, và một ứng dụng có thể tên `docs`.
 pub fn skipped_path(path: &str) -> bool {
-    super::grpc::fake_server_path(path)
+    crate::scan::grpc::fake_server_path(path)
 }
 
 /// Khoá mà [`compose::hosts_in`] hiểu, theo loại của tên trong mã: `TOKEN`

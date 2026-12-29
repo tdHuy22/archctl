@@ -2,7 +2,7 @@
 //! cạnh cần `link`, image lần về mã qua skaffold, compose hay `dockerfile:`.
 
 use arch_core::check::{Reason, Report, Via, check, check_files};
-use arch_core::scan::deploy::{self, Entry, Key};
+use arch_core::deploy::{self, Entry, Key};
 use std::path::PathBuf;
 
 // Đồng hồ thời gian CPU của luồng, dùng chung với test trong lib: máy tải nặng

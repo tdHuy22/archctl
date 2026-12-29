@@ -7,27 +7,16 @@
 pub mod lexer;
 
 mod clang;
-pub mod command;
-pub mod compose;
-pub mod deploy;
-pub mod dockerfile;
 pub mod foreign;
 mod golang;
 pub mod grpc;
-pub mod hcl;
-pub mod helm;
-pub mod hosts;
 mod java;
-pub mod k8s;
-pub mod kustomize;
 mod notebook;
 mod python;
 pub mod pipeline;
 pub mod queue;
 pub mod enclosing;
 pub mod receipt;
-pub mod terraform;
-pub mod tfplan;
 pub(crate) mod rustcfg;
 pub(crate) mod rustitems;
 mod rustlang;
@@ -287,7 +276,7 @@ impl Lang {
             tables: find_tables(&toks, tables),
             foreign: foreign::scan(&toks, self),
             rpc: grpc::scan(&toks, self),
-            hosts: hosts::scan(&toks, self),
+            toks,
         }
     }
 }
@@ -329,8 +318,9 @@ pub struct FileScan {
     pub foreign: foreign::Foreign,
     /// Chỗ gọi stub và chỗ đăng ký server gRPC.
     pub rpc: grpc::Rpc,
-    /// Tên máy viết thẳng trong chuỗi.
-    pub hosts: hosts::CodeHosts,
+    /// Dãy token của file, cho bộ dò nằm ngoài component này: tên máy viết
+    /// trong chuỗi chỉ cần khi luật có `service`, nên không dò sẵn ở đây.
+    pub toks: Vec<Token>,
     /// Chỗ gửi, nhận qua hàng đợi và pub/sub.
     pub queues: queue::Queues,
     /// Cạnh giữa các bước của đồ thị LangGraph, Airflow khai trong file.

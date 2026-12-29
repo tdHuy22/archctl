@@ -12,7 +12,7 @@
 //! là một cạnh mất hay cạnh giả (TM-37). Template là input đối kháng chạy trong
 //! hook: độ sâu, số bước và số byte dựng ra đều có trần (TM-36).
 
-use super::yaml::{self, Node};
+use crate::scan::yaml::{self, Node};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 

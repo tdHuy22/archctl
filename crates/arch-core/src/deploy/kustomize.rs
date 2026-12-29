@@ -13,7 +13,7 @@
 //! làm cả bản dựng "chưa đọc được": không áp một phần rồi im (TM-45).
 //! `secretGenerator` không đọc (TM-46).
 
-use super::yaml::{self, Node};
+use crate::scan::yaml::{self, Node};
 use std::collections::{HashMap, HashSet};
 
 /// Kustomization lồng nhau tối đa (base của base…).
@@ -380,7 +380,7 @@ impl Ctx<'_> {
 /// Đường dẫn trong repo của `rel` tính từ `dir`; `None` nếu ra ngoài gốc,
 /// tuyệt đối, hay là URL (TM-47).
 fn join(dir: &str, rel: &str) -> Option<String> {
-    super::deploy::within(dir, rel)
+    crate::base::within(dir, rel)
 }
 
 fn remote(rel: &str) -> bool {
@@ -394,7 +394,7 @@ fn remote_shown(rel: &str) -> String {
     let host = rest.split(['/', '?', '#']).next().unwrap_or("");
     let host = host.rsplit('@').next().unwrap_or(host);
     let host = host.split(':').next().unwrap_or(host);
-    format!("{}/…", super::deploy::shown_path(host))
+    format!("{}/…", super::shown_path(host))
 }
 
 /// Dựng kustomization ở thư mục `dir`.
@@ -462,12 +462,12 @@ fn kustomize(cx: &mut Ctx<'_>, dir: &str, depth: usize, stack: &mut Vec<String>,
                 return Err(cx.fail(kid, item.line(), format!("resource từ xa `{}` không tải", remote_shown(rel))));
             }
             let Some(p) = join(dir, rel) else {
-                return Err(cx.fail(kid, item.line(), format!("resource `{}` trỏ ra ngoài dự án", super::deploy::shown_path(rel))));
+                return Err(cx.fail(kid, item.line(), format!("resource `{}` trỏ ra ngoài dự án", super::shown_path(rel))));
             };
             match (cx.fs.kind)(&p) {
                 Some(true) => res.extend(kustomize(cx, &p, depth + 1, stack, false)?),
                 Some(false) => res.extend(load(cx, &p)?),
-                None => return Err(cx.fail(kid, item.line(), format!("resource `{}` không có", super::deploy::shown_path(rel)))),
+                None => return Err(cx.fail(kid, item.line(), format!("resource `{}` không có", super::shown_path(rel)))),
             }
             check_count(cx, &res, kid)?;
         }
@@ -485,7 +485,7 @@ fn kustomize(cx: &mut Ctx<'_>, dir: &str, depth: usize, stack: &mut Vec<String>,
             return Err(cx.fail(kid, item.line(), "component trỏ ra ngoài dự án"));
         };
         if (cx.fs.kind)(&p) != Some(true) {
-            return Err(cx.fail(kid, item.line(), format!("component `{}` không phải thư mục", super::deploy::shown_path(rel))));
+            return Err(cx.fail(kid, item.line(), format!("component `{}` không phải thư mục", super::shown_path(rel))));
         }
         res = with_component(cx, &p, depth + 1, stack, res)?;
         check_count(cx, &res, kid)?;
@@ -544,7 +544,7 @@ fn with_component(cx: &mut Ctx<'_>, dir: &str, depth: usize, stack: &mut Vec<Str
             match (cx.fs.kind)(&p) {
                 Some(true) => res.extend(kustomize(cx, &p, depth + 1, stack, false)?),
                 Some(false) => res.extend(load(cx, &p)?),
-                None => return Err(cx.fail(kid, item.line(), format!("resource `{}` không có", super::deploy::shown_path(rel)))),
+                None => return Err(cx.fail(kid, item.line(), format!("resource `{}` không có", super::shown_path(rel)))),
             }
             check_count(cx, &res, kid)?;
         }
@@ -556,7 +556,7 @@ fn with_component(cx: &mut Ctx<'_>, dir: &str, depth: usize, stack: &mut Vec<Str
             return Err(cx.fail(kid, item.line(), format!("component từ xa `{}` không tải", remote_shown(rel))));
         }
         let Some(p) = join(dir, rel).filter(|p| (cx.fs.kind)(p) == Some(true)) else {
-            return Err(cx.fail(kid, item.line(), format!("component `{}` không đọc được", super::deploy::shown_path(rel))));
+            return Err(cx.fail(kid, item.line(), format!("component `{}` không đọc được", super::shown_path(rel))));
         };
         res = with_component(cx, &p, depth + 1, stack, res)?;
     }
@@ -882,7 +882,7 @@ fn patch_docs(cx: &mut Ctx<'_>, dir: &str, kid: u32, rel: &str, line: usize) -> 
         return inline_docs(cx, kid, rel, line);
     }
     let Some(p) = join(dir, rel) else {
-        return Err(cx.fail(kid, line, format!("patch `{}` trỏ ra ngoài dự án", super::deploy::shown_path(rel))));
+        return Err(cx.fail(kid, line, format!("patch `{}` trỏ ra ngoài dự án", super::shown_path(rel))));
     };
     let (id, y) = cx.read_yaml(&p)?;
     let mut out = Vec::new();

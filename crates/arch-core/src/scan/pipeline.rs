@@ -1789,7 +1789,7 @@ fn dir_of(path: &str) -> &str {
 /// Đường dẫn của mục deps, outs: tính từ `dir`, bỏ `./`, `/` cuối.
 fn data_path(dir: Option<&str>, p: &str) -> String {
     let p = p.trim_end_matches('/');
-    match dir.and_then(|d| super::deploy::within(d, p)) {
+    match dir.and_then(|d| crate::base::within(d, p)) {
         Some(r) => r,
         None => p.to_string(),
     }
@@ -1830,7 +1830,7 @@ pub fn dvc(text: &str, file: &str) -> Dvc {
                 continue;
             }
             Some(w) => {
-                let d = super::deploy::within(base, w.trim_end_matches('/'));
+                let d = crate::base::within(base, w.trim_end_matches('/'));
                 if d.is_none() {
                     unread(&mut out, line, format!("`wdir` của stage `{name}` ra ngoài repo"));
                 }

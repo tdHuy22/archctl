@@ -8,7 +8,7 @@
 //! `kind: Secret` không được đọc. Không render Helm, không áp patch Kustomize.
 
 use super::compose::{self, Budget, Env};
-use super::yaml::{self, Node};
+use crate::scan::yaml::{self, Node};
 
 /// Trần cho một file, như compose: manifest thật có vài chục tài liệu; file đối
 /// kháng thì dùng alias để nhân số mục lên mà không tốn byte nào (TM-18).

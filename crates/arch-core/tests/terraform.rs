@@ -3,7 +3,7 @@
 //! `link Internet -> …`; phần không đọc được thì báo, không đoán.
 
 use arch_core::check::{Report, check, check_files};
-use arch_core::scan::deploy::{self, Key};
+use arch_core::deploy::{self, Key};
 use std::path::PathBuf;
 
 // Đồng hồ thời gian CPU của luồng: máy tải nặng không làm test thời gian trượt.

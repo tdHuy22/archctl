@@ -9,7 +9,7 @@ dockerfile-parse (`bench/deploy-requirements.txt`).
   bằng `SafeConstructor.flatten_mapping`; lệnh viết dạng chuỗi tách bằng
   `shlex.split`, như compose làm. Biến môi trường chỉ so khoá và dòng: archctl
   không in giá trị hay tên máy rút từ giá trị (TM-10), và luật rút tên máy có
-  test riêng trong `scan/compose.rs`.
+  test riêng trong `deploy/compose.rs`.
 - Dockerfile: dockerfile-parse, ở mức chỉ thị (dòng, từ khoá, đối số sau khi
   nối dòng). Nó không hiểu heredoc của BuildKit, nên file có heredoc là SKIP.
 """
