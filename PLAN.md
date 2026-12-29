@@ -13,7 +13,6 @@ Mục tiêu đang làm (bạn đặt 28/12/2026): vá hết giới hạn của p
 
 1. **CI đỏ ở `c6518b6`** (lần chạy 52260503360): 4/5 job xanh, "repo thật" đỏ ở một chỗ trong vllm, do `syn` trả về token thô chứ không phải archctl đọc sai. Đã sửa `bench/oracle.py` (`994ba3c`). Xong khi: push rồi job đó xanh; push chờ bạn bảo.
 2. **Phần Rust theo bản đồ crate: xong mã và soát, ở nhánh `feat/rust-crate-map-9rf24s`, chưa gộp vào `main`** (28/12/2026, trên cloud). Còn lại:
-   - Phép so với `syn` trên gói thật: trước đó lệch 1 trong 51.231 import (`rustix/src/backend/libc/mod.rs:98`), chưa chạy lại vì phải tải mã các gói (`crates.txt` ở `wip/rust-gate`). Chờ bạn cho tải.
    - Các chỗ sửa sau lượt soát cuối mới kiểm bằng test và bộ sinh ngẫu nhiên, chưa có ai soát lại.
    - Gộp và push `main`: chờ bạn bảo.
 3. **Phương án cắt mã:** [.agent/plan/cut-codebase.md](.agent/plan/cut-codebase.md), đã có số đo; bản thử ở nhánh `proto/core-only`, không để gộp. Bỏ tính năng nào là bạn quyết.
@@ -42,6 +41,7 @@ Mục tiêu đang làm (bạn đặt 28/12/2026): vá hết giới hạn của p
   - Có từ trước: `pub use crate::x` đưa lại tên từ glob; `#[cfg]` trên glob trong thân hàm; `$t:ty $(…)?`; hàm trong `extern "C" { }`; module tên `diagnostic`, `miri`…; `::$x::f`; phẩy cuối trong `cfg(…,)`; `;` trong `[T; 1]`.
   - Không sửa: dòng mới trong báo cáo cho cạnh đã nằm trong `.arch/baseline` (vd. `crate::config::f` bên cạnh `crate::config`), nên nâng bản có thể phải ghi lại baseline. Chỗ sót hiếm còn lại ghi ở `docs/check.md`.
   - Tốc độ `check <file>` ở gói lớn: chậm vì phải dựng bản đồ cả gói mới biết file thuộc crate nào. Thử giữ token giữa hai lượt đọc: nhanh hơn khoảng 10%, tốn thêm 25% bộ nhớ, đã bỏ.
+  - Trên mã thật (86 gói ở `crates.txt` và archctl, 29/12/2026): `syn` khớp hết 51.041 import, 0 lệch. So với trước khi sửa (`b1ac934`), chỉ `libc` đổi: 89 đường dẫn tới hàm khai trong khối `extern` trước ghi về `lib.rs`, nay về đúng file khai. `check <file>` khớp `check` cả repo ở 742 file. 24.000 file bị làm hỏng: không sập, không treo. Giờ CPU cả 87 gói trên máy cloud: bản `c6518b6` 7,6 giây, bản này 8,2 giây (số đo 28/12 ở trên là máy khác).
   - Kiểm: `cargo test --workspace`, clippy, `cargo +1.88 check`, `verify` 3/3, `check --strict` 0. So với `rustc` trên mã sinh ngẫu nhiên (`gen.py`, `gen2.py`, và bộ sinh của người soát): sót 0; còn 1 đích thừa có từ bản cũ, ở hai crate glob lẫn nhau.
 
 ### Đã xong, có bằng chứng

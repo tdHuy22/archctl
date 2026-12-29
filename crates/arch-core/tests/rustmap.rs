@@ -1810,7 +1810,7 @@ name = "app"
 edition = "2021"
 === src/lib.rs
 macro_rules! g { ($n:ident, $w:ident) => { $n::$w } }
-mod b;
+mod b; mod k;
 pub const W0: u8 = 0;
 === src/b.rs
 #[path = "e2.rs"] pub mod e;
@@ -1820,6 +1820,10 @@ pub const ME: u8 = 1;
 pub use crate::b::*; // § b
 pub fn f() -> u8 { g!(e, W0) } // § lib
 pub fn h() -> u8 { g!(e, ME) } // § -
+pub use crate::k::Q; // § k
+pub fn q() -> u8 { g!(e, Q) } // § -
+=== src/k.rs
+pub const Q: u8 = 2;
 "#,
     );
 }

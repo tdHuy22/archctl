@@ -285,6 +285,8 @@ pub struct State {
     macro_spent: usize,
     /// Trong file đang đọc, mọi chữ trước vị trí này đã được báo là không khai triển được.
     unread_to: usize,
+    /// Trong file đang đọc, các đích mà câu `use` nào đó đã báo.
+    used: HashSet<Resolved>,
 }
 
 type Placed = Rc<HashMap<String, Vec<ModId>>>;
@@ -2113,6 +2115,7 @@ impl Map<'_> {
                 out.push(Dependency::new(r.line, spec, targets, told));
             }
         }
+        self.s.used = used_targets;
         self.glued(&modules, &env, file, &mut out);
         out.sort_by_key(|d| d.import.line);
         out
@@ -2250,7 +2253,7 @@ impl Map<'_> {
             let own = |map: &Self, w: &Way| matches!(w.to, To::Module(t) | To::Item(t, _) if map.s.modules[t].file == map.s.modules[m].file);
             if !ways.is_empty() && ways.iter().all(|w| own(self, w)) {
                 let mut beyond = self.targets(m, env, r, true);
-                beyond.retain(|w| !own(self, w));
+                beyond.retain(|w| !own(self, w) && !self.settle(vec![w.clone()], "").iter().any(|t| self.s.used.contains(t)));
                 if !beyond.is_empty() {
                     ways = beyond;
                 }
