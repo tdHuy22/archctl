@@ -2612,3 +2612,53 @@ fn i() { enum L { Gh, W } use L::*; g(Gh) }
 "#,
     );
 }
+
+/// Kiểu ở gói ngoài hay `struct S { … }` không che biến thể cùng tên, dù nhập đích danh.
+#[test]
+fn kieu_nhap_dich_danh_khong_che_bien_the() {
+    kiem(
+        "kieu-che",
+        r#"=== Cargo.toml
+[package]
+name = "app"
+edition = "2021"
+[dependencies]
+uuid = "1"
+[features]
+a = []
+=== src/lib.rs
+mod circle; mod e; mod u; mod value; mod w; mod x; mod y;
+#[cfg(not(feature = "a"))] mod z;
+pub use uuid::Uuid; // § @uuid
+use std::time::Duration;
+pub use value::*;
+#[cfg(feature = "a")] pub use e::{Red, Blue};
+#[cfg(not(feature = "a"))] pub(crate) use e::{Red, Blue};
+=== src/e.rs
+pub enum E { Red, Blue(u8) }
+pub use E::*;
+=== src/circle.rs
+pub struct Circle { pub r: u8 }
+=== src/value.rs
+pub enum Value { Uuid(uuid::Uuid), Duration(u64), Circle(crate::circle::Circle) } // § @uuid circle
+pub use Value::*;
+=== src/u.rs
+use crate::*;
+fn f(u: uuid::Uuid) { let v = Uuid(u); } // § @uuid value
+=== src/w.rs
+use crate::*;
+fn f() { let v = Duration(1); } // § value
+=== src/x.rs
+use crate::*;
+use uuid::Uuid; // § @uuid
+fn f(u: Uuid) { let v = Uuid(u); } // § value
+=== src/y.rs
+use crate::*;
+use crate::circle::Circle; // § circle
+fn f(c: Circle) { let v = Circle(c); } // § value
+=== src/z.rs
+use crate::*;
+fn f() { g(Blue(1)) } // § e
+"#,
+    );
+}
