@@ -5,16 +5,14 @@ Mô tả sản phẩm ở [README.md](README.md); file này chỉ ghi trạng th
 
 ## §0 Đang ở đâu, việc tiếp theo
 
-Cập nhật 2026-12-28. `origin/main` = `c6518b6`. Số bản 0.1.2.
+Cập nhật 2026-12-29. `origin/main` có phần Rust theo bản đồ crate (gộp 29/12/2026). Số bản 0.1.2.
 
 ### Việc mở
 
 Mục tiêu đang làm (bạn đặt 28/12/2026): vá hết giới hạn của phần Rust, và nghĩ cách cắt 80% mã mà chính xác, nhanh hơn.
 
-1. **CI đỏ ở `c6518b6`** (lần chạy 52260503360): 4/5 job xanh, "repo thật" đỏ ở một chỗ trong vllm, do `syn` trả về token thô chứ không phải archctl đọc sai. Đã sửa `bench/oracle.py` (`994ba3c`). Xong khi: push rồi job đó xanh; push chờ bạn bảo.
-2. **Phần Rust theo bản đồ crate: xong mã và soát, ở nhánh `feat/rust-crate-map-9rf24s`, chưa gộp vào `main`** (28/12/2026, trên cloud). Còn lại:
-   - Các chỗ sửa sau lượt soát cuối mới kiểm bằng test và bộ sinh ngẫu nhiên, chưa có ai soát lại.
-   - Gộp và push `main`: chờ bạn bảo.
+1. **CI sau lần push `main` 29/12/2026:** xem job "repo thật" đã xanh chưa. Lần trước (`c6518b6`, lần chạy 52260503360) đỏ ở một chỗ trong vllm vì `syn` trả về token thô; đã sửa `bench/oracle.py` (`994ba3c`).
+2. **Phần Rust theo bản đồ crate: đã gộp vào `main`** (29/12/2026, bạn bảo "Gộp và push main"). Các chỗ sửa sau lượt soát cuối mới kiểm bằng test, mã sinh ngẫu nhiên và 87 gói thật, chưa có ai soát lại.
 3. **Phương án cắt mã:** [.agent/plan/cut-codebase.md](.agent/plan/cut-codebase.md), đã có số đo; bản thử ở nhánh `proto/core-only`, không để gộp. Bỏ tính năng nào là bạn quyết.
 4. **Cài bản mới:** `archctl` trong `PATH` còn là bản 21/12 (`290b58b`), nên hook để lọt `crate::b::g()`. Chờ bạn bảo.
 5. **Phát hành:** v0.1.2 là Latest và chưa có bản vá nào từ 26/12. Chờ bạn bảo.
