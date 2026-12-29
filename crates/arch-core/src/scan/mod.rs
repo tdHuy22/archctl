@@ -31,7 +31,7 @@ pub mod tfplan;
 pub(crate) mod rustcfg;
 pub(crate) mod rustitems;
 mod rustlang;
-mod rustmacro;
+pub(crate) mod rustmacro;
 mod ts;
 pub mod walk;
 pub mod yaml;

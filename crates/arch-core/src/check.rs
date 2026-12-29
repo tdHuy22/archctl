@@ -94,6 +94,10 @@ pub enum UnresolvedReason {
     /// Rust: tên này có thể là một crate mà luật cấm, nhưng cũng có thể tới từ
     /// `use …::*` hay macro của một crate ngoài repo.
     Uncertain,
+    /// Rust: module mà luật cấm đứng trong một lời gọi macro không khai triển hết được.
+    Macro,
+    /// Rust: file có quá nhiều tên, nhiều nhánh `cfg` để lần hết.
+    Limit,
     /// Template hay chú thích mở ở dòng này không có chỗ đóng: `import` phía
     /// sau nó, nếu có, chưa được đọc.
     Unread,
@@ -125,6 +129,10 @@ impl UnresolvedReason {
             (UnresolvedReason::Uncertain, _) => {
                 "không rõ là crate mà luật cấm, hay tên tới từ `use …::*` hoặc macro của crate ngoài; viết rõ `use ::tên;` hay `use gói::tên;` thì hết"
             }
+            (UnresolvedReason::Macro, _) => {
+                "lời gọi macro quá dài hay quá nhiều bước để khai triển: không biết nó có dùng module mà luật cấm này không; chia nhỏ lời gọi thì hết"
+            }
+            (UnresolvedReason::Limit, _) => "chạm trần khi lần tên trong file: có thể còn phụ thuộc chưa thấy",
             (UnresolvedReason::Unread, _) => {
                 "không tìm thấy chỗ đóng của template hay chú thích mở ở đây: phần sau của file chưa được kiểm"
             }
@@ -2266,6 +2274,12 @@ fn report_targets(
                     reasons.push(UnresolvedReason::Uncertain);
                 }
             }
+            Resolved::Given(file) => {
+                if owners.of(doc, &file).is_some_and(|to| to != from && judge(doc, from, &to).is_some()) {
+                    reasons.push(UnresolvedReason::Macro);
+                }
+            }
+            Resolved::Cut => reasons.push(UnresolvedReason::Limit),
             // Trỏ vào `mod` viết lồng trong file: không có file đích, không có
             // cạnh, và không có gì để báo.
             Resolved::Internal => {}

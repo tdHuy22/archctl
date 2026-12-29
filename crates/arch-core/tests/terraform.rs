@@ -6,6 +6,11 @@ use arch_core::check::{Report, check, check_files};
 use arch_core::scan::deploy::{self, Key};
 use std::path::PathBuf;
 
+// Đồng hồ thời gian CPU của luồng: máy tải nặng không làm test thời gian trượt.
+#[path = "../src/testclock.rs"]
+#[allow(dead_code)]
+mod testclock;
+
 struct Repo(PathBuf);
 
 impl Repo {
@@ -223,7 +228,7 @@ fn file_tf_doi_khang_khong_lam_treo() {
     locals.push_str("}\n");
     let deep = format!("{locals}resource \"aws_lambda_function\" \"f\" {{\n  image_uri = \"x\"\n  environment {{\n    variables = {{ A = local.a399, B = {}1{} }}\n  }}\n}}\n", "[".repeat(40), "]".repeat(40));
     r.write("main.tf", &deep).rules("service F from tf:aws_lambda_function.f\n");
-    let t = std::time::Instant::now();
+    let t = testclock::Clock::start();
     let rep = r.report();
     assert!(t.elapsed().as_secs_f64() < 10.0, "{:?}", t.elapsed());
     assert!(rep.deploy_unread.iter().any(|u| u.why.contains("dài quá")), "{:?}", rep.deploy_unread);
@@ -580,7 +585,7 @@ resource "kubernetes_config_map_v1" "m0" {
         ));
     }
     r.write("main.tf", &tf).rules("service A from k8s:a\n");
-    let t = std::time::Instant::now();
+    let t = testclock::Clock::start();
     let rep = r.report();
     assert!(t.elapsed().as_secs_f64() < 10.0, "{:?}", t.elapsed());
     // Chạm trần thì báo, không lặng lẽ bỏ phần đó.
@@ -603,7 +608,7 @@ fn kubernetes_gia_tri_qua_tham_chieu_qua_lon_thi_bao() {
     }
     tf.push_str("    }\n  }\n}\n");
     r.write("main.tf", &tf).rules("service A from k8s:a\n");
-    let t = std::time::Instant::now();
+    let t = testclock::Clock::start();
     let rep = r.report();
     assert!(t.elapsed().as_secs_f64() < 10.0, "{:?}", t.elapsed());
     let u: Vec<String> = rep.deploy_unread.iter().map(|u| format!("{} {}", u.file, u.why)).collect();
@@ -1094,7 +1099,7 @@ fn plan_nhieu_lambda_va_url_khong_bac_hai() {
         vals.join(",")
     );
     r.plan(&plan);
-    let t = std::time::Instant::now();
+    let t = testclock::Clock::start();
     let rep = r.report();
     assert!(t.elapsed().as_secs_f64() < 10.0, "{:?}", t.elapsed());
     assert!(violations(&rep).iter().any(|x| x.starts_with("NotLinked Internet -> F")), "{:?}", violations(&rep));

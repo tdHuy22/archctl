@@ -2,6 +2,11 @@
 
 use arch_core::scan::enclosing::Functions;
 
+// Đồng hồ thời gian CPU của luồng: máy tải nặng không làm test thời gian trượt.
+#[path = "../src/testclock.rs"]
+#[allow(dead_code)]
+mod testclock;
+
 /// Mỗi dòng có `§tên` ở chú thích cuối phải ra đúng hàm đó; `§-` là ngoài mọi
 /// hàm.
 fn kiem(path: &str, src: &str) {
@@ -185,7 +190,7 @@ static enum E pick(int a) { return A; } // §pick
 #[test]
 fn doi_khang_khong_treo() {
     let n = 100_000;
-    let start = std::time::Instant::now();
+    let start = testclock::Clock::start();
     for (path, src) in [
         ("a.ts", format!("{}{}", "f() {".repeat(n), "}".repeat(n))),
         ("a.ts", format!("x = {}", "(a) => {".repeat(n))),

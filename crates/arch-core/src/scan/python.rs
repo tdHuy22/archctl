@@ -637,11 +637,11 @@ import b
     #[test]
     fn nhieu_cau_tren_mot_dong_van_nhanh() {
         let src = "a=1;".repeat(100_000) + "\nimport m\n";
-        let began = std::time::Instant::now();
+        let began = crate::testclock::Clock::start();
         assert!(dirs_of_last(&src).is_empty());
         assert!(began.elapsed() < std::time::Duration::from_secs(5), "{:?}", began.elapsed());
         let src = "x = (\n".repeat(20_000) + "import m\n";
-        let began = std::time::Instant::now();
+        let began = crate::testclock::Clock::start();
         let _ = paths(&src);
         assert!(began.elapsed() < std::time::Duration::from_secs(5), "{:?}", began.elapsed());
     }

@@ -5,6 +5,11 @@ use arch_core::resolve::{Resolved, Resolver};
 use arch_core::scan::Lang;
 use std::collections::BTreeSet;
 
+// Đồng hồ thời gian CPU của luồng: máy tải nặng không làm test thời gian trượt.
+#[path = "../src/testclock.rs"]
+#[allow(dead_code)]
+mod testclock;
+
 /// `repo` là các file nối nhau, mỗi file mở bằng `=== đường dẫn`. Dòng có `§` ở chú thích
 /// cuối phải ra đúng các đích đó: file (bỏ `src/` và `.rs`), `@gói`, `?tên không chắc`,
 /// `-` là không có gì. Dòng khác mà ra tên không chắc thì cũng là trượt.
@@ -39,6 +44,7 @@ fn xem(tag: &str, repo: &str, strict: bool) {
                     Resolved::Path(p) => p.trim_start_matches("src/").trim_end_matches(".rs").to_string(),
                     Resolved::Package(p) => format!("@{p}"),
                     Resolved::Uncertain(name) => format!("?{name}"),
+                    Resolved::Given(p) => format!("?{}", p.trim_start_matches("src/").trim_end_matches(".rs")),
                     Resolved::Internal => continue,
                     other => format!("{other:?}"),
                 };
@@ -1464,7 +1470,7 @@ fn ma_co_tinh_khong_lam_treo() {
         globs(14),
         "const ".repeat(100_000),
     );
-    let start = std::time::Instant::now();
+    let start = testclock::Clock::start();
     kiem_moi("co-tinh", &repo);
     assert!(start.elapsed().as_secs() < 60, "mất {:?}", start.elapsed());
 }
@@ -1901,4 +1907,186 @@ fn p() { net::who(); } // § app/src/k
             .replace("VIS", vis),
         );
     }
+}
+
+/// `#[cfg_attr(…, path = "…")]` trước `mod x { … }`: mỗi cấu hình một thư mục.
+#[test]
+fn path_co_dieu_kien_tren_mod_co_than() {
+    kiem(
+        "path-than",
+        r#"=== Cargo.toml
+[package]
+name = "app"
+edition = "2021"
+=== src/lib.rs
+#[cfg_attr(unix, path = "nix")]
+mod sys {
+    pub mod io;
+    #[cfg_attr(target_os = "linux", path = "gnu")]
+    pub mod deep { pub mod net; }
+}
+use crate::sys::io::open; // § nix/io sys/io
+use crate::sys::deep::net::x; // § nix/gnu/net nix/deep/net sys/deep/net
+#[cfg(windows)]
+use crate::sys::io::close; // § sys/io
+mod user;
+=== src/user.rs
+pub struct K;
+=== src/nix/io.rs
+use crate::user::K; // § user
+=== src/sys/io.rs
+use crate::user::K; // § user
+=== src/nix/gnu/net.rs
+use super::super::io::open; // § nix/io
+=== src/nix/deep/net.rs
+use super::super::io::open; // § nix/io
+=== src/sys/deep/net.rs
+use super::super::io::open; // § sys/io
+"#,
+    );
+}
+
+/// Thuộc tính dài và nhiều bao nhiêu cũng đọc hết.
+#[test]
+fn thuoc_tinh_dai_va_nhieu() {
+    let long = (0..600).map(|i| format!("feature = \"f{i}\"")).collect::<Vec<_>>().join(", ");
+    let many = "#[allow(dead_code)]\n".repeat(200);
+    kiem(
+        "thuoc-tinh",
+        &format!(
+            r#"=== Cargo.toml
+[package]
+name = "app"
+edition = "2021"
+=== src/lib.rs
+#[path = "far.rs"]
+#[doc(alias({long}))]
+mod near;
+#[path = "wide.rs"]
+{many}mod thin;
+#[cfg(any({long}))]
+#[path = "a.rs"]
+mod os;
+#[cfg(not(any({long})))]
+#[path = "b.rs"]
+mod os;
+#[cfg(any({long}))]
+use crate::os::x; // § a
+use crate::near::x; // § far
+use crate::thin::x; // § wide
+=== src/far.rs
+=== src/wide.rs
+=== src/a.rs
+=== src/b.rs
+"#
+        ),
+    );
+}
+
+/// Một macro có hàng trăm bản, mỗi bản một `cfg`.
+#[test]
+fn macro_nhieu_ban_theo_cfg() {
+    let all: String = (0..200)
+        .map(|i| format!("#[cfg(feature = \"f{i}\")] macro_rules! g {{ ($n:ident) => {{ pub mod $n {{ pub use crate::k{}::*; }} }} }}\n", i / 199))
+        .collect();
+    kiem(
+        "macro-nhieu-ban",
+        &format!(
+            r#"=== Cargo.toml
+[package]
+name = "app"
+edition = "2021"
+[dependencies]
+redis = "1"
+=== src/lib.rs
+mod k0; mod k1;
+{all}
+g!(redis);
+fn f() {{ redis::sub::open(); }} // § k0/sub k1/sub ?redis
+=== src/k0.rs
+pub mod sub;
+=== src/k1.rs
+pub mod sub;
+=== src/k0/sub.rs
+=== src/k1/sub.rs
+"#
+        ),
+    );
+}
+
+/// `struct` viết thường trùng tên crate, tới qua mấy tầng glob: nó che crate.
+#[test]
+fn kieu_viet_thuong_qua_nhieu_glob() {
+    kiem(
+        "kieu-thuong",
+        r#"=== Cargo.toml
+[package]
+name = "app"
+edition = "2021"
+[dependencies]
+redis = "1"
+=== src/lib.rs
+pub mod a; pub mod b; pub mod c; pub mod u; pub mod v;
+=== src/a.rs
+pub use crate::b::*; // § b
+=== src/b.rs
+pub use crate::c::*; // § c
+=== src/c.rs
+pub struct redis;
+impl redis { pub fn open() {} }
+=== src/u.rs
+use crate::a::*; // § a
+fn f() { redis::open(); } // § c
+=== src/v.rs
+use crate::b::*; // § b
+fn f() { redis::open(); } // § c
+"#,
+    );
+}
+
+/// Lời gọi quá dài để khai triển mà nhận tên một module: nói là không chắc, không im lặng.
+#[test]
+fn macro_qua_dai_nhan_ten_module() {
+    let long = "1, ".repeat(5_000);
+    kiem(
+        "dai-module",
+        &format!(
+            r#"=== Cargo.toml
+[package]
+name = "app"
+edition = "2021"
+=== src/lib.rs
+mod net; mod own; mod far;
+macro_rules! g {{ ($n:ident, $($x:expr,)*) => {{ $n::open() }} }}
+fn f() {{ use crate::net; // § net
+    g!(net, {long}); }} // § ?net
+fn h() {{ g!(net, 1,); }} // § net
+=== src/net.rs
+pub fn open() {{}}
+=== src/own.rs
+=== src/far.rs
+"#
+        ),
+    );
+}
+
+/// Một tên có quá nhiều đích thì nói ra, không im lặng bỏ phần sau.
+#[test]
+fn qua_nhieu_dich_thi_bao() {
+    let root = std::env::temp_dir().join(format!("archctl-rustmap-cut-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"app\"\nedition = \"2021\"\n").unwrap();
+    let mut lib = String::new();
+    for i in 0..400 {
+        lib.push_str(&format!("mod m{i};\n#[cfg(feature = \"f{i}\")] use crate::m{i} as k;\n"));
+        std::fs::write(root.join(format!("src/m{i}.rs")), "pub fn x() {}\n").unwrap();
+    }
+    lib.push_str("fn f() { k::x(); }\n");
+    std::fs::write(root.join("src/lib.rs"), lib).unwrap();
+    let resolver = Resolver::new(&root);
+    let cut = |f: &str| resolver.dependencies(Lang::Rust, f, Vec::new()).iter().any(|d| d.targets == [Resolved::Cut]);
+    assert!(cut("src/lib.rs"));
+    assert!(!cut("src/m0.rs"));
+    let _ = std::fs::remove_dir_all(&root);
 }

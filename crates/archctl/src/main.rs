@@ -986,7 +986,7 @@ fn print_json(root: &Path, hash: &str, report: &Report, law: &[Diag], memory: &M
                 json::string(&v.rule),
                 json::string(v.status.as_str()),
                 json::string(&v.hint),
-                memory.baseline.contains(&arch_core::baseline::key(v)),
+                arch_core::baseline::known(&memory.baseline, v),
                 memory.attempts.get(&violation_key(v)).copied().unwrap_or(1),
                 finder.at(&v.file, v.line).map_or("null".to_string(), |f| json::string(&f)),
             )
@@ -1403,6 +1403,8 @@ fn cmd_scan(args: &[String]) -> ExitCode {
                     Resolved::Alias => ("alias", None, "alias chưa đọc được cấu hình".to_string()),
                     Resolved::Internal => ("internal", None, "bên trong chính crate".to_string()),
                     Resolved::Missing => ("missing", None, "không tìm thấy".to_string()),
+                    Resolved::Given(p) => ("uncertain", Some(p), format!("không rõ macro có dùng {p} không: lời gọi quá dài")),
+                    Resolved::Cut => ("cut", None, "chạm trần, có thể còn đích chưa thấy".to_string()),
                     Resolved::Uncertain(name) => {
                         ("uncertain", Some(name), format!("không rõ là gói ngoài {name} hay tên từ `use …::*`, macro"))
                     }

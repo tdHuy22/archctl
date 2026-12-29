@@ -15,7 +15,8 @@ use std::rc::Rc;
 const MAX_SCOPES: usize = 64;
 /// Lời gọi macro dài hơn thế này thì không khai triển.
 pub const MAX_ARGS: usize = 4096;
-const MAX_MACRO_DEFS: usize = 64;
+/// Mỗi lời gọi xét hết các bản khai cùng tên. Quá trần thì coi tên trong module là không biết hết.
+const MAX_MACRO_DEFS: usize = 1024;
 
 #[derive(Debug, Default)]
 pub struct RustFile {
@@ -100,8 +101,8 @@ pub struct Scope {
     pub uses_macros: bool,
     /// Có `include!`: tên ở đây không biết hết.
     pub open: bool,
-    /// `#[path = "…"] mod x { … }`: thư mục của các module con.
-    pub path: Option<String>,
+    /// `#[path = "…"] mod x { … }`: thư mục của các module con, và khi nào thì ở chỗ thường lệ.
+    pub path: (Vec<(String, Cond)>, Cond),
 }
 
 /// Ai thấy được một tên.
@@ -258,6 +259,7 @@ enum Home {
 
 struct Reader<'a> {
     toks: &'a [Token],
+    squares: Squares,
     conds: &'a mut Conds,
     package: &'a str,
     out: RustFile,
@@ -343,7 +345,7 @@ pub fn read(toks: &[Token], package: &str, conds: &mut Conds, block: bool) -> Ru
     let out = RustFile { scopes: vec![root], ..RustFile::default() };
     let kind = if block { Block::Function } else { Block::Module };
     let home = if block { Home::Block } else { Home::Module };
-    let mut reader = Reader { toks, conds, package, out, open: vec![Open { scope: 0, kind, home }], passed: HashMap::new(), rules: None };
+    let mut reader = Reader { toks, squares: Squares::new(toks), conds, package, out, open: vec![Open { scope: 0, kind, home }], passed: HashMap::new(), rules: None };
     reader.out.scopes[0].cond = reader.inner_condition(0);
     reader.walk();
     let mut out = reader.out;
@@ -410,7 +412,7 @@ impl Reader<'_> {
     /// Điều kiện của các `#[cfg(…)]` đứng ngay trước `i`.
     fn condition(&mut self, i: usize) -> Cond {
         let mut all = ALWAYS;
-        for a in attributes(self.toks, i) {
+        for a in attributes(self.toks, &self.squares, i) {
             if next_word(a, 0) == Some("cfg") && a.len() > 3 {
                 let one = self.conds.read(&a[2..a.len() - 1], self.package);
                 all = self.conds.and(all, one);
@@ -457,7 +459,7 @@ impl Reader<'_> {
             let any = next_word(pattern, 0) == Some("_");
             (if any { ALWAYS } else { self.conds.read(pattern, self.package) }, true)
         } else {
-            let attrs = attributes(toks, i);
+            let attrs = attributes(toks, &self.squares, i);
             // `if` đứng ngay trước `#[…]` đầu tiên.
             let start = i - attrs.iter().map(|a| a.len() + 3).sum::<usize>().min(i);
             let chained = |at: usize| at >= 1 && next_word(toks, at - 1) == Some("else");
@@ -488,7 +490,7 @@ impl Reader<'_> {
             Block::Extern
         } else if arrow && inside == Block::CfgMacro
             || i >= 1 && next_word(toks, i - 1) == Some("else") && closed == Block::Arm
-            || closes_attribute(toks, i)
+            || closes_attribute(toks, &self.squares, i)
         {
             Block::Arm
         } else {
@@ -615,7 +617,7 @@ impl Reader<'_> {
             if word == "macro_rules" && self.rules.is_none() && is_punct(toks, i + 1, '!') && let Some(name) = next_word(toks, i + 2) {
                 let rules_end = group_end(toks, i + 3).unwrap_or(toks.len());
                 self.rules = Some((name.into(), rules_end));
-                let exported = has_attribute(toks, i, "macro_export");
+                let exported = has_attribute(toks, &self.squares, i, "macro_export");
                 if let Some(body) = toks.get(i + 4..rules_end - 1) {
                     let def = Rc::new(rustmacro::read(body));
                     let at = self.home().0.unwrap_or_else(|| self.at());
@@ -629,10 +631,13 @@ impl Reader<'_> {
                         // Nhiều bản quá thì bỏ bản cũ nhất đã bị thay.
                         if all.len() >= MAX_MACRO_DEFS {
                             all.remove(0);
+                            scope.open = true;
                         }
                     }
                     if all.len() < MAX_MACRO_DEFS {
                         all.push(Macro { exported, cond, def, at: i, until: usize::MAX });
+                    } else {
+                        scope.open = true;
                     }
                 }
             }
@@ -665,7 +670,7 @@ impl Reader<'_> {
                         let cond = self.conds.and(here, own);
                         let target = UsePath { path: name.to_string(), rooted: true, external: true };
                         self.push(target.clone(), Written::Use, (i, toks[i].line), cond);
-                        if uses_macros(toks, i) {
+                        if uses_macros(toks, &self.squares, i) {
                             self.out.macro_crates.push((name.to_string(), cond));
                         }
                         if let Some(bound) = bound.filter(|b| *b != "_") {
@@ -677,7 +682,7 @@ impl Reader<'_> {
                 _ => {
                     // `::$krate::x` trong thân `macro_rules!`: chưa biết `$krate` là gì.
                     let unknown = word.starts_with('$') && !word.starts_with("$crate");
-                    if let Some(rooted) = path_start(toks, i, word).filter(|_| !unknown) {
+                    if let Some(rooted) = path_start(toks, &self.squares, i, word).filter(|_| !unknown) {
                         let mut cond = if item.1 == depth { self.conds.and(here, item.0) } else { here };
                         if i > 0 && is_punct(toks, i - 1, ']') {
                             let own = self.condition(i);
@@ -749,13 +754,13 @@ impl Reader<'_> {
             let cond = self.conds.and(cond, inner);
             let home = self.home();
             let outer = self.at();
-            let (files, _) = self.places(i);
+            let path = self.places(i);
             self.enter(Block::Module, cond, Some(&name), None);
             let inside = self.at();
             if inside != outer {
                 let scope = &mut self.out.scopes[inside];
-                scope.uses_macros |= uses_macros(toks, i);
-                scope.path = files.into_iter().find(|(_, cond)| *cond != NEVER).map(|(path, _)| path);
+                scope.uses_macros |= uses_macros(toks, &self.squares, i);
+                scope.path = path;
             }
             if inside != outer && cond != NEVER {
                 let at = home.0.unwrap_or(outer);
@@ -766,7 +771,7 @@ impl Reader<'_> {
         }
         if is_punct(toks, after, ';') {
             let (files, usual) = self.places(i);
-            let uses_macros = uses_macros(toks, i);
+            let uses_macros = uses_macros(toks, &self.squares, i);
             // `mod x;` không khai được trong thân hàm: khối ở đây là macro bọc ngoài.
             self.declare(&name, seen, cond, What::File { files, usual, uses_macros });
         }
@@ -778,7 +783,7 @@ impl Reader<'_> {
     fn places(&mut self, i: usize) -> (Vec<(String, Cond)>, Cond) {
         let mut files = Vec::new();
         let mut rest = ALWAYS;
-        for a in attributes(self.toks, i).into_iter().rev() {
+        for a in attributes(self.toks, &self.squares, i).into_iter().rev() {
             let mut found = Vec::new();
             self.path_attribute(a, ALWAYS, 0, &mut found);
             for (file, cond) in found {
@@ -856,8 +861,8 @@ fn extern_block(toks: &[Token], i: usize) -> Option<usize> {
     (next_word(toks, at) == Some("extern")).then_some(at)
 }
 
-fn uses_macros(toks: &[Token], i: usize) -> bool {
-    has_attribute(toks, i, "macro_use")
+fn uses_macros(toks: &[Token], squares: &Squares, i: usize) -> bool {
+    has_attribute(toks, squares, i, "macro_use")
 }
 
 #[cfg(test)]

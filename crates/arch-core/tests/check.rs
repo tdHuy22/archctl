@@ -1112,7 +1112,7 @@ fn rust_module_gom_nhieu_glob() {
     };
     assert_eq!(run(&format!("mod k {{ {} pub use crate::api::*; }}\nuse k::x::Y;", globs(100))), 1);
     let calls: String = (0..8_000).map(|i| format!("q::x{i}::f();")).collect();
-    let started = std::time::Instant::now();
+    let started = testclock::Clock::start();
     assert_eq!(run(&format!("mod k {{ {} }}\nuse k as q;\nfn z() {{ {calls} }}", globs(8_000))), 0);
     assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
 }

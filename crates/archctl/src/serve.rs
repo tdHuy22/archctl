@@ -556,7 +556,7 @@ fn model_json(root: &Path) -> String {
                 v.count,
                 json::string(&v.rule),
                 json::string(&v.hint),
-                baseline.contains(&arch_core::baseline::key(v)),
+                arch_core::baseline::known(&baseline, v),
                 finder.at(&v.file, v.line).map_or("null".to_string(), |f| json::string(&f)),
             )
         })

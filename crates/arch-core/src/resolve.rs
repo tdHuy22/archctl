@@ -60,6 +60,11 @@ pub enum Resolved {
     /// Rust: tên này có thể là một crate, cũng có thể tới từ `use serde::*` hay
     /// một macro không đọc được, và `Cargo.toml` không khai crate nào giống vậy.
     Uncertain(String),
+    /// Rust: tên module ở file này đứng trong một lời gọi macro quá dài hay quá nhiều bước để
+    /// khai triển, nên không biết macro có dùng nó không.
+    Given(String),
+    /// Rust: file chạm trần cho mã đối kháng, có thể còn đích chưa thấy.
+    Cut,
 }
 
 /// Import Python có thể đang nạp một module mở rộng viết bằng ngôn ngữ khác —

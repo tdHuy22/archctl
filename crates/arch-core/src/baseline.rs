@@ -59,8 +59,22 @@ pub struct Split<'a> {
 
 pub fn split<'a>(violations: &'a [Violation], baseline: &BTreeSet<String>) -> Split<'a> {
     let (grandfathered, fresh) =
-        violations.iter().partition(|v| baseline.contains(&key(v)));
+        violations.iter().partition(|v| known(baseline, v));
     Split { fresh, grandfathered }
+}
+
+/// Vi phạm đã được tha: có đúng mục đó, hay có mục cho module mà đường dẫn này đi qua.
+/// `use crate::config;` đã được tha thì `crate::config::f()` cùng file, cùng hai component là
+/// chính phụ thuộc ấy; bản trước chỉ ghi dòng đầu, nên không có luật này thì nâng bản là đỏ.
+pub fn known(baseline: &BTreeSet<String>, v: &Violation) -> bool {
+    let key = key(v);
+    if baseline.contains(&key) {
+        return true;
+    }
+    let spec = key.rfind('|').map_or(0, |at| at + 1);
+    // `crate`, hay một tên đứng một mình, thì rộng quá: không tính.
+    let ends = key[spec..].match_indices("::").skip(1).map(|(at, _)| spec + at);
+    ends.into_iter().any(|end| baseline.contains(&key[..end]))
 }
 
 /// Mục trong baseline không còn vi phạm nào tương ứng. Chạy `baseline` lại sẽ
@@ -84,5 +98,38 @@ mod tests {
     #[test]
     fn dong_chu_thich_va_dong_rong_bi_bo_qua() {
         assert_eq!(parse("# ghi chú\n\nA->B|f|s\n").len(), 1);
+    }
+
+    /// Đường dẫn đi sâu hơn qua module đã được tha thì vẫn là phụ thuộc đó; module khác, file
+    /// khác hay component khác thì không.
+    #[test]
+    fn di_sau_hon_qua_module_da_tha() {
+        let of = |to: &str, file: &str, spec: &str| Violation {
+            from: "A".into(),
+            to: to.into(),
+            file: file.into(),
+            line: 1,
+            spec: spec.into(),
+            via: crate::check::Via::Import,
+            count: 1,
+            reason: crate::check::Reason::Denied,
+            rule: String::new(),
+            status: crate::Status::Accepted,
+            hint: String::new(),
+        };
+        let baseline = parse("A->B|f.rs|crate::config\nA->B|g.rs|crate\nA->B|h.rs|redis\n");
+        assert!(known(&baseline, &of("B", "f.rs", "crate::config::load")));
+        assert!(known(&baseline, &of("B", "f.rs", "crate::config")));
+        assert!(known(&baseline, &of("B", "h.rs", "::redis")));
+        for (to, file, spec) in [
+            ("C", "f.rs", "crate::config::load"),
+            ("B", "e.rs", "crate::config::load"),
+            ("B", "f.rs", "crate::configs"),
+            ("B", "f.rs", "crate::other"),
+            ("B", "g.rs", "crate::config"),
+            ("B", "h.rs", "redis::open"),
+        ] {
+            assert!(!known(&baseline, &of(to, file, spec)), "{to} {file} {spec}");
+        }
     }
 }

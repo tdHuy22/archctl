@@ -84,42 +84,69 @@ pub(crate) fn join_paths(toks: &[Token]) -> Cow<'_, [Token]> {
     Cow::Owned(out)
 }
 
-/// Ngay trước `i` là một `#[…]`: `if #[cfg(unix)] {`.
-pub(super) fn closes_attribute(toks: &[Token], i: usize) -> bool {
-    /// Điều kiện `cfg` dài hơn thế này thì coi như khối thường.
-    const MAX_BACK: usize = 256;
+/// Ngoặc vuông nào đi với ngoặc nào, và các `#[…]`, `#![…]` nằm ở đâu. Nhờ vậy thuộc tính
+/// dài bao nhiêu cũng tìm được đầu mà không phải lùi từng token.
+pub(super) struct Squares {
+    /// `(chỗ của `]`, chỗ của `[` đi với nó)`, theo thứ tự.
+    pairs: Vec<(u32, u32)>,
+    /// Trong ngoặc của mỗi thuộc tính ngoài cùng: `(sau `[`, chỗ của `]`)`, theo thứ tự.
+    attributes: Vec<(u32, u32)>,
+}
 
-    if i == 0 || !is_punct(toks, i - 1, ']') {
-        return false;
-    }
-    let mut level = 0usize;
-    for at in (i.saturating_sub(MAX_BACK)..i).rev() {
-        if is_punct(toks, at, ']') {
-            level += 1;
-        } else if is_punct(toks, at, '[') {
-            level -= 1;
-            if level == 0 {
-                return at > 0 && is_punct(toks, at - 1, '#');
+impl Squares {
+    pub fn new(toks: &[Token]) -> Self {
+        let mut out = Squares { pairs: Vec::new(), attributes: Vec::new() };
+        let mut open: Vec<u32> = Vec::new();
+        for (i, t) in toks.iter().enumerate() {
+            match t.tok {
+                Tok::Punct('[') => open.push(i as u32),
+                Tok::Punct(']') => {
+                    let Some(from) = open.pop() else { continue };
+                    out.pairs.push((i as u32, from));
+                    let at = from as usize;
+                    let at = if at > 0 && is_punct(toks, at - 1, '!') { at - 1 } else { at };
+                    if at > 0 && is_punct(toks, at - 1, '#') {
+                        // Thuộc tính nằm trong nó thì thôi.
+                        while out.attributes.last().is_some_and(|(start, _)| *start > from) {
+                            out.attributes.pop();
+                        }
+                        out.attributes.push((from + 1, i as u32));
+                    }
+                }
+                _ => {}
             }
         }
+        out
     }
-    false
+
+    /// `[` đi với `]` ở `i`.
+    fn open(&self, i: usize) -> Option<usize> {
+        let at = self.pairs.binary_search_by_key(&(i as u32), |p| p.0).ok()?;
+        Some(self.pairs[at].1 as usize)
+    }
+
+    /// Token ở `i` nằm trong `#[…]`: `#[allow(clippy::x)]`. Ngoài đó thì `clippy::x` là đường dẫn.
+    fn in_attribute(&self, i: usize) -> bool {
+        let next = self.attributes.partition_point(|a| a.0 as usize <= i);
+        next > 0 && i < self.attributes[next - 1].1 as usize
+    }
+}
+
+/// Ngay trước `i` là một `#[…]`: `if #[cfg(unix)] {`.
+pub(super) fn closes_attribute(toks: &[Token], squares: &Squares, i: usize) -> bool {
+    i > 0 && squares.open(i - 1).is_some_and(|open| open > 0 && is_punct(toks, open - 1, '#'))
 }
 
 /// Kể cả khi nó nằm trong `cfg_attr(…, name)`.
-pub(super) fn has_attribute(toks: &[Token], i: usize, name: &str) -> bool {
-    attributes(toks, i).iter().any(|a| match next_word(a, 0) {
+pub(super) fn has_attribute(toks: &[Token], squares: &Squares, i: usize, name: &str) -> bool {
+    attributes(toks, squares, i).iter().any(|a| match next_word(a, 0) {
         Some("cfg_attr") => a.iter().any(|t| matches!(&t.tok, Tok::Word(w) if w == name)),
         word => word == Some(name),
     })
 }
 
 /// Phần trong ngoặc vuông của các `#[…]` đứng ngay trước item ở `i`.
-pub(super) fn attributes(toks: &[Token], i: usize) -> Vec<&[Token]> {
-    /// Thuộc tính dài hơn thế này, hay nhiều hơn thế này, thì thôi.
-    const MAX_BACK: usize = 1024;
-    const MAX_ATTRIBUTES: usize = 64;
-
+pub(super) fn attributes<'a>(toks: &'a [Token], squares: &Squares, i: usize) -> Vec<&'a [Token]> {
     let mut out = Vec::new();
     let mut end = i;
     if end >= 1 && next_word(toks, end - 1) == Some("pub") {
@@ -131,18 +158,11 @@ pub(super) fn attributes(toks: &[Token], i: usize) -> Vec<&[Token]> {
         }
         end = open - 1;
     }
-    while end >= 1 && is_punct(toks, end - 1, ']') && out.len() < MAX_ATTRIBUTES {
-        let mut level = 0usize;
-        let Some(open) = (end.saturating_sub(MAX_BACK)..end).rev().find(|&k| {
-            level += usize::from(is_punct(toks, k, ']'));
-            level -= usize::from(is_punct(toks, k, '['));
-            level == 0
-        }) else {
-            break;
-        };
-        if open == 0 || !is_punct(toks, open - 1, '#') {
-            break;
-        }
+    while end >= 1
+        && let Some(open) = squares.open(end - 1)
+        && open > 0
+        && is_punct(toks, open - 1, '#')
+    {
         out.push(&toks[open + 1..end - 1]);
         end = open - 1;
     }
@@ -268,7 +288,7 @@ pub(super) fn seen(toks: &[Token], i: usize) -> Seen {
 
 /// Từ ở `i` có mở đầu một đường dẫn phụ thuộc không; nếu có thì gốc của nó đã
 /// rõ chưa (`::a`, `crate::a`).
-pub(super) fn path_start(toks: &[Token], i: usize, word: &str) -> Option<bool> {
+pub(super) fn path_start(toks: &[Token], squares: &Squares, i: usize, word: &str) -> Option<bool> {
     let (first, _) = word.split_once("::")?;
     // `pub(in crate::a)` chỉ nói ai nhìn thấy.
     if i >= 2 && next_word(toks, i - 1) == Some("in") && is_punct(toks, i - 2, '(') {
@@ -286,26 +306,7 @@ pub(super) fn path_start(toks: &[Token], i: usize, word: &str) -> Option<bool> {
         return None;
     }
     let crate_like = first.starts_with(|c: char| c.is_lowercase() || c == '_');
-    (crate_like && !PRIMITIVES.contains(&first) && !(TOOLS.contains(&first) && in_attribute(toks, i))).then_some(false)
-}
-
-/// Token ở `i` nằm trong `#[…]`: `#[allow(clippy::x)]`. Ngoài đó thì `clippy::x` là đường dẫn.
-fn in_attribute(toks: &[Token], i: usize) -> bool {
-    const MAX_BACK: usize = 1024;
-    let mut level = 0usize;
-    for at in (i.saturating_sub(MAX_BACK)..i).rev() {
-        match toks[at].tok {
-            Tok::Punct(']') => level += 1,
-            Tok::Punct('[') if level > 0 => level -= 1,
-            Tok::Punct('[') => {
-                let at = if at > 0 && is_punct(toks, at - 1, '!') { at - 1 } else { at };
-                return at > 0 && is_punct(toks, at - 1, '#');
-            }
-            Tok::Punct('{' | '}' | ';') => return false,
-            _ => {}
-        }
-    }
-    false
+    (crate_like && !PRIMITIVES.contains(&first) && !(TOOLS.contains(&first) && squares.in_attribute(i))).then_some(false)
 }
 
 /// Token ở `at` có phải `>` đóng một kiểu, chứ không phải `->`, `=>`, hay dấu

@@ -25,7 +25,7 @@ pub fn file_fuel(toks: usize) -> usize {
 
 /// Cho cả repo; `libc` dùng 22 triệu. Hết thì mọi chữ trong lời gọi macro còn lại được báo
 /// là không chắc.
-pub const REPO_FUEL: usize = 50_000_000;
+pub const REPO_FUEL: usize = 200_000_000;
 /// Số bước tối thiểu của một lời gọi, kể cả phần đọc lại kết quả.
 const CALL_COST: usize = 16;
 /// Ngoặc lồng sâu hơn thế này thì không đọc.
