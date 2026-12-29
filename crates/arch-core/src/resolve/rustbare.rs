@@ -98,9 +98,9 @@ impl<'a> Shadows<'a> {
 
     /// Gộp các khoảng chồng nhau, để tra bằng tìm nhị phân.
     fn close(&mut self) {
+        self.at.values_mut().for_each(|all| all.sort_unstable());
         self.raw = self.at.clone();
         for all in self.at.values_mut() {
-            all.sort_unstable();
             let mut out: Vec<(usize, usize)> = Vec::new();
             for &(from, to) in all.iter() {
                 match out.last_mut() {
@@ -112,11 +112,12 @@ impl<'a> Shadows<'a> {
         }
     }
 
-    /// Có bị che bởi một tên đặt từ token `since` trở đi không.
-    fn hides_since(&self, b: &Bare, since: usize, steps: &mut usize) -> bool {
-        b.kind.spaces().iter().filter_map(|&space| self.raw.get(&(b.name, b.module, space))).any(|all| {
-            *steps = steps.saturating_sub(all.len());
-            *steps > 0 && all.iter().any(|(from, to)| *from >= since && *from <= b.at && b.at < *to)
+    /// Có bị che bởi một tên đặt sau token `since` không. Hết bước thì coi là có.
+    fn hides_since(&self, b: &Bare, spaces: &[Space], since: usize, steps: &mut usize) -> bool {
+        spaces.iter().filter_map(|&space| self.raw.get(&(b.name, b.module, space))).any(|all| {
+            let near = &all[all.partition_point(|r| r.0 <= since)..all.partition_point(|r| r.0 <= b.at)];
+            *steps = steps.saturating_sub(near.len());
+            *steps == 0 || near.iter().any(|r| b.at < r.1)
         })
     }
 
@@ -419,6 +420,21 @@ impl<'a> Code<'a> {
         None
     }
 
+    /// Tên trường của `struct`, hay biến thể của `enum`, khai ở `i`, sau các thuộc tính khác.
+    fn fields_after(&self, i: usize) -> HashSet<&'a str> {
+        let open = self.seek(i, MAX_PATTERN, |k| ['{', ';', ',', '}'].iter().any(|c| self.is(k, *c)));
+        let Some(open) = open.filter(|k| self.is(*k, '{')) else { return HashSet::new() };
+        let mut k = open + 1;
+        let mut out = HashSet::new();
+        while k < self.ends[open].min(self.toks.len()) && out.len() < MAX_PATTERN {
+            if self.colon(k + 1) {
+                out.extend(self.word(k));
+            }
+            k = self.ends[k].max(k) + 1;
+        }
+        out
+    }
+
     /// Chỗ hết thân của nhánh `match` bắt đầu ở `i`: khối `{ … }`, `if … { … }` thì không cần `,`.
     fn arm_end(&self, i: usize, close: usize) -> usize {
         // `'a: { … }`.
@@ -537,18 +553,14 @@ fn attribute<'a>(code: &Code<'a>, from: usize, to: usize, helper: bool, paramete
         // vì tên đó còn phải có thật ở gốc crate mới thành phụ thuộc.
         let options = of(OPTIONS) && !(parameter && of(&["from"]));
         let mut value = if options { 0 } else { end };
-        // `#[error("{}", name(.0))]`: sau chuỗi là các biểu thức. Tên trần ở `display` là trường.
-        let text = head + 2;
-        let formats = matches!(code.toks.get(text).map(|t| &t.tok), Some(Tok::Str(_))) && code.is(text + 1, ',');
-        if formats && of(&["error"]) {
-            value = end;
-        }
-        let calls = formats && of(&["display"]);
+        // Trường của `struct S { … }` hay biến thể ngay sau: `#[display("{}", name)]` nói tới nó.
+        let mut fields: Option<HashSet<&str>> = None;
+        let mut texts = (0, 0);
         let mut params = (0, 0);
         // Biến của closure, và chỗ hết closure đó.
         let mut own: HashSet<&str> = HashSet::new();
         let mut closed = 0;
-        for k in head + 1..end.min(head + MAX_PATTERN) {
+        for k in head..end.min(head + MAX_PATTERN) {
             if code.assigns(k) && k >= value {
                 value = code.expression(k + 1, end);
             }
@@ -561,23 +573,37 @@ fn attribute<'a>(code: &Code<'a>, from: usize, to: usize, helper: bool, paramete
                 own.extend(code.pattern(k + 1, params.1).into_iter().map(|p| p.1));
             }
             let Some(w) = code.word(k).filter(|w| !own.contains(w)) else { continue };
+            if k == head && !matches!(w, "error" | "display") {
+                continue;
+            }
             if labels && code.word_before(k, 2) != Some("extends") {
                 continue;
             }
             let first = w.split("::").next().unwrap_or(w);
             let upper = first.starts_with(char::is_uppercase);
-            if w == "value_parser" && code.is(k + 1, '(') {
+            // `#[error("{}", name(.0))]`, `#[snafu(display("{}", name(id)))]`: sau chuỗi là biểu thức.
+            let text = matches!(code.toks.get(k + 2).map(|t| &t.tok), Some(Tok::Str(_))) && code.is(k + 3, ',');
+            if text && code.is(k + 1, '(') && matches!(w, "error" | "display") {
+                texts = (k + 2, code.ends[k + 1].min(end));
+                value = value.max(texts.1);
+                continue;
+            }
+            if matches!(w, "value_parser" | "custom" | "method" | "assert") && code.is(k + 1, '(') {
                 value = value.max(code.ends[k + 1].min(end));
                 continue;
             }
             // `make()`: tùy chọn của thuộc tính thì không viết ngoặc rỗng.
-            let call = code.is(k + 1, '(') && (calls || code.is(k + 2, ')'));
+            let call = code.is(k + 1, '(') && code.is(k + 2, ')');
             if w == first && code.is(k + 1, '!') && !code.is(k + 2, '=') {
                 out.push((k, w, Kind::Macro));
                 continue;
             }
             let named = (k < value || call) && w == first && !code.assigns(k + 1) && !code.is(k + 1, '!') && !code.colon(k + 1);
             if (upper && !code.assigns(k + 1) || named && !KEYWORDS.contains(&w)) && k >= params.1 && !code.before(k, 1, '.') && !code.before(k, 1, ':') {
+                let inside = texts.0 < k && k < texts.1 && !code.is(k + 1, '(');
+                if inside && fields.get_or_insert_with(|| code.fields_after(to + 1)).contains(first) {
+                    continue;
+                }
                 // Tham số của hàm ngay sau che được `x = user`, không che được `user()` hay `case(user)`.
                 let kind = match () {
                     _ if w != first => Kind::Type,
@@ -797,7 +823,7 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
                             name => name,
                         };
                         if let Some(name) = name {
-                            hidden.add(name, module, &[Type, Value, Space::Macro], (from, to));
+                            hidden.add(name, module, &[Type, Value, Space::Macro], (from + 1, to));
                         }
                     }
                 }
@@ -938,7 +964,8 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
                         names.types.insert((module, first));
                     }
                     Block::Module => {}
-                    _ => hidden.add(first, module, made, (from, to)),
+                    // Từ sau `{`: tham số của hàm thì tính từ chính `{`, tức là ở khối ngoài.
+                    _ => hidden.add(first, module, made, (from + 1, to)),
                 }
                 continue;
             }
@@ -988,21 +1015,24 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
             return false;
         }
         if hidden.hides(b.name, b.module, b.kind.spaces(), b.at) {
-            b.only = opened.last().map(|g| g.0).filter(|since| !hidden.hides_since(b, *since, &mut steps));
-            return b.only.is_some();
+            // Khối ngoài cùng có glob mà vẫn ở trong chỗ bị che.
+            let k = opened.partition_point(|g| hidden.hides_since(b, b.kind.spaces(), g.0, &mut steps));
+            b.only = opened.get(k).map(|g| g.0);
+            if b.only.is_none() {
+                return false;
+            }
         }
-        true
-    });
-    for b in &mut found {
         let (other, left) = match b.kind {
             Kind::Either => (Type, Kind::Untyped),
             Kind::Type => (Value, Kind::Unvalued),
-            _ => continue,
+            _ => return true,
         };
-        if hidden.hides(b.name, b.module, &[other], b.at) {
+        let covered = hidden.hides(b.name, b.module, &[other], b.at);
+        if covered && opened.last().is_none_or(|g| hidden.hides_since(b, &[other], g.0, &mut steps)) {
             b.kind = left;
         }
-    }
+        true
+    });
     names.all = found;
     names
 }
