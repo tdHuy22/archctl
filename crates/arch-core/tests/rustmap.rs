@@ -2371,6 +2371,12 @@ fn ten_tran_cac_cach_viet_kho() {
         ("k2", "#[uses(open)] fn f(open: u8) {}"),
         ("k3", "struct S {\n #[arg(open)] a: u8,\n #[serde(open)] b: u8,\n}"),
         ("k4", "#[error(\"{}\", open(.0))] struct S; // § net"),
+        ("k5", "#[display(\"{} {}\", open, 1)] struct S { open: u8 }"),
+        ("k6", "#[deco(a = |open| open, b = open())] pub struct J; // § net"),
+        ("k7", "fn a() { fn open(x: u8) {} { use crate::*; open(1) } } // § net lib"),
+        ("k8", "fn a() { let open = 1; { use crate::*; let open = 2; g(open); } g(open); }"),
+        ("k9", "fn a() { use crate::*; let open = 1; { use crate::*; g(open); } } // § net lib"),
+        ("m1", "fn f(#[from(open)] s: u8) {} // § net"),
         ("b7", "fn f() { { use crate::own::T; g::<T>(); } }"),
     ];
     let mods: String = cases.iter().map(|(name, _)| format!("mod {name}; ")).collect();

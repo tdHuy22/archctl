@@ -15,6 +15,9 @@ pub struct Bare<'a> {
     /// Module viết ở file mà nó đứng trong: chỉ số vào [`Names::modules`].
     pub module: usize,
     pub kind: Kind,
+    /// Tên này bị che ở khối ngoài, nhưng khối mở ở đây có `use …::*` của riêng nó: chỉ glob
+    /// từ khối đó trở vào mới cho được tên.
+    pub only: Option<usize>,
 }
 
 /// Cách viết cho biết tên đó là gì.
@@ -75,6 +78,8 @@ type Ranges = Vec<(usize, usize)>;
 struct Shadows<'a> {
     /// Theo tên, module và không gian tên.
     at: HashMap<(&'a str, usize, Space), Ranges>,
+    /// Như trên, trước khi gộp.
+    raw: HashMap<(&'a str, usize, Space), Ranges>,
     count: usize,
     /// Mã đối kháng lồng mẫu trong mẫu thì mỗi tên được đặt lại hàng nghìn lần.
     limit: usize,
@@ -93,6 +98,7 @@ impl<'a> Shadows<'a> {
 
     /// Gộp các khoảng chồng nhau, để tra bằng tìm nhị phân.
     fn close(&mut self) {
+        self.raw = self.at.clone();
         for all in self.at.values_mut() {
             all.sort_unstable();
             let mut out: Vec<(usize, usize)> = Vec::new();
@@ -104,6 +110,14 @@ impl<'a> Shadows<'a> {
             }
             *all = out;
         }
+    }
+
+    /// Có bị che bởi một tên đặt từ token `since` trở đi không.
+    fn hides_since(&self, b: &Bare, since: usize, steps: &mut usize) -> bool {
+        b.kind.spaces().iter().filter_map(|&space| self.raw.get(&(b.name, b.module, space))).any(|all| {
+            *steps = steps.saturating_sub(all.len());
+            *steps > 0 && all.iter().any(|(from, to)| *from >= since && *from <= b.at && b.at < *to)
+        })
     }
 
     fn hides(&self, name: &str, module: usize, spaces: &[Space], at: usize) -> bool {
@@ -132,9 +146,11 @@ const BUILTIN: &[&str] = &[
 
 /// Thuộc tính quen của các gói phổ biến: tên trần trong ngoặc là tùy chọn, không phải hàm.
 const OPTIONS: &[&str] = &[
-    "arg", "args", "async_trait", "backtrace", "builder", "clap", "command", "diagnostic", "display", "error", "from", "getset",
-    "group", "instrument", "pyclass", "pyfunction", "pymethods", "pyo3", "serde", "serde_as", "source", "sqlx", "structopt",
-    "strum", "tokio", "tracing", "value", "wasm_bindgen",
+    "arg", "args", "async_trait", "backtrace", "br", "brw", "builder", "bw", "clap", "command", "darling", "debug", "derivative",
+    "diagnostic", "diesel", "display", "educe", "error", "from", "garde", "getset", "graphql", "group", "instrument", "kube",
+    "napi", "num_enum", "path", "prost", "pyclass", "pyfunction", "pymethods", "pyo3", "rkyv", "schema", "schemars", "sea_orm", "serde",
+    "serde_as", "snafu", "source", "sqlx", "structopt", "strum", "tabled", "tokio", "tracing", "utoipa", "validate", "value",
+    "wasm_bindgen", "zeroize",
 ];
 
 /// `derive` của std: không kèm thuộc tính phụ nào ngoài `#[default]`.
@@ -357,6 +373,10 @@ impl<'a> Code<'a> {
         }
         let (mut at, close) = (k + 1, self.ends[k].min(self.toks.len()));
         while at < close {
+            // `#[case] user: User`.
+            while self.is(at, '#') && self.is(at + 1, '[') {
+                at = self.ends[at + 1] + 1;
+            }
             let Some(end) = self.seek(at, MAX_PATTERN, |k| k >= close || self.colon(k) || self.is(k, ',')) else { break };
             out.extend(self.pattern(at, end));
             // Kiểu có dấu phẩy trong `<…>`: phần sau dấu phẩy không có `:` nên không phải mẫu.
@@ -481,8 +501,9 @@ fn formatted(text: &str) -> Vec<&str> {
 /// Tên mà thuộc tính ở `from..to` dùng: macro trong `derive(…)` ở mọi độ sâu, và chính nó, trừ
 /// khi nó là thuộc tính phụ của một `derive` (`#[error("…")]`).
 ///
-/// Kèm các tên trong giá trị của tham số: `#[arg(default_value_t = PORT)]`.
-fn attribute<'a>(code: &Code<'a>, from: usize, to: usize, helper: bool) -> Vec<(usize, &'a str, Kind)> {
+/// `parameter`: nó đứng trước tham số của một hàm. Kèm các tên trong giá trị của tham số:
+/// `#[arg(default_value_t = PORT)]`.
+fn attribute<'a>(code: &Code<'a>, from: usize, to: usize, helper: bool, parameter: bool) -> Vec<(usize, &'a str, Kind)> {
     let mut out = Vec::new();
     // Phần sau điều kiện của `cfg_attr(x, a, b)` cũng là thuộc tính.
     let mut heads = vec![from];
@@ -514,21 +535,29 @@ fn attribute<'a>(code: &Code<'a>, from: usize, to: usize, helper: bool) -> Vec<(
         let labels = of(&["wasm_bindgen"]);
         // `#[arg(long)]` là tùy chọn. Thuộc tính lạ thì không biết: `#[x(open)]` cứ tính là tên,
         // vì tên đó còn phải có thật ở gốc crate mới thành phụ thuộc.
-        let options = of(OPTIONS);
+        let options = of(OPTIONS) && !(parameter && of(&["from"]));
         let mut value = if options { 0 } else { end };
-        // `#[error("{}", name(.0))]`: sau chuỗi là các biểu thức.
+        // `#[error("{}", name(.0))]`: sau chuỗi là các biểu thức. Tên trần ở `display` là trường.
         let text = head + 2;
-        if of(&["error", "display"]) && matches!(code.toks.get(text).map(|t| &t.tok), Some(Tok::Str(_))) && code.is(text + 1, ',') {
+        let formats = matches!(code.toks.get(text).map(|t| &t.tok), Some(Tok::Str(_))) && code.is(text + 1, ',');
+        if formats && of(&["error"]) {
             value = end;
         }
+        let calls = formats && of(&["display"]);
         let mut params = (0, 0);
+        // Biến của closure, và chỗ hết closure đó.
         let mut own: HashSet<&str> = HashSet::new();
+        let mut closed = 0;
         for k in head + 1..end.min(head + MAX_PATTERN) {
             if code.assigns(k) && k >= value {
                 value = code.expression(k + 1, end);
             }
+            if k >= closed {
+                own.clear();
+            }
             if code.is(k, '|') && k >= params.1 && code.closure(k) {
                 params = (k, code.seek(k + 1, MAX_PATTERN, |k| k >= end || code.is(k, '|')).unwrap_or(end));
+                closed = closed.max(code.expression(params.1 + 1, end));
                 own.extend(code.pattern(k + 1, params.1).into_iter().map(|p| p.1));
             }
             let Some(w) = code.word(k).filter(|w| !own.contains(w)) else { continue };
@@ -542,7 +571,7 @@ fn attribute<'a>(code: &Code<'a>, from: usize, to: usize, helper: bool) -> Vec<(
                 continue;
             }
             // `make()`: tùy chọn của thuộc tính thì không viết ngoặc rỗng.
-            let call = code.is(k + 1, '(') && code.is(k + 2, ')');
+            let call = code.is(k + 1, '(') && (calls || code.is(k + 2, ')'));
             if w == first && code.is(k + 1, '!') && !code.is(k + 2, '=') {
                 out.push((k, w, Kind::Macro));
                 continue;
@@ -603,6 +632,8 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
     // `[` đang mở mà đã qua dấu `;`: `[u8; N]`.
     let mut sized: HashSet<usize> = HashSet::new();
     let mut fuel = MACRO_FUEL;
+    // Khối trong thân hàm có `use …::*`.
+    let mut globbed: Vec<(usize, usize)> = Vec::new();
     let mut skip = 0;
     for i in 0..toks.len() {
         while blocks.last().is_some_and(|b| i >= b.1) && blocks.len() > 1 {
@@ -638,8 +669,8 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
             }
             attributes.1 = code.ends[open] + 1;
             let helper = matches!(block, Block::Enum | Block::Fields) || i < head.0 || after && inner.len() > 1;
-            for (at, name, kind) in attribute(&code, open + 1, code.ends[open], helper) {
-                found.push(Bare { at, name, line: toks[at].line, module, kind });
+            for (at, name, kind) in attribute(&code, open + 1, code.ends[open], helper, i < head.0) {
+                found.push(Bare { at, name, line: toks[at].line, module, kind, only: None });
             }
             skip = code.ends[open] + 1;
             continue;
@@ -651,7 +682,7 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
             let call = if code.before(group.0, 1, '!') { code.word_before(group.0, 2) } else { None };
             if call.is_some_and(|call| code.format_at(call, group.0, i)) {
                 for name in formatted(text) {
-                    found.push(Bare { at: i, name, line: toks[i].line, module, kind: Kind::Value });
+                    found.push(Bare { at: i, name, line: toks[i].line, module, kind: Kind::Value, only: None });
                 }
             }
             continue;
@@ -755,6 +786,9 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
                 let end = (i..toks.len()).find(|&k| code.is(k, ';')).unwrap_or(toks.len());
                 if block != Block::Module {
                     names.blocks.insert(i, (from, to));
+                    if (i..end).any(|k| code.is(k, '*')) {
+                        globbed.push((from, to));
+                    }
                     for k in (i + 1..end).filter(|&k| [',', '}', ';'].iter().any(|c| code.is(k + 1, *c))) {
                         let name = code.word(k).and_then(|w| w.rsplit("::").next());
                         // `a::b::{self}` đặt tên `b`.
@@ -935,10 +969,30 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
             }
             _ => Kind::Either,
         };
-        found.push(Bare { at: i, name: first, line: toks[i].line, module, kind });
+        found.push(Bare { at: i, name: first, line: toks[i].line, module, kind, only: None });
     }
     hidden.close();
-    found.retain(|b| !binders.contains(&b.at) && !hidden.hides(b.name, b.module, b.kind.spaces(), b.at));
+    globbed.sort_unstable();
+    let mut steps = MACRO_FUEL;
+    let mut opened: Vec<(usize, usize)> = Vec::new();
+    let mut next = globbed.iter().peekable();
+    found.sort_by_key(|b| b.at);
+    found.retain_mut(|b| {
+        while let Some(&block) = next.next_if(|g| g.0 <= b.at) {
+            opened.push(block);
+        }
+        while opened.last().is_some_and(|g| g.1 <= b.at) {
+            opened.pop();
+        }
+        if binders.contains(&b.at) {
+            return false;
+        }
+        if hidden.hides(b.name, b.module, b.kind.spaces(), b.at) {
+            b.only = opened.last().map(|g| g.0).filter(|since| !hidden.hides_since(b, *since, &mut steps));
+            return b.only.is_some();
+        }
+        true
+    });
     for b in &mut found {
         let (other, left) = match b.kind {
             Kind::Either => (Type, Kind::Untyped),

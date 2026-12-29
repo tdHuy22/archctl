@@ -2355,17 +2355,18 @@ impl Map<'_> {
         }
         // Khối nằm trong một khối đã có đúng câu glob đó thì khối ngoài đã xét cả rồi.
         globs.sort_by_key(|g| g.3);
+        let inner: HashSet<usize> = names.all.iter().filter_map(|b| b.only).collect();
         let mut reach: HashMap<(&Vec<String>, &UsePath, Cond), usize> = HashMap::new();
         globs.retain(|&(at, glob, cond, block)| {
             let Some((open, close)) = block else { return true };
             let end = reach.entry((&*source.scopes[at].inline, glob, cond)).or_default();
-            let new = open >= *end;
+            let new = open >= *end || inner.contains(&open);
             *end = close.max(*end);
             new
         });
         let mut by_module: HashMap<&Vec<String>, Vec<&Bare>> = HashMap::new();
         let mut first = HashSet::new();
-        for b in &names.all {
+        for b in names.all.iter().filter(|b| b.only.is_none()) {
             let inside = &*names.modules[b.module];
             if first.insert((inside, b.name, b.kind, source.cond_at(b.at))) {
                 by_module.entry(inside).or_default().push(b);
@@ -2399,8 +2400,9 @@ impl Map<'_> {
                 }
                 None => by_module.get(inline).cloned().unwrap_or_default(),
             };
-            if block.is_some() {
+            if let Some((open, _)) = block {
                 let mut first = HashSet::new();
+                here.retain(|b| b.only.is_none_or(|only| only <= open));
                 here.retain(|b| first.insert((b.name, b.kind, source.cond_at(b.at))));
             }
             left = left.saturating_sub(here.len() * from.len());
@@ -2408,7 +2410,7 @@ impl Map<'_> {
                 self.s.cut = true;
                 return;
             }
-            for &Bare { at, name, line, module, kind } in here {
+            for &Bare { at, name, line, module, kind, .. } in here {
                 let site = source.cond_at(at);
                 let mut ways = Vec::new();
                 for &(m, t, cond) in &from {
