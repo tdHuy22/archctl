@@ -16,7 +16,7 @@ use crate::scan::lexer::{Tok, Token};
 use crate::scan::rustcfg::{ALWAYS, Cond, Conds, NEVER};
 use crate::base::read_in;
 use crate::scan::rustitems::{MAX_SAME, self, Call, Code, Decl, MAX_ARGS, PathRef, RustFile, Seen, Space, UsePath, What, Written};
-use crate::scan::rustmacro::group_end;
+use crate::scan::rustmacro::{self, group_end};
 use crate::scan::{MACRO_FUEL, MacroDef, join_paths, macro_fuel, mentions, names_test, rust_tokens};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -1559,7 +1559,7 @@ impl Map<'_> {
                         let free = if matches!(b.to, To::Item(_, true)) { values } else { types };
                         let cond = self.s.conds.and(whole, free);
                         self.merge(out, Binding { to: b.to.clone(), cond, seen_by, glob: true, guess, unless: unless.clone(), late });
-                        if ask.late && unless.is_none() && !matches!(b.to, To::Item(..)) && !b.to.is_vague() {
+                        if ask.late && unless.is_none() && !matches!(b.to, To::Item(_, true)) && !b.to.is_vague() {
                             let cond = self.s.conds.and(whole, used);
                             if cond != NEVER {
                                 // Ô mà điều kiện hỏi tới phải có, dù câu hỏi là từ ngoài `m`.
@@ -2304,7 +2304,23 @@ impl Map<'_> {
             return;
         }
         let code = self.tokens_of(file);
-        let names = bare_names(&code.toks);
+        let mut binds: HashMap<String, Vec<(usize, bool)>> = HashMap::new();
+        if let Some(&m) = modules.first() {
+            let called = |w: &[Token]| matches!(&w[1].tok, Tok::Punct('!')) && matches!(&w[2].tok, Tok::Punct('(' | '[' | '{'));
+            let mut asked = HashSet::new();
+            for w in code.toks.windows(3).filter(|w| called(w)) {
+                if let Tok::Word(name) = &w[0].tok
+                    && !rustmacro::is_plain(name)
+                    && asked.insert(name)
+                {
+                    let found: Vec<_> = self.macro_defs(m, name).iter().flat_map(|d| d.def.binds.clone()).collect();
+                    if !found.is_empty() {
+                        binds.insert(name.clone(), found);
+                    }
+                }
+            }
+        }
+        let names = bare_names(&code.toks, &binds);
         let mut met = HashSet::new();
         for r in source.refs.iter().filter(|r| r.written == Written::Glob) {
             let block = names.blocks.get(&r.at).copied();
@@ -2363,7 +2379,7 @@ impl Map<'_> {
                 self.s.cut = true;
                 return;
             }
-            for &Bare { at, name, line, kind, .. } in here {
+            for &Bare { at, name, line, module, kind } in here {
                 let site = source.cond_at(at);
                 let mut ways = Vec::new();
                 for &(m, t, cond) in &from {
@@ -2372,10 +2388,9 @@ impl Map<'_> {
                     if found.is_empty() {
                         continue;
                     }
-                    // Tên khai hay nhập đích danh ở module này che tên từ glob của nó.
                     let place = self.when(m, site);
                     // Mã ở nhánh không bao giờ có vẫn được báo.
-                    let mut free = if place == NEVER { cond } else { self.s.conds.and(cond, place) };
+                    let here = if place == NEVER { cond } else { self.s.conds.and(cond, place) };
                     if kind == Kind::Macro && block.is_none() {
                         let Module { scope, ref source, .. } = self.s.modules[inside];
                         let source = Rc::clone(source);
@@ -2383,20 +2398,29 @@ impl Map<'_> {
                             continue;
                         }
                     }
-                    if block.is_none() && self.declares(inside, name) {
-                        for own in self.bindings(inside, name, false, OUTSIDE).iter().filter(|b| !b.glob && !b.to.is_vague()) {
-                            let covers = match kind {
-                                Kind::Type => !matches!(own.to, To::Item(_, true)),
-                                Kind::Value | Kind::Either => !matches!(own.to, To::Module(_)),
-                                Kind::Macro | Kind::Attribute => matches!(own.to, To::Crate(..) | To::Unsure(_)),
+                    // Tên khai hay nhập đích danh ở module này che tên từ glob của nó: hàm che
+                    // hàm, kiểu che kiểu.
+                    let own = match block.is_none() && self.declares(inside, name) {
+                        true => self.bindings(inside, name, false, OUTSIDE),
+                        false => Vec::new(),
+                    };
+                    for way in &mut found {
+                        let mut free = here;
+                        let value = |to: &To| matches!(to, To::Item(_, true));
+                        for own in own.iter().filter(|b| !b.glob && !b.to.is_vague()) {
+                            let covers = match own.to {
+                                To::Crate(..) | To::Unsure(_) => true,
+                                _ if matches!(kind, Kind::Macro | Kind::Attribute) => false,
+                                To::Module(_) => !value(&way.to) && kind != Kind::Value,
+                                // `struct T;` là cả kiểu lẫn giá trị, `struct T { … }` thì không.
+                                To::Item(_, false) => !(value(&way.to) && names.types.contains(&(module, name))),
+                                _ => value(&way.to) || kind == Kind::Value,
                             };
                             if covers {
                                 let rest = self.s.conds.not(own.cond);
                                 free = self.s.conds.and(free, rest);
                             }
                         }
-                    }
-                    for way in &mut found {
                         way.cond = self.s.conds.and(way.cond, free);
                     }
                     ways.extend(found.into_iter().filter(|w| w.cond != NEVER));
@@ -2442,6 +2466,18 @@ impl Map<'_> {
             if fits && sure && !b.to.is_vague() && self.sees(inside, b.seen_by) {
                 out.push(Way::sure(b.to, b.cond));
             }
+        }
+        // Gốc crate đưa lại cả `struct stat` lẫn `fn stat`: chỗ viết cho biết là cái nào.
+        let value = |w: &Way| matches!(w.to, To::Item(_, true));
+        let wants = match kind {
+            Kind::Type => Some(false),
+            Kind::Value => Some(true),
+            _ => None,
+        };
+        if kind == Kind::Untyped {
+            out.retain(value);
+        } else if let Some(wants) = wants.filter(|wants| out.iter().any(|w| value(w) == *wants)) {
+            out.retain(|w| value(w) == wants || !matches!(w.to, To::Item(..)));
         }
         out
     }

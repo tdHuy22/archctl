@@ -672,10 +672,6 @@ cảnh báo: mọi import tuyệt đối thành gói bên thứ ba.
   tên, nhiều nhánh để lần hết)`, và phụ thuộc của file đó có thể thiếu. 87 gói thật không
   gói nào chạm trần này. Hết trần 200 triệu bước của cả repo thì `check` cả repo in `⚠` ở
   nơi mà `check <file>` còn báo được đích.
-- **Rust: tên trần sau `use crate::*` có một chỗ báo thừa.** Biến do macro của chính file đặt
-  ra (`k!(close); f(close)`) mà gốc crate cũng đưa lại tên `close`. Sót: gốc crate vừa `pub use a::K` (hàm)
-  vừa `pub use b::*` có kiểu `K` thì `x: K` chỉ ra `a`; file
-  tự khai hàm `T` thì kiểu `T` tới từ glob không được tính.
 - **Rust: hai glob cùng đưa vào một tên thì tính cả hai.** `use a::*; use b::*;` mà cả hai
   có `redis`: rustc coi là mơ hồ hay chọn theo luật che nhau, archctl báo cả hai đích.
 - **Rust: `#[path = "…"]`** tuyệt đối hay ra ngoài repo thì dừng ở file khai nó.

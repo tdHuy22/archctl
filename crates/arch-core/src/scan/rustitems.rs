@@ -622,7 +622,10 @@ impl Reader<'_> {
             if self.out.turns.last().map_or(ALWAYS, |t| t.1) != now {
                 self.out.turns.push((i, now));
             }
+            // `fn f<const N: usize>`: tham số, không phải hằng của module.
+            let parameter = word == "const" && i > 0 && (is_punct(toks, i - 1, '<') || is_punct(toks, i - 1, ','));
             if let Some(name) = item_name(toks, i, word)
+                && !parameter
                 && self.home().0.is_some()
             {
                 let start = before_qualifiers(toks, i);

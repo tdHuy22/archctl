@@ -43,6 +43,8 @@ pub struct MacroDef {
     pub relative: bool,
     /// Đường dẫn viết ngay trước một tham số: `$crate::api` của `$crate::api::$n::f()`.
     pub prefixes: Vec<String>,
+    /// Tham số thứ mấy được thân dùng làm tên biến (`let $n = …`); `true`: từ đó trở đi.
+    pub binds: Vec<(usize, bool)>,
 }
 
 #[derive(Debug, Clone)]
@@ -121,7 +123,8 @@ fn definition(toks: &[Token]) -> Option<MacroDef> {
     let relative = rules.iter().any(|(_, body)| relative(body));
     let mut prefixes = Vec::new();
     rules.iter().for_each(|(_, body)| self::prefixes(body, &mut prefixes));
-    Some(MacroDef { rules, glues, relative, prefixes })
+    let binds = rules.iter().flat_map(|(matcher, body)| binds(matcher, body)).collect();
+    Some(MacroDef { rules, glues, relative, prefixes, binds })
 }
 
 fn closing(open: char) -> Option<char> {
@@ -240,6 +243,33 @@ fn glues(nodes: &[Node], opaque: &HashSet<&str>) -> bool {
             any && (r.separator.contains(&Tok::Punct(':')) || is_punct(nodes.get(i + 1), ':')) || glues(&r.inner, opaque)
         }
     })
+}
+
+/// Xem [`MacroDef::binds`]. `let` trong một khối của thân thì chỗ gọi không thấy biến đó.
+fn binds(matcher: &[Node], body: &[Node]) -> Vec<(usize, bool)> {
+    fn lets<'a>(nodes: &'a [Node], out: &mut Vec<&'a str>) {
+        let word = |i: usize, w: &str| matches!(nodes.get(i), Some(Node::Token(t)) if t.tok == Tok::Word(w.into()));
+        for (i, node) in nodes.iter().enumerate() {
+            match node {
+                Node::Var(name, _) if i >= 1 && (word(i - 1, "let") || i >= 2 && word(i - 1, "mut") && word(i - 2, "let")) => out.push(name),
+                Node::Repeat(r) => lets(&r.inner, out),
+                _ => {}
+            }
+        }
+    }
+    let mut bound = Vec::new();
+    lets(body, &mut bound);
+    let mut out = Vec::new();
+    let mut at = 0;
+    for node in matcher.iter().filter(|_| !bound.is_empty()) {
+        match node {
+            Node::Var(name, _) if bound.contains(&name.as_str()) => out.push((at, false)),
+            Node::Repeat(r) if r.variables.iter().any(|v| bound.contains(&v.as_str())) => out.push((at, true)),
+            Node::Token(t) if t.tok == Tok::Punct(',') => at += 1,
+            _ => {}
+        }
+    }
+    out
 }
 
 fn relative(nodes: &[Node]) -> bool {
