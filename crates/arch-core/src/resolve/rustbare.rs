@@ -384,8 +384,21 @@ impl<'a> Code<'a> {
     /// `=` ở `i` là của `if let`, `while let`: `{` sau vế phải mở thân của nó.
     fn tests(&self, i: usize) -> bool {
         const MAX_BACK: usize = 64;
-        let start = (i.saturating_sub(MAX_BACK)..i).rev().take_while(|k| !self.is(*k, ';')).find(|k| self.word(*k) == Some("let"));
-        start.is_some_and(|k| matches!(self.word_before(k, 1), Some("if" | "while")) || self.before(k, 1, '&') || self.before(k, 1, '|'))
+        let mut group = 0usize;
+        for k in (i.saturating_sub(MAX_BACK)..i).rev() {
+            match self.toks[k].tok {
+                Tok::Punct(')' | ']' | '}') => group += 1,
+                // `if let Some(r) = o { c = Conn { r } }`: `let` đó ở ngoài khối này.
+                Tok::Punct('(' | '[' | '{') if group == 0 => return false,
+                Tok::Punct('(' | '[' | '{') => group -= 1,
+                Tok::Punct(';') if group == 0 => return false,
+                _ if group == 0 && self.word(k) == Some("let") => {
+                    return matches!(self.word_before(k, 1), Some("if" | "while")) || self.before(k, 1, '&') || self.before(k, 1, '|');
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     /// `|` ở `i` đóng danh sách tham số của một closure: `|r| Conn { r }`.

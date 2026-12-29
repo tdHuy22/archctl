@@ -431,39 +431,52 @@ fn closes_type(toks: &[Token], at: usize) -> bool {
     if !is_punct(toks, at, '>') || arrow(at) {
         return false;
     }
+    // Token này kết thúc một biểu thức, không phải `mut` trong `&mut &&T`.
+    let ends_value = |i: usize| match &toks[i].tok {
+        Tok::Word(w) => !matches!(w.as_str(), "mut" | "const" | "dyn" | "as" | "impl" | "return" | "in" | "if" | "while" | "match" | "else" | "for"),
+        Tok::Punct(c) => matches!(c, ')' | ']'),
+        Tok::Quote(q) => q.len() > 1 && q.ends_with('\''),
+        _ => true,
+    };
     let joins = |i: usize| {
-        let after = i > 0 && (matches!(toks[i - 1].tok, Tok::Word(_)) || is_punct(toks, i - 1, ')'));
-        is_punct(toks, i, '|') && is_punct(toks, i + 1, '|') || after && is_punct(toks, i, '&') && is_punct(toks, i + 1, '&')
+        is_punct(toks, i, '|') && is_punct(toks, i + 1, '|')
+            || is_punct(toks, i, '&') && is_punct(toks, i + 1, '&') && i > 0 && ends_value(i - 1)
+    };
+    // `a < 10`: tên viết thường hay một giá trị đứng ngay trước, không phải `Vec<T>`, `$t<T>`.
+    let compares = |i: usize| match i.checked_sub(1).map(|k| &toks[k].tok) {
+        Some(Tok::Word(w)) => {
+            let name = w.rsplit("::").next().unwrap_or(w);
+            ends_value(i - 1) && !name.starts_with(char::is_uppercase) && !(i > 1 && is_punct(toks, i - 2, '$'))
+        }
+        Some(_) => ends_value(i - 1),
+        None => false,
     };
     let mut level = 0usize;
-    let mut brackets = 0usize;
+    // Ruột của `[…]`, `{…}` thì bỏ qua.
+    let mut inner = 0usize;
     let mut parens = 0usize;
     for i in (at.saturating_sub(MAX_BACK)..=at).rev() {
-        if is_punct(toks, i, ']') {
-            brackets += 1;
-        } else if is_punct(toks, i, '[') {
-            brackets = brackets.saturating_sub(1);
-        } else if brackets == 0 && is_punct(toks, i, ';') {
+        match toks[i].tok {
+            Tok::Punct(']' | '}') => inner += 1,
+            Tok::Punct('[' | '{') if inner == 0 => return false,
+            Tok::Punct('[' | '{') => inner -= 1,
+            _ if inner > 0 => {}
             // Hết câu mà không có `<`: `x > ::b::C` là phép so sánh.
-            return false;
-        } else if brackets == 0 && is_punct(toks, i, ')') {
-            parens += 1;
-        } else if brackets == 0 && is_punct(toks, i, '(') {
+            Tok::Punct(';') => return false,
+            Tok::Punct(')') => parens += 1,
             // `x < y; f(a > ::b::C)`: `<` nằm ngoài ngoặc này.
-            if parens == 0 {
-                return false;
-            }
-            parens -= 1;
-        } else if brackets == 0 && parens == 0 && joins(i) {
+            Tok::Punct('(') if parens == 0 => return false,
+            Tok::Punct('(') => parens -= 1,
             // `a < b && c > ::d::E`: hai phép so.
-            return false;
-        } else if is_punct(toks, i, '>') && !arrow(i) {
-            level += 1;
-        } else if is_punct(toks, i, '<') {
-            level -= 1;
-            if level == 0 {
-                return !(i > 0 && matches!(next_word(toks, i - 1), Some("impl" | "for")));
+            _ if parens == 0 && joins(i) => return false,
+            Tok::Punct('>') if !arrow(i) => level += 1,
+            Tok::Punct('<') => {
+                level = level.saturating_sub(1);
+                if level == 0 {
+                    return !compares(i) && !(i > 0 && matches!(next_word(toks, i - 1), Some("impl" | "for")));
+                }
             }
+            _ => {}
         }
     }
     at > MAX_BACK
