@@ -452,6 +452,7 @@ fn closes_type(toks: &[Token], at: usize) -> bool {
     let ends_value = |i: usize| match &toks[i].tok {
         Tok::Word(w) => !matches!(w.as_str(), "mut" | "const" | "dyn" | "as" | "impl" | "return" | "break" | "yield" | "move" | "where" | "in" | "if" | "while" | "match" | "else" | "for" | "unsafe"),
         Tok::Punct(')' | '?') => true,
+        Tok::Punct(c) if c.is_ascii_digit() => true,
         // `#[allow(x)] <T as Q>::f()`.
         Tok::Punct(']') => !attribute_ends(toks, i),
         Tok::Punct(_) => false,
@@ -462,13 +463,21 @@ fn closes_type(toks: &[Token], at: usize) -> bool {
         is_punct(toks, i, '|') && is_punct(toks, i + 1, '|')
             || is_punct(toks, i, '&') && is_punct(toks, i + 1, '&') && i > 0 && ends_value(i - 1)
     };
+    // `N < 16`, `$a < 10, …`: mỗi chữ số là một dấu. `T<1>` thì sau số là `>`.
+    let number_after = |i: usize| {
+        let digits = toks[i + 1..].iter().take_while(|t| matches!(t.tok, Tok::Punct(c) if c.is_ascii_digit())).count();
+        digits > 0 && !is_punct(toks, i + 1 + digits, '>')
+    };
     // `a < 10`: tên viết thường hay một giá trị đứng ngay trước, không phải `Vec<T>`, `$t<T>`.
     let compares = |i: usize| match i.checked_sub(1).map(|k| &toks[k].tok) {
         Some(Tok::Word(w)) => {
             let name = w.rsplit("::").next().unwrap_or(w);
+            let quoted = w.starts_with('$') || i > 1 && (is_punct(toks, i - 2, '$') || is_punct(toks, i - 2, '#'));
+            let capital = name.starts_with(char::is_uppercase);
             // `LIMIT < a`; `T<u8>` thì là kiểu.
-            let constant = name.len() > 1 && !name.contains(char::is_lowercase);
-            ends_value(i - 1) && (!name.starts_with(char::is_uppercase) || constant) && !w.starts_with('$') && !(i > 1 && (is_punct(toks, i - 2, '$') || is_punct(toks, i - 2, '#')))
+            let constant = !name.contains(char::is_lowercase);
+            let sure = !quoted && (!capital || constant && name.len() > 1);
+            ends_value(i - 1) && (sure || (quoted || constant) && number_after(i))
         }
         Some(_) => ends_value(i - 1),
         None => false,
@@ -476,24 +485,18 @@ fn closes_type(toks: &[Token], at: usize) -> bool {
     let mut level = 0usize;
     // Ruột của `[…]`, `{…}` thì bỏ qua.
     let mut inner = 0usize;
-    // Trong khối đang bỏ qua có `;` ở ngay tầng ngoài của nó: đó là thân của một câu.
-    let mut statement = false;
     let mut parens = 0usize;
     for i in (at.saturating_sub(MAX_BACK)..=at).rev() {
         match toks[i].tok {
-            Tok::Punct(']' | '}') => {
-                statement &= inner > 0;
-                inner += 1;
-            }
+            Tok::Punct(']' | '}') => inner += 1,
             Tok::Punct('[' | '{') if inner == 0 => return false,
             Tok::Punct(open @ ('[' | '{')) => {
                 inner -= 1;
-                // `if LIMIT < a { return; } c > ::d::f()`; `Foo<{ N }>` thì khối đứng sau `<`, `,`.
-                if inner == 0 && open == '{' && statement && i > 0 && ends_value(i - 1) {
+                // Một khối sau một giá trị là thân của câu: `if N < a { return } c > ::d::f()`; `Foo<{ N }>` thì khối đứng sau `<`, `,`.
+                if inner == 0 && open == '{' && i > 0 && ends_value(i - 1) {
                     return false;
                 }
             }
-            Tok::Punct(';') if inner == 1 => statement = true,
             _ if inner > 0 => {}
             // Hết câu mà không có `<`: `x > ::b::C` là phép so sánh.
             Tok::Punct(';') => return false,

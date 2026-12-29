@@ -12,7 +12,7 @@ Cập nhật 2026-12-29. `origin/main` có phần Rust theo bản đồ crate (g
 Mục tiêu đang làm (bạn đặt 28/12/2026): vá hết giới hạn của phần Rust, và nghĩ cách cắt 80% mã mà chính xác, nhanh hơn.
 
 1. **CI trên `main` (`904d17b`, lần chạy 52501776689):** xem kết quả; lần trước (`c6d0edf`) xanh cả 5 job.
-2. **Nhánh `feat/rust-crate-map-9rf24s`:** đã gộp vào `main` tới `904d17b` (29/12/2026). Còn một commit sửa ba ca hiếm của phép so `a < b … c > ::d::e()`, chưa gộp: hỏi trước.
+2. **Nhánh `feat/rust-crate-map-9rf24s`:** đã gộp vào `main` tới `904d17b` (29/12/2026). Còn một commit sửa các ca hiếm của phép so `a < b … c > ::d::e()`, chưa gộp: hỏi trước.
 3. **Phương án cắt mã:** [.agent/plan/cut-codebase.md](.agent/plan/cut-codebase.md), đã có số đo; bản thử ở nhánh `proto/core-only`, không để gộp. Bỏ tính năng nào là bạn quyết.
 4. **Cài bản mới:** `archctl` trong `PATH` còn là bản 21/12 (`290b58b`), nên hook để lọt `crate::b::g()`. Chờ bạn bảo.
 5. **Phát hành:** v0.1.2 là Latest và chưa có bản vá nào từ 26/12. Chờ bạn bảo.
@@ -34,7 +34,7 @@ Mục tiêu đang làm (bạn đặt 28/12/2026): vá hết giới hạn của p
   - Component `Deploy` (`crates/arch-core/src/deploy/`) và `check/deployed.rs`. `.arch/system.arch` thêm component này và luật cấm phần đọc mã gọi vào nó; không nới luật nào. Dò tên máy chỉ chạy ở component có `service`. Không giảm số dòng, không đổi tốc độ đo được.
   - Rust: chạm trần thì in `⚠`; module đưa cho macro quá dài; tên trần sau `use crate::*` (`T::new()` với `pub use net::T;` ở `lib.rs`); `pub use a::f` che hàm cùng tên từ glob; ca treo 42 giây còn 1,3 giây. `.arch/baseline` tha cả tên bên trong đường dẫn đã tha, nên nâng bản ít phải ghi lại hơn.
   - Tên trần sau glob đọc ở `resolve/rustbare.rs`: kiểu, hằng, hàm (cả `map(open)`), macro, `derive`, `"{LIMIT}"`.
-  - Soát ngữ cảnh mới hai mươi mốt lượt; mọi lỗi xác nhận được đều đã sửa kèm test. Chỗ sót đáng kể nhất mà chúng ra: `mod tests { use super::*; }` không thấy tên mà file có từ `use crate::*`. File sinh bằng máy có hàng nghìn `mod` cùng glob không còn chậm (8.000 `mod`: 7,4 xuống 0,3 giây).
+  - Soát ngữ cảnh mới hai mươi hai lượt; mọi lỗi xác nhận được đều đã sửa kèm test. Chỗ sót đáng kể nhất mà chúng ra: `mod tests { use super::*; }` không thấy tên mà file có từ `use crate::*`. File sinh bằng máy có hàng nghìn `mod` cùng glob không còn chậm (8.000 `mod`: 7,4 xuống 0,3 giây).
   - `bench/oracle.py`: đường dẫn `crate::*::T` chỉ được đối chiếu là câu glob có thật, vì `syn` không phân giải tên; đích của nó kiểm bằng `rustc` trên mã sinh ngẫu nhiên.
   - Đo: 1.109 test; `syn` 51.094 import, 0 lệch; `check <file>` khớp cả repo ở 742 file; tên trần sau glob so với `rustc`: 617 gói, 1.046 đích, sót 0, thừa 0. Giờ CPU 87 gói: `main` 7,8 giây, bản này 9,7 (`libc` 2,7 lên 4,5); `check <file>` nhanh hơn `main` khoảng 10–15%.
 

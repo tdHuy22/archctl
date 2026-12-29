@@ -2467,6 +2467,8 @@ fn ten_tran_cac_cach_viet_kho() {
         ("t16", "fn f(a: u8, c: usize) { g(a < 10, c > ::core::mem::size_of::<u8>()); } // § @core\nfn g() { <Foo<&'static mut &&'static u8> as As>::Out::new(); Foo::<{ A || B }>::Out::new(); }"),
         ("t17", "const LIM: usize = 1;\nfn f(a: usize, c: usize) -> bool { if LIM < a { return false; } c > ::core::mem::size_of::<u8>() } // § @core"),
         ("t19", "fn f(a: usize, c: usize) { g(LIM < a, c > ::core::mem::size_of::<u8>()); } // § @core"),
+        ("t20", "fn f<const N: usize>() -> bool { if N < 16 { g(); } N > ::core::mem::size_of::<u8>() } // § @core\nfn h() { <Foo<{ 1 }> as As>::Out::new(); }"),
+        ("t21", "macro_rules! k { ($a:ident, $c:ident) => {{ $a < 10 && $c > ::core::mem::size_of::<u8>() }} } // § @core\nfn h(a: usize, c: usize) { k!(a, c); }"),
         ("t18", "fn f() { #[allow(unused)] <Foo<u8> as As>::Out::new(); loop { break <Foo<u8> as As>::Out::new() } }"),
         ("n3", "#[display(\"{}\", open)] fn f() { let open: u8 = 1; } // § net"),
         ("b7", "fn f() { { use crate::own::T; g::<T>(); } }"),
