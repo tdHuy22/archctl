@@ -343,9 +343,33 @@ impl<'a> Code<'a> {
         false
     }
 
-    /// `<` ở `i` mở một `<T as Trait>::…`; không phải phép so `a < b as u8`.
-    fn qualifies(&self, i: usize) -> bool {
-        self.is(i, '<') && self.is(self.angles(i) + 1, ':')
+    /// Tên ở `i` là kiểu trong `<T as Trait>::…`, `<&'a T as Trait>::…`, `<[T] as Trait>::…`;
+    /// không phải phép so `a < b as u8`.
+    fn qualified(&self, i: usize) -> bool {
+        const MAX_PREFIX: usize = 16;
+        let open = (i.saturating_sub(MAX_PREFIX)..i).rev().find(|&k| match &self.toks[k].tok {
+            Tok::Punct('&' | '*' | '(' | '[') | Tok::Quote(_) => false,
+            Tok::Word(w) => !matches!(w.as_str(), "mut" | "const" | "dyn"),
+            _ => true,
+        });
+        open.is_some_and(|k| self.is(k, '<') && self.is(self.angles(k) + 1, ':'))
+    }
+
+    /// `Conn { a }`, `Conn { .. }` ở `i` là một struct; `if x == LIMIT { a }` thì không.
+    fn shorthand(&self, i: usize) -> bool {
+        let one = self.word(i + 2).is_some() && self.is(i + 3, '}') || self.is(i + 2, '.') && self.is(i + 3, '.');
+        if !self.is(i + 1, '{') || !one {
+            return false;
+        }
+        const MAX_PREFIX: usize = 8;
+        let before = (i.saturating_sub(MAX_PREFIX)..i).rev().find(|&k| !self.is(k, '&') && self.word(k) != Some("mut"));
+        before.is_some_and(|k| match &self.toks[k].tok {
+            Tok::Punct('(' | '[' | '{' | '}' | ',' | ';') => true,
+            Tok::Punct('=') => self.assigns(k),
+            Tok::Punct('>') => self.before(k, 1, '='),
+            Tok::Word(w) => matches!(w.as_str(), "return" | "let" | "else"),
+            _ => false,
+        })
     }
 
     /// Chỗ hết phần đầu của item mở ở `i`, và chỗ hết cả item. `{` trong `impl S<{ N }>` không
@@ -1108,7 +1132,7 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
             // `[u8; LIMIT]`; dấu chấm phẩy của câu lệnh thì ở ngay trong `{`.
             _ if code.is(i + 1, '(') || sized.contains(&group.0) && !turbofish => Kind::Value,
             // `Red as u8`; `<T as Trait>::f` thì là kiểu.
-            _ if code.word(i + 1) == Some("as") && kept != Some("crate") && !(code.before(i, 1, '<') && code.qualifies(i - 1)) => Kind::Value,
+            _ if code.word(i + 1) == Some("as") && kept != Some("crate") && !code.qualified(i) => Kind::Value,
             // `stat: *mut stat`: kiểu, dù có tham số cùng tên.
             _ if i < head.0 && block != Block::Enum
                 || block == Block::Fields
@@ -1117,7 +1141,7 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
                 || closure_types.iter().any(|(from, to)| *from < i && i < *to)
                 || code.before(i, 1, '>') && code.before(i, 2, '-')
                 || turbofish
-                || code.before(i, 1, '<') && code.word(i + 1) == Some("as") && code.qualifies(i - 1)
+                || code.qualified(i)
                 || matches!(code.word_before(i, 1), Some("as" | "dyn" | "impl"))
                 || matches!(code.word_before(i, 1), Some("mut" | "const")) && code.before(i, 2, '*') =>
             {
@@ -1127,6 +1151,7 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
             _ if code.is(i + 1, '{') && code.word(i + 2).is_some() && (code.colon(i + 3) || code.is(i + 3, ',')) => Kind::Literal,
             // `let Conn { a } = …`, `Conn { .. } => …`.
             _ if code.is(i + 1, '{') && code.is(code.ends[i + 1] + 1, '=') && !code.is(code.ends[i + 1] + 2, '=') => Kind::Literal,
+            _ if upper && code.shorthand(i) => Kind::Literal,
             // `let f = stat;`: một giá trị.
             _ if valued == group.0 && code.assigns(i.wrapping_sub(1)) && (code.is(i + 1, ';') || code.word(i + 1) == Some("else")) => Kind::Value,
             _ => Kind::Either,

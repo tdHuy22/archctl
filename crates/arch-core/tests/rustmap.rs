@@ -2457,6 +2457,9 @@ fn ten_tran_cac_cach_viet_kho() {
         ("t6", "fn f(a: u8) -> bool { a < Red as u8 } // § net\nfn g(i: usize, net: u8) -> bool { i < net as usize }"),
         ("t7", "struct Circle { r: u8 }\nfn f(c: Circle) { let Circle { r } = c; }"),
         ("t8", "enum L { Two }\nfn f() { #[cfg(windows)] use L::*; g(Two); g(Red); } // § net"),
+        ("t9", "struct Q { x: <&'static Call as IntoIterator>::IntoIter } // § own"),
+        ("t11", "fn f(x: <[Call] as AsRef<u8>>::Y) {} // § own"),
+        ("t10", "struct Circle { r: u8 }\nfn f(c: Option<Circle>) { if let Some(Circle { r }) = c {} }\nfn g(c: Circle) { match c { Circle { r } if r > 1 => {} Circle { .. } => {} } }\nfn h(r: u8) -> Circle { Circle { r } }"),
         ("n3", "#[display(\"{}\", open)] fn f() { let open: u8 = 1; } // § net"),
         ("b7", "fn f() { { use crate::own::T; g::<T>(); } }"),
     ];
@@ -2485,6 +2488,7 @@ fn ten_tran_doi_khang_khong_treo() {
         ("fn a ", 30_000),
         (" x => ", 30_000),
         ("matches!(a, ", 15_000),
+        ("struct S(pub A ", 50_000),
     ] {
         std::fs::write(root.join("src/a.rs"), line.repeat(times)).unwrap();
         let clock = testclock::Clock::start();

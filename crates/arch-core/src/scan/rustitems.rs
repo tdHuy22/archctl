@@ -947,23 +947,25 @@ fn has_private(toks: &[Token], open: usize) -> bool {
     if !is_punct(toks, open, '(') {
         return false;
     }
-    let mut angle = 0usize;
-    let mut k = open + 1;
+    const MAX_FIELDS: usize = 1024;
+    let (mut angle, mut group) = (0usize, 0usize);
     let mut starts = true;
-    while let Some(t) = toks.get(k) {
-        match &t.tok {
-            Tok::Punct(')') => return false,
-            Tok::Punct('#') if starts => {}
-            Tok::Punct('[') if starts && is_punct(toks, k - 1, '#') => k = rustmacro::group_end(toks, k).unwrap_or(k).max(k + 1) - 1,
+    for k in open + 1..toks.len().min(open + MAX_FIELDS) {
+        match &toks[k].tok {
+            // `#[serde(skip)]` trước `pub`.
+            Tok::Punct('#') if starts && group == 0 => {}
+            Tok::Punct('[') if starts && (group > 0 || is_punct(toks, k - 1, '#')) => group += 1,
+            Tok::Punct(')') if group == 0 => return false,
+            Tok::Punct('(' | '[' | '{') if group > 0 || !starts => group += 1,
+            Tok::Punct(')' | ']' | '}') if group > 0 => group -= 1,
+            _ if group > 0 => {}
             Tok::Word(w) if starts && w == "pub" => starts = false,
             _ if starts => return true,
-            Tok::Punct('(' | '[' | '{') => k = rustmacro::group_end(toks, k).unwrap_or(k).max(k + 1) - 1,
             Tok::Punct('<') => angle += 1,
             Tok::Punct('>') if !is_punct(toks, k - 1, '-') => angle = angle.saturating_sub(1),
             Tok::Punct(',') if angle == 0 => starts = true,
             _ => {}
         }
-        k += 1;
     }
     false
 }
