@@ -12,8 +12,8 @@ Cập nhật 2026-12-29. `origin/main` có phần Rust theo bản đồ crate (g
 Mục tiêu đang làm (bạn đặt 28/12/2026): vá hết giới hạn của phần Rust, và nghĩ cách cắt 80% mã mà chính xác, nhanh hơn.
 
 1. **CI của lần push cuối (29/12/2026):** xem trang Actions; lần trước (`1fb4d6d`) xanh cả 5 job.
-2. **Nhánh:** chỉ còn `main`. Các nhánh `feat/rust-crate-map*` đã gộp. `wip/rust-gate` (`ce829ad`): bốn script đáng giữ đã đưa vào `bench/rust_*.py`, còn lại bỏ. `proto/core-only` (`4b78b58`) đã xóa, số đo còn ở file phương án.
-3. **Phương án cắt mã:** [.agent/plan/cut-codebase.md](.agent/plan/cut-codebase.md), đã có số đo; bản thử đã xóa cùng nhánh `proto/core-only`. Bỏ tính năng nào là bạn quyết.
+2. **Nhánh:** chỉ `main` còn dùng. Bốn nhánh kia xóa được, bạn đã đồng ý; phiên cloud không được phép xóa nhánh trên GitHub nên phải xóa tay ở trang Branches. `feat/rust-crate-map` và `feat/rust-crate-map-9rf24s` đã gộp. `wip/rust-gate` (`ce829ad`): bốn script đáng giữ đã đưa vào `bench/rust_*.py`, còn lại bỏ. `proto/core-only` (`4b78b58`): số đo đã ở file phương án.
+3. **Phương án cắt mã:** [.agent/plan/cut-codebase.md](.agent/plan/cut-codebase.md), đã có số đo; bản thử là commit `4b78b58`. Bỏ tính năng nào là bạn quyết.
 4. **Cài bản mới:** `archctl` trong `PATH` còn là bản 21/12 (`290b58b`), nên hook để lọt `crate::b::g()`. Chờ bạn bảo.
 5. **Phát hành:** v0.1.2 là Latest và chưa có bản vá nào từ 26/12. Chờ bạn bảo.
 6. **Bảo vệ nhánh `main`:** repo công khai nên bật được, hiện chưa bật; CI đỏ không chặn được push. Bạn quyết.
