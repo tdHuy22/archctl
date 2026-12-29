@@ -679,6 +679,9 @@ cảnh báo: mọi import tuyệt đối thành gói bên thứ ba.
   Biến thể viết chữ thường (`enum E { red }`) viết trần thì không tra.
 - **Rust: hàng trăm module `pub use …::*` vòng lẫn nhau** thì hết lượt tìm: dòng `⚠` "chạm trần"
   hiện ở mọi file của crate đó, và 3.000 module như vậy quét mất hơn một phút.
+- **Rust: `N < a, c > ::d::f()`** với `N` là hằng một chữ cái thì sót crate `d`: dãy token giống
+  hệt kiểu `N<a, c>::d::f()`. Ngược lại, `RGB<T>::a::b` hay `T<1, U>::a::b` viết thiếu `::<` thì
+  đọc là phép so, và báo thừa crate `a`.
 - **Rust: tên viết trần trong thuộc tính của gói ngoài**, `#[x(open)]`, tính là hàm `open` khi
   gốc crate đưa lại hàm đó; với thuộc tính quen (`arg`, `serde`, `instrument`…) thì là tùy chọn.
   Báo thừa khi tùy chọn của một thuộc tính lạ trùng tên một hàm như vậy.
