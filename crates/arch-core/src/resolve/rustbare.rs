@@ -501,18 +501,25 @@ fn attribute<'a>(code: &Code<'a>, from: usize, to: usize, helper: bool) -> Vec<(
         }
         let end = code.seek(head, MAX_PATTERN, |k| k >= to || head > from && code.is(k, ',')).unwrap_or(to);
         // Tham số của các thuộc tính này toàn là biểu thức, còn của `wasm_bindgen` thì là nhãn.
-        let of = code.word(head).map_or("", |w| w.rsplit("::").next().unwrap_or(w));
-        let mut value = if matches!(of, "case" | "values" | "test_case") { end } else { 0 };
-        let labels = of == "wasm_bindgen";
+        // `case::ten(…)` là một `case` có tên.
+        let of = |names: &[&str]| code.word(head).is_some_and(|w| w.split("::").any(|s| names.contains(&s)));
+        let cases = of(&["case", "values", "test_case"]);
+        let labels = of(&["wasm_bindgen"]);
+        let mut value = if cases { end } else { 0 };
         let mut params = (0, 0);
+        let mut own: HashSet<&str> = HashSet::new();
         for k in head + 1..end.min(head + MAX_PATTERN) {
             if code.assigns(k) && k >= value {
                 value = code.expression(k + 1, end);
             }
             if code.is(k, '|') && k >= params.1 && code.closure(k) {
                 params = (k, code.seek(k + 1, MAX_PATTERN, |k| k >= end || code.is(k, '|')).unwrap_or(end));
+                own.extend(code.pattern(k + 1, params.1).into_iter().map(|p| p.1));
             }
-            let Some(w) = code.word(k) else { continue };
+            let Some(w) = code.word(k).filter(|w| !own.contains(w)) else { continue };
+            if labels && code.word_before(k, 2) != Some("extends") {
+                continue;
+            }
             let first = w.split("::").next().unwrap_or(w);
             let upper = first.starts_with(char::is_uppercase);
             if w == "value_parser" && code.is(k + 1, '(') {
@@ -525,9 +532,15 @@ fn attribute<'a>(code: &Code<'a>, from: usize, to: usize, helper: bool) -> Vec<(
                 out.push((k, w, Kind::Macro));
                 continue;
             }
-            let named = (k < value || call) && !labels && w == first && !code.assigns(k + 1) && !code.is(k + 1, '!') && !code.colon(k + 1);
+            let named = (k < value || call) && w == first && !code.assigns(k + 1) && !code.is(k + 1, '!') && !code.colon(k + 1);
             if (upper && !code.assigns(k + 1) || named && !KEYWORDS.contains(&w)) && k >= params.1 && !code.before(k, 1, '.') && !code.before(k, 1, ':') {
-                out.push((k, first, Kind::Either));
+                // Tham số của hàm ngay sau che được `x = user`, không che được `user()` hay `case(user)`.
+                let kind = match () {
+                    _ if w != first => Kind::Type,
+                    _ if cases || code.is(k + 1, '(') => Kind::Value,
+                    _ => Kind::Either,
+                };
+                out.push((k, first, kind));
             }
         }
     }
@@ -804,13 +817,17 @@ pub fn bare_names<'a>(toks: &'a [Token], binds: &HashMap<String, Vec<Rc<MacroDef
             _ => {}
         }
         if w == "fn" && item_here && code.word(i + 1).is_some() {
+            let mut own = HashSet::new();
             for (at, name) in code.parameters(i) {
                 binders.insert(at);
                 hidden.add(name, module, &[Value], head);
-                // `#[instrument(fields(user = user))]` nói tới tham số của hàm ngay sau nó.
-                if attributes.1 > 0 && i - attributes.1 <= MAX_QUALIFIERS && !(attributes.1..i).any(|k| [';', '{', '}'].iter().any(|c| code.is(k, *c))) {
-                    hidden.add(name, module, &[Value], attributes);
-                }
+                own.insert(name);
+            }
+            // `#[instrument(fields(user = user))]` nói tới tham số của hàm ngay sau nó.
+            let near = i - attributes.1 <= MAX_QUALIFIERS && !(attributes.1..i).any(|k| [';', '{', '}'].iter().any(|c| code.is(k, *c)));
+            if attributes.1 > 0 && near {
+                let before = found.iter().rev().skip_while(|b| b.at >= attributes.1).take_while(|b| b.at >= attributes.0);
+                binders.extend(before.filter(|b| b.kind == Kind::Either && own.contains(b.name)).map(|b| b.at));
             }
         }
         if code.is(i + 1, '!')

@@ -2362,6 +2362,11 @@ fn ten_tran_cac_cach_viet_kho() {
         ("h2", "#[case(open(1), 1)] fn f() {} // § net"),
         ("h3", "#[uses(open(), 1)] fn f() {} // § net"),
         ("h4", "#[uses(x = mac!())] fn f() {} // § net"),
+        ("h5", "#[case(open(1), 1)] fn f(#[case] open: u8) {} // § net"),
+        ("h6", "#[case::one(open, 1)] fn f(#[case] g: G) {} // § net @case"),
+        ("h7", "#[wasm_bindgen(js_name = T)] pub struct J;"),
+        ("h8", "#[wasm_bindgen(extends = T)] pub struct J; // § net"),
+        ("h9", "#[deco(a = |open| open)] pub struct J;"),
         ("b7", "fn f() { { use crate::own::T; g::<T>(); } }"),
     ];
     let mods: String = cases.iter().map(|(name, _)| format!("mod {name}; ")).collect();
