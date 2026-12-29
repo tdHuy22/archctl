@@ -8,6 +8,7 @@ use super::lexer::{Tok, Token};
 use super::rustcfg::{ALWAYS, Cond, Conds, NEVER, split_commas};
 use super::rustlang::*;
 use super::rustmacro::{self, MacroDef, group_end};
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -64,9 +65,19 @@ pub struct Code {
     /// Ngay sau ngoặc đóng của ngoặc mở ở vị trí đó; không đóng, hay không phải ngoặc mở,
     /// thì là hết đoạn.
     ends: Vec<u32>,
+    called: OnceCell<HashSet<String>>,
 }
 
 impl Code {
+    /// Đoạn mã có gọi `name!` hay `name(…)` không.
+    pub fn calls(&self, name: &str) -> bool {
+        let all = self.called.get_or_init(|| {
+            let called = self.toks.windows(2).filter(|w| matches!(w[1].tok, Tok::Punct('!' | '(')));
+            called.filter_map(|w| if let Tok::Word(x) = &w[0].tok { Some(x.clone()) } else { None }).collect()
+        });
+        all.contains(name)
+    }
+
     pub fn new(toks: Vec<Token>) -> Self {
         let mut ends = vec![toks.len() as u32; toks.len()];
         let mut open = Vec::new();
@@ -81,7 +92,7 @@ impl Code {
                 _ => {}
             }
         }
-        Code { toks, ends }
+        Code { toks, ends, called: OnceCell::new() }
     }
 
     pub fn end(&self, open: usize) -> usize {

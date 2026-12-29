@@ -43,8 +43,9 @@ pub struct MacroDef {
     pub relative: bool,
     /// Đường dẫn viết ngay trước một tham số: `$crate::api` của `$crate::api::$n::f()`.
     pub prefixes: Vec<String>,
-    /// Tham số thứ mấy được thân dùng làm tên biến (`let $n = …`); `true`: từ đó trở đi.
-    pub binds: Vec<(usize, bool)>,
+    /// Của từng luật: tham số được thân dùng làm tên biến (`let $n = …`); `true`: thân còn đọc
+    /// tên đó trước khi đặt, như `let $n = $n()`.
+    binds: Vec<Vec<(String, bool)>>,
 }
 
 #[derive(Debug, Clone)]
@@ -123,7 +124,7 @@ fn definition(toks: &[Token]) -> Option<MacroDef> {
     let relative = rules.iter().any(|(_, body)| relative(body));
     let mut prefixes = Vec::new();
     rules.iter().for_each(|(_, body)| self::prefixes(body, &mut prefixes));
-    let binds = rules.iter().flat_map(|(matcher, body)| binds(matcher, body)).collect();
+    let binds = rules.iter().map(|(_, body)| binds(body)).collect();
     Some(MacroDef { rules, glues, relative, prefixes, binds })
 }
 
@@ -246,29 +247,23 @@ fn glues(nodes: &[Node], opaque: &HashSet<&str>) -> bool {
 }
 
 /// Xem [`MacroDef::binds`]. `let` trong một khối của thân thì chỗ gọi không thấy biến đó.
-fn binds(matcher: &[Node], body: &[Node]) -> Vec<(usize, bool)> {
-    fn lets<'a>(nodes: &'a [Node], out: &mut Vec<&'a str>) {
+fn binds(body: &[Node]) -> Vec<(String, bool)> {
+    fn lets<'a>(nodes: &'a [Node], read: &mut HashSet<&'a str>, out: &mut Vec<(String, bool)>) {
         let word = |i: usize, w: &str| matches!(nodes.get(i), Some(Node::Token(t)) if t.tok == Tok::Word(w.into()));
         for (i, node) in nodes.iter().enumerate() {
             match node {
-                Node::Var(name, _) if i >= 1 && (word(i - 1, "let") || i >= 2 && word(i - 1, "mut") && word(i - 2, "let")) => out.push(name),
-                Node::Repeat(r) => lets(&r.inner, out),
-                _ => {}
+                Node::Var(name, _) if i >= 1 && (word(i - 1, "let") || i >= 2 && word(i - 1, "mut") && word(i - 2, "let")) => {
+                    let end = nodes[i..].iter().position(|n| is_punct(Some(n), ';')).map_or(nodes.len(), |n| i + n);
+                    let again = read.contains(name.as_str()) || variables(&nodes[i + 1..end]).contains(&name.as_str());
+                    out.push((name.clone(), again));
+                }
+                Node::Repeat(r) => lets(&r.inner, read, out),
+                _ => read.extend(variables(std::slice::from_ref(node))),
             }
         }
     }
-    let mut bound = Vec::new();
-    lets(body, &mut bound);
     let mut out = Vec::new();
-    let mut at = 0;
-    for node in matcher.iter().filter(|_| !bound.is_empty()) {
-        match node {
-            Node::Var(name, _) if bound.contains(&name.as_str()) => out.push((at, false)),
-            Node::Repeat(r) if r.variables.iter().any(|v| bound.contains(&v.as_str())) => out.push((at, true)),
-            Node::Token(t) if t.tok == Tok::Punct(',') => at += 1,
-            _ => {}
-        }
-    }
+    lets(body, &mut HashSet::new(), &mut out);
     out
 }
 
@@ -330,6 +325,46 @@ fn opaque(nodes: &[Node]) -> HashSet<&str> {
 }
 
 impl MacroDef {
+    pub fn sets_variables(&self) -> bool {
+        self.binds.iter().any(|b| !b.is_empty())
+    }
+
+    /// Token nào của `args` là tên biến mà lời gọi đặt ra ở chỗ gọi, xem [`MacroDef::binds`].
+    pub fn variables_set(&self, args: &[Token], fuel: &mut usize) -> Option<Vec<(usize, bool)>> {
+        fn collect<'a>(bound: &Bound<'a>, name: &str, out: &mut Vec<&'a [Token]>) {
+            match bound {
+                Bound::One(toks) => out.push(toks),
+                Bound::Many(rounds) => rounds.iter().for_each(|b| collect(b, name, out)),
+            }
+        }
+        spend(fuel, CALL_COST + args.len())?;
+        let mut origin = Vec::new();
+        let mut toks = Vec::new();
+        for (i, t) in args.iter().enumerate() {
+            toks.extend(split_paths(std::slice::from_ref(t)));
+            origin.resize(toks.len(), i);
+        }
+        for ((matcher, _), binds) in self.rules.iter().zip(&self.binds) {
+            let mut bound = Bindings::new();
+            if matches(matcher, &toks, &mut bound, fuel) != Some(toks.len()) {
+                continue;
+            }
+            let mut out = Vec::new();
+            for (name, again) in binds {
+                let mut found = Vec::new();
+                if let Some(b) = bound.get(name.as_str()) {
+                    collect(b, name, &mut found);
+                }
+                for part in found.into_iter().filter(|p| p.len() == 1) {
+                    let at = (part.as_ptr() as usize - toks.as_ptr() as usize) / size_of::<Token>();
+                    out.push((origin[at], *again));
+                }
+            }
+            return Some(out);
+        }
+        None
+    }
+
     /// Token mà `tên! { args }` sinh ra.
     ///
     /// `own`: tên của crate khai macro, thay cho `$crate`. Token lấy từ `args` giữ dòng

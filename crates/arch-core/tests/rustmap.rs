@@ -2340,6 +2340,18 @@ fn ten_tran_cac_cach_viet_kho() {
         ("d7", "fn f(x: K) {} // § own"),
         ("d8", "fn f() { K(); } // § net"),
         ("d9", "fn f<const LIMIT: usize>(x: [u8; LIMIT]) {} fn g(x: [u8; LIMIT]) {} // § net"),
+        ("e1", "#[cfg(test)] mod tests {\n use super::*;\n fn t() { open(1); } // § net\n}"),
+        ("e2", "#[derive(Debug)] struct S {\n #[arg(long, default_value_t = LIMIT)] a: u8, // § net\n}"),
+        ("e3", "fn f() { println!(\"{:0COUNT$}\", 3); } // § net"),
+        ("e4", "fn f() { let p = &raw const LIMIT; } // § net"),
+        ("e5", "fn f(o: Option<u8>) { match o { Some(v) => p::<_, u8>(v, open), None => 0 } } // § net"),
+        ("e6", "macro_rules! k { ($v:expr) => { $v }; ($n:ident = $v:expr) => { let $n = $v; } }\nfn f() { k!(LIMIT) } // § net"),
+        ("e7", "macro_rules! k { ($n:ident) => { let $n = $n()?; } }\nfn f() { k!(open); } // § net"),
+        ("e8", "impl Foo<{ 1 }> { fn open(&self) { open(1) } } // § net"),
+        ("e9", "fn f(a: &Set, open: u8) { for x in a.union(&b) { g(open); } let h: fn(u8) -> u8 = g(open); S { r#type: k, open } }"),
+        ("g1", "fn f() { const LIMIT: usize = 2; let a: Buf<LIMIT> = Buf; }"),
+        ("g2", "fn f() { select! { x = open => { g(x); } } } // § net"),
+        ("g3", "fn f() { o.map(|open| p::<u8, u8>(open, |q| q)); }"),
         ("b7", "fn f() { { use crate::own::T; g::<T>(); } }"),
     ];
     let mods: String = cases.iter().map(|(name, _)| format!("mod {name}; ")).collect();

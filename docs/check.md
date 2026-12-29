@@ -672,6 +672,8 @@ cảnh báo: mọi import tuyệt đối thành gói bên thứ ba.
   tên, nhiều nhánh để lần hết)`, và phụ thuộc của file đó có thể thiếu. 87 gói thật không
   gói nào chạm trần này. Hết trần 200 triệu bước của cả repo thì `check` cả repo in `⚠` ở
   nơi mà `check <file>` còn báo được đích.
+- **Rust: gốc crate đưa lại cả `struct stat` lẫn `fn stat`** từ hai file: `x: stat` ra file của
+  kiểu, `stat(1)` ra file của hàm, còn `let f = stat;` thì tính cả hai.
 - **Rust: hai glob cùng đưa vào một tên thì tính cả hai.** `use a::*; use b::*;` mà cả hai
   có `redis`: rustc coi là mơ hồ hay chọn theo luật che nhau, archctl báo cả hai đích.
 - **Rust: `#[path = "…"]`** tuyệt đối hay ra ngoài repo thì dừng ở file khai nó.

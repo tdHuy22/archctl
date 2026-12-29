@@ -169,6 +169,11 @@ struct Carriers {
     wild: Vec<(ModId, bool)>,
     /// Module → các module có `use nó::*`; `true` là `pub use`.
     fans: HashMap<ModId, Vec<(ModId, bool)>>,
+    /// Như `fans`, chỉ kể module mà module khác lại `use nó::*`. Số còn lại thì hỏi ngược ở
+    /// `feeds`, vì một file có thể có hàng nghìn module như vậy và mỗi tên sẽ đi qua tất cả.
+    relays: HashMap<ModId, Vec<(ModId, bool)>>,
+    /// Module không ai `use nó::*` → các module mà nó `use …::*`.
+    feeds: HashMap<ModId, Vec<(ModId, bool)>>,
     /// Module mà mọi `use …::*` đều là `crate::*`, hay đều là `super::*`: tên nào không khai
     /// ở nó thì module kia đã có, khỏi hỏi ngược lại.
     echoes: HashMap<ModId, ModId>,
@@ -825,6 +830,14 @@ impl Map<'_> {
         let c = &mut self.s.carriers[usize::from(plain)];
         c.listed.insert(root);
         c.known.clear();
+        c.relays.clear();
+        c.feeds.clear();
+        for (&t, users) in &c.fans {
+            for &(user, again) in users {
+                let (all, at, other) = if c.fans.contains_key(&user) { (&mut c.relays, t, user) } else { (&mut c.feeds, user, t) };
+                all.entry(at).or_default().push((other, again));
+            }
+        }
         let mut wild = c.wild.clone();
         // Crate chưa liệt kê: chưa biết nó có những tên nào.
         for (t, users) in &c.fans {
@@ -840,9 +853,10 @@ impl Map<'_> {
         all
     }
 
-    /// Các module mà một tên khai ở `from` có thể tới được qua `use …::*`.
+    /// Các module mà một tên khai ở `from` có thể tới được qua `use …::*`, trừ những module
+    /// chỉ có ở [`Carriers::feeds`].
     fn spread(&self, from: Vec<(ModId, bool)>, plain: bool) -> HashMap<ModId, bool> {
-        let fans = &self.s.carriers[usize::from(plain)].fans;
+        let fans = &self.s.carriers[usize::from(plain)].relays;
         let mut out: HashMap<ModId, bool> = HashMap::new();
         let mut todo = from;
         while let Some((m, public)) = todo.pop() {
@@ -870,7 +884,11 @@ impl Map<'_> {
                 self.s.carriers[k].known.insert(key, found);
             }
             let c = &self.s.carriers[k];
-            return [&c.known[&key], &c.any].iter().any(|all| all.get(&t).is_some_and(|public| *public || !outside));
+            let feeds = c.feeds.get(&t).map_or(&[][..], Vec::as_slice);
+            return [&c.known[&key], &c.any].iter().any(|all| {
+                all.get(&t).is_some_and(|public| *public || !outside)
+                    || feeds.iter().any(|(m, again)| (*again || !outside) && all.get(m).is_some_and(|public| *public || self.sees(t, Some(*m))))
+            });
         }
         if self.s.carriers[k].indexed.contains(&root) {
             let c = &self.s.carriers[k];
@@ -1613,8 +1631,7 @@ impl Map<'_> {
     /// còn nghĩa khi `name` là module: hàm hay macro nhập vào mà không gọi là nhập thừa.
     fn called(&mut self, m: ModId, name: &str) -> bool {
         let file = Rc::clone(&self.s.modules[m].file);
-        let code = self.tokens_of(&file);
-        code.toks.windows(2).any(|w| matches!(&w[0].tok, Tok::Word(x) if x == name) && matches!(w[1].tok, Tok::Punct('!' | '(')))
+        self.tokens_of(&file).calls(name)
     }
 
     fn merge(&mut self, out: &mut Vec<Binding>, new: Binding) {
@@ -2304,7 +2321,7 @@ impl Map<'_> {
             return;
         }
         let code = self.tokens_of(file);
-        let mut binds: HashMap<String, Vec<(usize, bool)>> = HashMap::new();
+        let mut binds: HashMap<String, Vec<Rc<MacroDef>>> = HashMap::new();
         if let Some(&m) = modules.first() {
             let called = |w: &[Token]| matches!(&w[1].tok, Tok::Punct('!')) && matches!(&w[2].tok, Tok::Punct('(' | '[' | '{'));
             let mut asked = HashSet::new();
@@ -2313,7 +2330,8 @@ impl Map<'_> {
                     && !rustmacro::is_plain(name)
                     && asked.insert(name)
                 {
-                    let found: Vec<_> = self.macro_defs(m, name).iter().flat_map(|d| d.def.binds.clone()).collect();
+                    let defs = self.macro_defs(m, name);
+                    let found: Vec<_> = defs.iter().filter(|d| d.def.sets_variables()).map(|d| Rc::clone(&d.def)).collect();
                     if !found.is_empty() {
                         binds.insert(name.clone(), found);
                     }
@@ -2347,14 +2365,15 @@ impl Map<'_> {
         let mut told: HashSet<(usize, Resolved)> = HashSet::new();
         let mut left = MAX_BARE;
         for (scope, glob, cond, block) in globs {
-            // Module không phải gốc crate thì chính nó là đích, và câu `use` đã nói tới nó.
+            // Module không phải gốc crate thì chính nó là đích, và câu `use` đã nói tới nó. Trừ
+            // `mod tests { use super::*; }`: `super` là chính file này, nên phải xem tên nó có là từ đâu.
             let mut from: Vec<(ModId, ModId, Cond)> = Vec::new();
             for m in self.live(modules, cond) {
                 let r = PathRef::new(glob.clone(), Written::Glob, 0, scope, cond);
                 for way in self.targets(m, env, &r, false) {
                     let To::Module(t) = way.to else { continue };
-                    let Module { root, ref file, .. } = self.s.modules[t];
-                    if !way.guess && self.s.modules[root].file == *file && !from.contains(&(m, t, way.cond)) {
+                    let Module { root, file: ref at, .. } = self.s.modules[t];
+                    if !way.guess && (self.s.modules[root].file == *at || **at == *file) && !from.contains(&(m, t, way.cond)) {
                         from.push((m, t, way.cond));
                     }
                 }
@@ -2457,7 +2476,7 @@ impl Map<'_> {
         for b in self.bindings(t, name, beyond, OUTSIDE) {
             let fits = match b.to {
                 // `net` đứng một mình không gọi tới module `net`: đó là biến hay chữ trong macro.
-                To::Module(_) | To::Crate(_, Part::Whole) => kind == Kind::Type,
+                To::Module(_) | To::Crate(_, Part::Whole) => matches!(kind, Kind::Type | Kind::Unvalued),
                 // Macro thủ tục luôn ở một crate khác; hàm trong crate này thì không phải nó.
                 To::Item(at, _) => !matches!(kind, Kind::Macro | Kind::Attribute) || self.s.modules[at].root != self.s.modules[inside].root,
                 _ => true,
@@ -2474,8 +2493,8 @@ impl Map<'_> {
             Kind::Value => Some(true),
             _ => None,
         };
-        if kind == Kind::Untyped {
-            out.retain(value);
+        if matches!(kind, Kind::Untyped | Kind::Unvalued) {
+            out.retain(|w| value(w) == (kind == Kind::Untyped));
         } else if let Some(wants) = wants.filter(|wants| out.iter().any(|w| value(w) == *wants)) {
             out.retain(|w| value(w) == wants || !matches!(w.to, To::Item(..)));
         }
