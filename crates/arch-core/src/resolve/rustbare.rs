@@ -327,9 +327,19 @@ impl<'a> Code<'a> {
     /// Chỗ hết phần đầu của item mở ở `i`, và chỗ hết cả item. `{` trong `impl S<{ N }>` không
     /// phải thân.
     fn item(&self, i: usize) -> (usize, usize) {
+        let k = self.head_end(i, usize::MAX).unwrap_or(self.toks.len());
+        (k, if self.is(k, '{') { self.ends[k] + 1 } else { k })
+    }
+
+    fn head_end(&self, i: usize, limit: usize) -> Option<usize> {
         let mut angle = 0usize;
         let mut k = i;
+        let mut steps = 0;
         while k < self.toks.len() && !self.is(k, ';') && !self.is(k, '}') && !(self.is(k, '{') && angle == 0) {
+            steps += 1;
+            if steps > limit {
+                return None;
+            }
             if self.is(k, '<') {
                 angle += 1;
             } else if self.is(k, '>') && !self.before(k, 1, '-') {
@@ -337,8 +347,7 @@ impl<'a> Code<'a> {
             }
             k = self.ends[k].max(k) + 1;
         }
-        let k = k.min(self.toks.len());
-        (k, if self.is(k, '{') { self.ends[k] + 1 } else { k })
+        Some(k.min(self.toks.len()))
     }
 
     /// Tên mà mẫu ở `from..to` đặt ra, kèm chỗ của nó: `(a, Some(b))`, `S { x: c, d }`.
@@ -423,13 +432,16 @@ impl<'a> Code<'a> {
     /// Tên trường của `struct`, hay biến thể của `enum`, khai ở `i`, sau các thuộc tính khác.
     fn fields_after(&self, i: usize) -> HashSet<&'a str> {
         let stops = |k: usize| ['{', ';', ',', '}'].iter().any(|c| self.is(k, *c));
-        let open = self.seek(i, MAX_PATTERN, |k| stops(k) || matches!(self.word(k), Some("struct" | "enum" | "union")));
+        let open = self.seek(i, MAX_PATTERN, |k| stops(k) || matches!(self.word(k), Some("struct" | "enum" | "union" | "fn")));
         // `struct S<K, V>`: dấu phẩy chưa phải là hết.
-        let open = open.map(|k| if stops(k) { k } else { self.item(k).0 });
+        let open = open.filter(|k| self.word(*k) != Some("fn")).and_then(|k| if stops(k) { Some(k) } else { self.head_end(k, MAX_PATTERN) });
         let Some(open) = open.filter(|k| self.is(*k, '{')) else { return HashSet::new() };
         let mut k = open + 1;
         let mut out = HashSet::new();
-        while k < self.ends[open].min(self.toks.len()) && out.len() < MAX_PATTERN {
+        for _ in 0..MAX_BODY {
+            if k >= self.ends[open].min(self.toks.len()) {
+                break;
+            }
             if self.colon(k + 1) {
                 out.extend(self.word(k));
             }

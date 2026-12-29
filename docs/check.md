@@ -674,6 +674,8 @@ cảnh báo: mọi import tuyệt đối thành gói bên thứ ba.
   nơi mà `check <file>` còn báo được đích.
 - **Rust: gốc crate đưa lại cả `struct stat` lẫn `fn stat`** từ hai file: `x: stat` ra file của
   kiểu, `stat(1)` ra file của hàm, còn `let f = stat;` thì tính cả hai.
+  Tương tự, file tự khai `struct Conn` mà gốc crate có hàm tên `Conn` thì `Conn { a: 1 }` vẫn
+  tính cả hàm đó.
 - **Rust: tên viết trần trong thuộc tính của gói ngoài**, `#[x(open)]`, tính là hàm `open` khi
   gốc crate đưa lại hàm đó; với thuộc tính quen (`arg`, `serde`, `instrument`…) thì là tùy chọn.
   Báo thừa khi tùy chọn của một thuộc tính lạ trùng tên một hàm như vậy.
