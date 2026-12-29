@@ -65,7 +65,29 @@ enum Space {
 }
 use Space::{Type, Value};
 
+/// Một thứ đứng được ở chỗ của kiểu không, của giá trị không.
+pub type Spaces = (bool, bool);
+
 impl Kind {
+    /// Viết theo cách này thì gọi được thứ ở `spaces`.
+    pub fn meets(self, spaces: Spaces) -> bool {
+        match self {
+            Kind::Type | Kind::Unvalued | Kind::Literal => spaces.0,
+            Kind::Value | Kind::Untyped | Kind::Constant => spaces.1,
+            _ => spaces.0 || spaces.1,
+        }
+    }
+
+    /// Thứ khai ở `own` che thứ cùng tên ở `other`.
+    pub fn covered(self, other: Spaces, own: Spaces) -> bool {
+        match self {
+            // Chỗ của kiểu đã nhận ra riêng, nên phần còn lại gần như luôn là giá trị.
+            Kind::Either => own.1 || !other.1 && own.0,
+            _ if self.meets(other) => self.meets(own),
+            _ => self.meets(own) || own.0 && other.0 || own.1 && other.1,
+        }
+    }
+
     fn spaces(self) -> &'static [Space] {
         match self {
             Kind::Type | Kind::Unvalued | Kind::Literal => &[Type],

@@ -468,19 +468,13 @@ fn closes_type(toks: &[Token], at: usize) -> bool {
         let digits = toks[i + 1..].iter().take_while(|t| matches!(t.tok, Tok::Punct(c) if c.is_ascii_digit())).count();
         digits > 0 && !is_punct(toks, i + 1 + digits, '>')
     };
-    // `a < 10`: tên viết thường hay một giá trị đứng ngay trước, không phải `Vec<T>`, `$t<T>`.
-    let compares = |i: usize| match i.checked_sub(1).map(|k| &toks[k].tok) {
-        Some(Tok::Word(w)) => {
-            let name = w.rsplit("::").next().unwrap_or(w);
-            let quoted = w.starts_with('$') || i > 1 && (is_punct(toks, i - 2, '$') || is_punct(toks, i - 2, '#'));
-            let capital = name.starts_with(char::is_uppercase);
-            // `LIMIT < a`; `T<u8>` thì là kiểu.
-            let constant = !name.contains(char::is_lowercase);
-            let sure = !quoted && (!capital || constant && name.len() > 1);
-            ends_value(i - 1) && (sure || (quoted || constant) && number_after(i))
-        }
-        Some(_) => ends_value(i - 1),
-        None => false,
+    // `a < 10`, `N < a`: trong mã, một kiểu có tham số đứng trước `::` phải viết `T::<U>::` hay
+    // `<T<U>>::`, nên `<` ngay sau một tên luôn là phép so. Chữ trong `quote!`, `macro_rules!`
+    // thì chưa chắc là mã: `$t<T>::a::b`.
+    let compares = |i: usize| {
+        let quoted = i > 0 && matches!(&toks[i - 1].tok, Tok::Word(w) if w.starts_with('$'))
+            || i > 1 && (is_punct(toks, i - 2, '$') || is_punct(toks, i - 2, '#'));
+        i > 0 && ends_value(i - 1) && (!quoted || number_after(i))
     };
     let mut level = 0usize;
     // Ruột của `[…]`, `{…}` thì bỏ qua.

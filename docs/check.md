@@ -676,13 +676,16 @@ cảnh báo: mọi import tuyệt đối thành gói bên thứ ba.
   kiểu, `stat(1)` và `let f = stat;` ra file của hàm. Chỗ viết không cho biết là cái nào, như
   `g(stat)`, thì tính cả hai.
 - **Rust: biến thể của `enum` mà gốc crate đưa lại bằng `pub use E::*`** ra file khai enum.
-  Kể cả biến thể viết chữ thường (`enum E { red }`), trừ khi `red` là một biến ở chỗ đó.
+  Kể cả biến thể viết chữ thường (`enum E { red }`), trừ khi `red` là một biến ở chỗ đó, và
+  biến thể được đưa lại đích danh qua một module lấy glob (`pub use e::Red;`).
+  Khi nhiều file khai **cùng một tên** mà gốc crate đưa lại hết: thường báo cả các đích; còn khi
+  một trong số đó được đưa lại đích danh và là `struct S { … }`, thì `S(1)` của file khác bị sót.
 - **Rust: hàng trăm module `pub use …::*` vòng lẫn nhau** thì hết lượt tìm: dòng `⚠` "chạm trần"
   hiện ở mọi file của crate đó. Thời gian tăng theo số module nhân số tên: 3.000 module và 3.000
   tên trong một file mất khoảng 90 giây rồi xong, không treo. 87 gói thật không gói nào như vậy.
-- **Rust: `N < a, c > ::d::f()`** với `N` là hằng một chữ cái thì sót crate `d`: dãy token giống
-  hệt kiểu `N<a, c>::d::f()`. Ngược lại, `RGB<T>::a::b` hay `T<1, U>::a::b` viết thiếu `::<` thì
-  đọc là phép so, và báo thừa crate `a`.
+- **Rust: `N < a, c > ::d::f()`** đọc là hai phép so, và ra crate `d`: trong một biểu thức, kiểu
+  có tham số phải viết `N::<a, c>::d` hay `<N<a, c>>::d`. Ở chỗ của kiểu, `N<T>::a::b` viết
+  thiếu `<…>` bọc ngoài thì báo thừa crate `a`.
 - **Rust: tên viết trần trong thuộc tính của gói ngoài**, `#[x(open)]`, tính là hàm `open` khi
   gốc crate đưa lại hàm đó; với thuộc tính quen (`arg`, `serde`, `instrument`…) thì là tùy chọn.
   Báo thừa khi tùy chọn của một thuộc tính lạ trùng tên một hàm như vậy.

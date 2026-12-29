@@ -10,7 +10,7 @@
 //! động, chỉ cho những tên được hỏi. Nghiệm nhỏ nhất là duy nhất, nên kết quả không tùy
 //! file nào được kiểm trước.
 
-use super::rustbare::{Bare, Kind, bare_names};
+use super::rustbare::{Bare, Kind, Spaces, bare_names};
 use super::{Dependency, Resolved, Resolver, dir_of, join};
 use crate::scan::lexer::{Tok, Token};
 use crate::scan::rustcfg::{ALWAYS, Cond, Conds, NEVER};
@@ -299,6 +299,8 @@ pub struct State {
     named: HashMap<(ModId, String), Defs>,
     /// Biến thể mà `use E::*` đưa vào mỗi module: `(nơi khai enum, điều kiện, ai thấy)`.
     variants: HashMap<ModId, Rc<Variants>>,
+    /// Theo module, tên, và chỗ hỏi có ở trong module đó không.
+    constructors: HashMap<(ModId, u64, bool), bool>,
     /// Tên này ở module này có phải một `const` không.
     constants: HashMap<(ModId, String), bool>,
     /// Gói → file → các module của file đó.
@@ -322,7 +324,32 @@ pub struct State {
     cut_shared: bool,
 }
 
-type Variants = HashMap<String, Vec<(ModId, Cond, Option<ModId>)>>;
+/// Biến thể mà một module có nhờ `use E::*`, viết ở nó hay ở các module nó lấy glob.
+#[derive(Default)]
+struct Variants {
+    all: HashMap<String, Vec<Variant>>,
+    /// `pub use a::Red;` ở các module đó: có khi `Red` là biến thể mà `a` lấy từ `E::*`.
+    named: HashMap<String, Vec<Renamed>>,
+}
+
+#[derive(Clone, PartialEq)]
+struct Variant {
+    at: ModId,
+    cond: Cond,
+    seen_by: Option<ModId>,
+    /// `pub use a::Red;` đích danh ở chính module đang hỏi: che mọi tên tới từ glob.
+    named: bool,
+    /// Là một kiểu (`Red { a: 1 }`), là một giá trị (`Red`, `Red(1)`).
+    spaces: Spaces,
+}
+
+#[derive(Clone)]
+struct Renamed {
+    written: ModId,
+    path: UsePath,
+    cond: Cond,
+    seen_by: Option<ModId>,
+}
 type Placed = Rc<HashMap<String, Vec<ModId>>>;
 
 /// Một đích đang lần dở.
@@ -2468,6 +2495,19 @@ impl Map<'_> {
                     if let std::collections::hash_map::Entry::Vacant(place) = brought.entry(k) {
                         // Chỉ che khi biết đúng enum nào; không biết thì báo cả hai.
                         let mut found: HashSet<String> = HashSet::new();
+                        // `enum L { … }` khai ngay trong thân hàm.
+                        let mut at = (!r.target.path.contains("::")).then(|| (Rc::clone(env), r.scope));
+                        while let Some((env, scope)) = at {
+                            let s = &env.source.scopes[scope];
+                            if s.module {
+                                break;
+                            }
+                            if let Some(names) = s.enums.get(&r.target.path) {
+                                found.extend(names.iter().filter(|n| !s.fielded.contains(*n)).cloned());
+                                break;
+                            }
+                            at = outward(&env, scope);
+                        }
                         for &m in modules {
                             for way in self.targets(m, env, r, false) {
                                 let To::Item(t, _) = way.to else { continue };
@@ -2512,17 +2552,16 @@ impl Map<'_> {
                         true => self.bindings(inside, name, false, OUTSIDE),
                         false => Vec::new(),
                     };
-                    for way in &mut found {
+                    for (way, spaces) in &mut found {
                         let mut free = here;
-                        let value = |to: &To| matches!(to, To::Item(_, true));
                         for own in own.iter().filter(|b| !b.glob && !b.to.is_vague()) {
                             let covers = match own.to {
                                 To::Crate(..) | To::Unsure(_) => true,
                                 _ if matches!(kind, Kind::Macro | Kind::Attribute) => false,
-                                To::Module(_) => !value(&way.to) && !matches!(kind, Kind::Value | Kind::Constant),
+                                To::Module(_) => kind.covered(*spaces, (true, false)),
                                 // `struct T;` là cả kiểu lẫn giá trị, `struct T { … }` thì không.
-                                To::Item(_, false) => !(value(&way.to) && kind != Kind::Literal && names.types.contains(&(module, name))),
-                                _ => value(&way.to) || matches!(kind, Kind::Value | Kind::Constant),
+                                To::Item(_, false) => kind.covered(*spaces, (true, !names.types.contains(&(module, name)))),
+                                _ => kind.covered(*spaces, (false, true)),
                             };
                             if covers {
                                 let rest = self.s.conds.not(own.cond);
@@ -2531,7 +2570,7 @@ impl Map<'_> {
                         }
                         way.cond = self.s.conds.and(way.cond, free);
                     }
-                    ways.extend(found.into_iter().filter(|w| w.cond != NEVER));
+                    ways.extend(found.into_iter().map(|f| f.0).filter(|w| w.cond != NEVER));
                 }
                 let mut targets = self.settle(ways, file);
                 targets.retain(|t| {
@@ -2550,20 +2589,20 @@ impl Map<'_> {
     }
 
     /// Đích của `name`, viết trần theo cách `kind` ở `inside`, khi nó tới từ glob của `t`.
-    fn given_by(&mut self, t: ModId, inside: ModId, name: &str, kind: Kind) -> Vec<Way> {
+    fn given_by(&mut self, t: ModId, inside: ModId, name: &str, kind: Kind) -> Vec<(Way, Spaces)> {
         if kind == Kind::Macro {
             let defs = self.macro_in(t, name, inside, &mut 64);
             if !defs.is_empty() {
-                return defs.iter().map(|d| Way::sure(To::Item(d.at, true), d.cond)).collect();
+                return defs.iter().map(|d| (Way::sure(To::Item(d.at, true), d.cond), (false, true))).collect();
             }
         }
         let beyond = !self.sees(inside, Some(t));
         if !self.may_have(t, (name, hash(name)), beyond, false) {
-            return self.variants_of(t, inside, name, kind);
+            return self.variants_of(t, inside, name, kind).into_iter().map(|v| (Way::sure(To::Item(v.at, true), v.cond), v.spaces)).collect();
         }
-        let mut out = Vec::new();
-        // `pub use a::Red;` đích danh một `struct Red;`: che cả biến thể `Red` tới từ glob.
-        let mut solid = false;
+        // Rust tra kiểu và giá trị ở hai không gian tên riêng: đích, viết đích danh hay từ glob, và
+        // nó là kiểu, là giá trị. `struct Red;`, `struct Red(u8);` là cả hai.
+        let mut found: Vec<(Way, bool, Spaces)> = Vec::new();
         for b in self.bindings(t, name, beyond, OUTSIDE) {
             let fits = match b.to {
                 // `net` đứng một mình không gọi tới module `net`: đó là biến hay chữ trong macro.
@@ -2574,48 +2613,54 @@ impl Map<'_> {
             };
             let sure = !b.guess || matches!(kind, Kind::Macro | Kind::Attribute);
             if fits && sure && !b.to.is_vague() && self.sees(inside, b.seen_by) {
-                if let To::Item(at, false) = b.to
-                    && !b.glob
-                    && b.cond == self.s.modules[t].cond
-                {
-                    solid |= self.pieces(at, false).all.iter().map(|p| &p.source.scopes[p.scope]).any(|s| {
-                        let typed = |all: &Vec<Decl>| all.iter().any(|d| matches!(d.what, What::Type));
-                        s.decls.get(name).is_some_and(typed) && !s.plain.contains(name) && !s.closed.contains(name)
-                    });
-                }
-                out.push(Way::sure(b.to, b.cond));
+                let spaces = match b.to {
+                    To::Item(_, true) => (false, true),
+                    To::Item(at, false) => (true, kind.meets((false, true)) && self.has_constructor(at, name, inside)),
+                    _ => (true, true),
+                };
+                found.push((Way::sure(b.to, b.cond), !b.glob && b.cond == self.s.modules[t].cond, spaces));
             }
         }
-        if kind == Kind::Constant {
-            out.retain(|w| matches!(w.to, To::Item(..)));
-            if !out.is_empty() && !self.is_constant(t, name) {
-                out.clear();
+        let meets = |spaces: Spaces| kind.meets(spaces);
+        // `enum E { Call(Call) }`: `Call(c)` là biến thể, dù gốc crate còn có kiểu `Call`.
+        let taken = |f: &(Way, bool, Spaces)| if kind == Kind::Literal { meets(f.2) } else { f.2.1 };
+        let taken = found.iter().any(taken);
+        for v in self.variants_of(t, inside, name, kind) {
+            if v.named || !taken {
+                found.push((Way::sure(To::Item(v.at, true), v.cond), v.named, v.spaces));
             }
+        }
+        // Tên viết đích danh che tên tới từ glob, ở từng không gian.
+        let named = found.iter().filter(|f| f.1).fold((false, false), |n, f| (n.0 || f.2.0, n.1 || f.2.1));
+        for f in found.iter_mut().filter(|f| !f.1) {
+            f.2 = (f.2.0 && !named.0, f.2.1 && !named.1);
+        }
+        found.retain(|f| f.2 != (false, false));
+        if kind == Kind::Constant {
+            let constant = self.is_constant(t, name);
+            found.retain(|f| matches!(f.0.to, To::Item(..)) && (constant || f.2 == (true, true)));
         }
         // Gốc crate đưa lại cả `struct stat` lẫn `fn stat`: chỗ viết cho biết là cái nào.
-        let value = |w: &Way| matches!(w.to, To::Item(_, true));
-        let wants = match kind {
-            Kind::Type | Kind::Literal => Some(false),
-            Kind::Value => Some(true),
-            _ => None,
-        };
-        if matches!(kind, Kind::Untyped | Kind::Unvalued) {
-            out.retain(|w| value(w) == (kind == Kind::Untyped));
-        } else if let Some(wants) = wants.filter(|wants| out.iter().any(|w| value(w) == *wants)) {
-            out.retain(|w| value(w) == wants || !matches!(w.to, To::Item(..)));
+        if matches!(kind, Kind::Untyped | Kind::Unvalued) || found.iter().any(|f| meets(f.2)) {
+            let strict = matches!(kind, Kind::Untyped | Kind::Unvalued);
+            found.retain(|f| meets(f.2) || !strict && !matches!(f.0.to, To::Item(..)));
         }
-        // `enum E { Call(Call) }`: `Call(c)` là biến thể, dù gốc crate còn có kiểu `Call`.
-        if !solid && !out.iter().any(value) && (out.is_empty() || kind != Kind::Literal) {
-            let found = self.variants_of(t, inside, name, kind);
-            if !found.is_empty() && kind == Kind::Value {
-                out.retain(|w| match w.to {
-                    To::Item(at, _) => !self.pieces(at, false).all.iter().any(|p| p.source.scopes[p.scope].plain.contains(name)),
-                    _ => false,
-                });
-            }
-            out.extend(found);
+        found.into_iter().map(|f| (f.0, f.2)).collect()
+    }
+
+    /// `name` khai ở `at` là `struct S;` hay `struct S(u8);` mà `inside` dựng được.
+    fn has_constructor(&mut self, at: ModId, name: &str, inside: ModId) -> bool {
+        let within = self.sees(inside, Some(at));
+        let key = (at, hash(name), within);
+        if let Some(found) = self.s.constructors.get(&key) {
+            return *found;
         }
-        out
+        let found = self.pieces(at, false).all.iter().map(|p| &p.source.scopes[p.scope]).any(|s| {
+            let typed = |all: &Vec<Decl>| all.iter().any(|d| matches!(d.what, What::Type));
+            s.decls.get(name).is_some_and(typed) && !s.plain.contains(name) && (within || !s.closed.contains(name))
+        });
+        self.s.constructors.insert(key, found);
+        found
     }
 
     /// `name` trong `m` là một `const`, kể cả qua `use a::low as hi` và `use …::*`. Phải xét quá
@@ -2670,15 +2715,51 @@ impl Map<'_> {
         found
     }
 
-    /// Biến thể `name` mà `t` có nhờ `use E::*`, viết ở chính nó hay ở module nó lấy glob.
-    fn variants_of(&mut self, t: ModId, inside: ModId, name: &str, kind: Kind) -> Vec<Way> {
+    /// Biến thể `name` mà `t` có nhờ `use E::*`, viết ở chính nó hay ở module nó lấy glob, kể cả
+    /// khi được đưa lại đích danh: `pub use a::Red;`.
+    fn variants_of(&mut self, t: ModId, inside: ModId, name: &str, kind: Kind) -> Vec<Variant> {
+        const MAX_STEPS: usize = 256;
         // Biến thể không đứng được ở chỗ của một kiểu.
         if !matches!(kind, Kind::Value | Kind::Either | Kind::Untyped | Kind::Literal | Kind::Constant) {
             return Vec::new();
         }
-        let all = self.variants(t);
-        let found = all.get(name).into_iter().flatten().filter(|v| self.sees(inside, v.2));
-        found.map(|v| Way::sure(To::Item(v.0, true), v.1)).collect()
+        let have = self.variants(t);
+        if !have.all.contains_key(name) && !have.named.contains_key(name) {
+            return Vec::new();
+        }
+        let mut out: Vec<Variant> = Vec::new();
+        let mut met: HashSet<(ModId, String)> = HashSet::from([(t, name.to_string())]);
+        // Module, ai hỏi nó, tên ở đó, điều kiện, ai thấy, có phải đích danh từ `t`.
+        let mut todo = vec![(t, inside, name.to_string(), ALWAYS, None, false)];
+        while let Some((m, asks, name, cond, seen_by, named)) = todo.pop() {
+            let have = self.variants(m);
+            for v in have.all.get(&name).into_iter().flatten() {
+                if !self.sees(asks, v.seen_by) {
+                    continue;
+                }
+                let cond = self.s.conds.and(cond, v.cond);
+                let new = Variant { cond, seen_by: self.narrower(v.seen_by, seen_by), named, ..v.clone() };
+                if cond != NEVER && !out.contains(&new) {
+                    out.push(new);
+                }
+            }
+            for u in have.named.get(&name).into_iter().flatten() {
+                if !self.sees(asks, u.seen_by) || met.len() >= MAX_STEPS {
+                    continue;
+                }
+                let (from, old) = u.path.path.rsplit_once("::").unwrap_or(("self", &u.path.path));
+                let from = UsePath { path: from.to_string(), ..u.path.clone() };
+                let cond = self.s.conds.and(cond, u.cond);
+                let named = named || m == t && u.written == t && u.cond == self.s.modules[t].cond;
+                for way in self.follow(u.written, &from, cond, Asking { line: true, from: u.written, ..OUTSIDE }) {
+                    let To::Module(next) = way.to else { continue };
+                    if way.cond != NEVER && met.insert((next, old.to_string())) {
+                        todo.push((next, u.written, old.to_string(), way.cond, self.narrower(u.seen_by, seen_by), named));
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Biến thể của `enum` tên `last` khai ở `at`. `use e::E as K; pub use K::*;`: không thấy `K`
@@ -2695,13 +2776,29 @@ impl Map<'_> {
         if let Some(found) = self.s.variants.get(&t) {
             return Rc::clone(found);
         }
-        let mut out = Variants::new();
+        let mut out = Variants::default();
         // Cùng một module mà tới ở `cfg` khác, hay ai thấy khác, thì là một lượt khác.
         let mut met: HashSet<(ModId, Cond, Option<ModId>)> = HashSet::from([(t, ALWAYS, None)]);
         let mut todo = vec![(t, ALWAYS, None)];
         while let Some((m, cond, seen_by)) = todo.pop() {
             let pieces = self.pieces(m, false);
             for piece in &pieces.all {
+                let uses = piece.source.scopes[piece.scope].decls.iter().flat_map(|(name, all)| all.iter().map(move |d| (name, d)));
+                for (name, d) in uses {
+                    let What::Use(path) = &d.what else { continue };
+                    let own = self.seen_by(m, &d.seen);
+                    if path.external || !path.path.contains("::") || m != t && !self.sees(t, own) {
+                        continue;
+                    }
+                    let local = piece.written(d.call, d.cond, &mut self.s.conds);
+                    let local = self.s.conds.and(piece.cond, local);
+                    let local = self.when(m, local);
+                    let local = self.s.conds.and(cond, local);
+                    if local != NEVER {
+                        let new = Renamed { written: m, path: path.clone(), cond: local, seen_by: self.narrower(own, seen_by) };
+                        out.named.entry(name.to_string()).or_default().push(new);
+                    }
+                }
                 for glob in &piece.source.scopes[piece.scope].variants {
                     let own = self.seen_by(m, &glob.seen);
                     // Module khác thì không thấy `use E::*` riêng của `m`.
@@ -2719,10 +2816,19 @@ impl Map<'_> {
                     let last = glob.target.path.rsplit("::").next().unwrap_or_default();
                     for way in self.follow(m, &glob.target, local, Asking { line: true, from: m, ..OUTSIDE }) {
                         let To::Item(at, _) = way.to else { continue };
+                        let home = self.pieces(at, false);
                         for name in self.enum_variants(at, last) {
-                            let to = out.entry(name).or_default();
-                            if !to.contains(&(at, way.cond, own)) {
-                                to.push((at, way.cond, own));
+                            // Thứ khai ở `m` che biến thể cùng tên, ở đúng không gian của nó.
+                            let own_decls = || pieces.all.iter().filter_map(|p| p.source.scopes[p.scope].decls.get(&name)).flatten();
+                            let own_type = own_decls().any(|d| d.cond == ALWAYS && matches!(d.what, What::Type));
+                            let own_value = own_decls().any(|d| d.cond == ALWAYS && matches!(d.what, What::Value | What::Constant))
+                                || own_type && self.has_constructor(m, &name, t);
+                            let fielded = home.all.iter().any(|p| p.source.scopes[p.scope].fielded.contains(&name));
+                            let spaces = (!own_type, !own_value && !fielded);
+                            let new = Variant { at, cond: way.cond, seen_by: own, named: false, spaces };
+                            let to = out.all.entry(name).or_default();
+                            if spaces != (false, false) && !to.contains(&new) {
+                                to.push(new);
                             }
                         }
                     }

@@ -2469,6 +2469,7 @@ fn ten_tran_cac_cach_viet_kho() {
         ("t19", "fn f(a: usize, c: usize) { g(LIM < a, c > ::core::mem::size_of::<u8>()); } // § @core"),
         ("t20", "fn f<const N: usize>() -> bool { if N < 16 { g(); } N > ::core::mem::size_of::<u8>() } // § @core\nfn h() { <Foo<{ 1 }> as As>::Out::new(); }"),
         ("t21", "macro_rules! k { ($a:ident, $c:ident) => {{ $a < 10 && $c > ::core::mem::size_of::<u8>() }} } // § @core\nfn h(a: usize, c: usize) { k!(a, c); }"),
+        ("t22", "fn f<const N: usize>(a: usize, c: usize) { g(N < a, c > ::core::mem::size_of::<u8>()); } // § @core"),
         ("t18", "fn f() { #[allow(unused)] <Foo<u8> as As>::Out::new(); loop { break <Foo<u8> as As>::Out::new() } }"),
         ("n3", "#[display(\"{}\", open)] fn f() { let open: u8 = 1; } // § net"),
         ("b7", "fn f() { { use crate::own::T; g::<T>(); } }"),
@@ -2555,6 +2556,59 @@ fn f(a: u8) {
     match a { h1 => {} _ => {} } // § a
     match a { h2 => {} _ => {} } // § b
 }
+"#,
+    );
+}
+
+/// `pub use e::Red;` mà `e` lấy `Red` từ `E::*`; kiểu và giá trị cùng tên không che nhau.
+#[test]
+fn bien_the_dua_lai_dich_danh() {
+    kiem(
+        "dich-danh",
+        r#"=== Cargo.toml
+[package]
+name = "app"
+edition = "2021"
+=== src/lib.rs
+mod e; mod k; mod p; mod q; mod v; mod x; mod y; mod z;
+pub use e::Red;
+pub use p::Rec;
+pub use e::Tup as Hai;
+pub use q::Ef;
+pub use k::*;
+=== src/e.rs
+pub enum E { Red, Tup(u8), Rec { a: u8 } }
+pub use E::*;
+=== src/p.rs
+pub use crate::e::*; // § e
+=== src/k.rs
+pub struct Red2(pub u8);
+pub const Ef: u8 = 1;
+pub enum K { Cd { r: u8 }, Gh }
+pub use K::*;
+=== src/q.rs
+pub enum Q { Ef { r: u8 } }
+pub use Q::*;
+=== src/x.rs
+use crate::*;
+fn f() { g(Red) } // § e
+fn h() { g(Hai(1)) } // § e
+fn i() { g(Rec { a: 1 }) } // § e
+=== src/y.rs
+use crate::*;
+struct Red2 { a: u8 }
+fn f() { g(Red2(1)) } // § k
+fn h() { g(Red2 { a: 1 }) }
+=== src/z.rs
+use crate::*;
+const Cd: u8 = 1;
+fn f() { g(Cd) }
+fn h() { g(Cd { r: 1 }) } // § k
+=== src/v.rs
+use crate::*;
+fn f() { g(Ef { r: 1 }) } // § q
+fn h() { let v = Ef; } // § k
+fn i() { enum L { Gh, W } use L::*; g(Gh) }
 "#,
     );
 }
