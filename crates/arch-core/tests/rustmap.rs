@@ -2301,6 +2301,31 @@ fn f() { println!("{open}", open = 1); let x: fd_t = g(); } // § net
     );
 }
 
+/// Gói tên trùng từ khóa: viết `r#type`, mà tên gói và thư mục là `type`.
+#[test]
+fn goi_ten_trung_tu_khoa() {
+    kiem(
+        "ten-tu-khoa",
+        r#"=== a/Cargo.toml
+[package]
+name = "a"
+edition = "2021"
+[dependencies]
+type = { path = "../type" }
+=== a/src/lib.rs
+use r#type::r#use::go; // § type/src/use
+=== type/Cargo.toml
+[package]
+name = "type"
+edition = "2021"
+=== type/src/lib.rs
+pub mod r#use;
+=== type/src/use.rs
+pub fn go() {}
+"#,
+    );
+}
+
 /// Các cách viết từng làm sót hay báo nhầm tên trần tới từ glob.
 #[test]
 fn ten_tran_cac_cach_viet_kho() {
@@ -2402,11 +2427,15 @@ fn ten_tran_cac_cach_viet_kho() {
         ("p4", "fn f(a: u8) { match a { open => 1, _ => 0 }; if let S { low } = a {} let k = |low: u8| 1; }"),
         ("p5", "fn f(r#use: u8) { match r#use { 1 => open(1), _ => 2 }; } // § net"),
         ("p6", "fn f() { r#move(1); } // § net"),
+        ("q1", "#[derive(Debug)] #[serde(bound(serialize = \"X: crate::net::Tr\"), rename(serialize = \"open\"))] struct S<X> { a: X } // § net"),
+        ("q2", "#[derive(Debug)] struct S {\n #[debug(\"{}\", open)] open: u8, #[debug(\"{low}\")] low: u8, #[garde(inner(open(min = 1)))] b: u8,\n #[prost(string, default = \"open\")] c: u8,\n}"),
+        ("q3", "fn f(a: u8) { const low: u8 = 2; match a { low => 1, _ => 0 }; }"),
+        ("q4", "fn f(a: u8) { match a { high => 1, _ => 0 }; } // § net"),
         ("n3", "#[display(\"{}\", open)] fn f() { let open: u8 = 1; } // § net"),
         ("b7", "fn f() { { use crate::own::T; g::<T>(); } }"),
     ];
     let mods: String = cases.iter().map(|(name, _)| format!("mod {name}; ")).collect();
-    repo.push_str(&format!("=== src/own.rs\npub struct T; pub struct K {{ a: u8 }} macro_rules! mac {{ () => {{ 1 }} }} pub(crate) use mac;\n=== src/lib.rs\n{mods}mod net; mod own; pub use net::{{T, Error, open, LIMIT, COUNT, st, K, low, r#move}}; pub use own::*; pub(crate) use net::mac;\n"));
+    repo.push_str(&format!("=== src/own.rs\npub struct T; pub struct K {{ a: u8 }} macro_rules! mac {{ () => {{ 1 }} }} pub(crate) use mac;\n=== src/lib.rs\n{mods}mod net; mod own; pub use net::{{T, Error, open, LIMIT, COUNT, st, K, low, low as high, r#move}}; pub use own::*; pub(crate) use net::mac;\n"));
     for (name, body) in cases {
         repo.push_str(&one(name, &body.replace("use crate::own::T; g::<T>(); } }", "use crate::own::T; g::<T>(); } } // § own")));
     }

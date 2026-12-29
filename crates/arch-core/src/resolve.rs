@@ -823,6 +823,7 @@ impl Resolver {
     /// `name` có phải crate mà gói chứa `importer` dùng được không: thư viện
     /// chuẩn, chính gói đó, hay một dependency khai trong `Cargo.toml` của nó.
     fn names_crate(&self, importer: &str, name: &str) -> bool {
+        let name = name.trim_start_matches("r#");
         if matches!(name, "std" | "core" | "alloc" | "proc_macro" | "test") {
             return true;
         }
@@ -841,6 +842,7 @@ impl Resolver {
     /// Crate trong repo mà mã ở `importer` gọi là `name`, kể cả khi `Cargo.toml`
     /// đặt tên khác: `kit = { package = "other-kit", path = "../kit" }`.
     fn sibling(&self, importer: &str, name: &str) -> Option<&RustCrate> {
+        let name = name.trim_start_matches("r#");
         self.rust_crates.iter().find(|c| c.name == name).or_else(|| {
             // Không có `path` thì là bản trên crates.io, dù trùng tên gói.
             let local = self.renamed_packages(importer, name).into_iter().find(|r| r.local)?;
@@ -883,6 +885,7 @@ impl Resolver {
     /// nguồn của gói đó nên đây là đoán, chỉ dùng khi `name` cũng có thể tới từ
     /// một glob không đọc được.
     fn near_crate(&self, importer: &str, name: &str) -> bool {
+        let name = name.trim_start_matches("r#");
         let flat = |s: &str| s.replace('_', "");
         self.names_crate(importer, name) || {
             let wanted = flat(name);

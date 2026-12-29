@@ -1865,6 +1865,7 @@ impl Map<'_> {
 
     /// Crate `name`: trong repo thì là gốc của nó.
     fn library(&mut self, root: ModId, name: &str) -> To {
+        let name = name.trim_start_matches("r#");
         if name == "self" {
             return To::Module(root);
         }
@@ -2506,11 +2507,16 @@ impl Map<'_> {
             }
         }
         if kind == Kind::Constant {
-            let constant = |d: &Decl| matches!(d.what, What::Constant);
+            let constant = |all: &Vec<Decl>| all.iter().any(|d| matches!(d.what, What::Constant));
             out.retain(|w| match w.to {
                 To::Item(at, true) => {
                     let pieces = self.pieces(at, false);
-                    pieces.all.iter().any(|p| p.source.scopes[p.scope].decls.get(name).is_some_and(|all| all.iter().any(constant)))
+                    // `pub use a::low as hi`: nơi khai không có `hi`.
+                    let renamed = !self.declares(at, name);
+                    pieces.all.iter().any(|p| {
+                        let decls = &p.source.scopes[p.scope].decls;
+                        decls.get(name).is_some_and(constant) || renamed && decls.values().any(constant)
+                    })
                 }
                 _ => false,
             });
@@ -2964,7 +2970,7 @@ impl Map<'_> {
                     other => Resolved::Path(other.to_string()),
                 },
                 To::Crate(name, _) => Resolved::Package(name.to_string()),
-                To::Unsure(name) => Resolved::Uncertain(name.to_string()),
+                To::Unsure(name) => Resolved::Uncertain(name.trim_start_matches("r#").to_string()),
                 To::Given(m) => match &*self.s.modules[m].file {
                     own if own == file || own.is_empty() => continue,
                     other => Resolved::Given(other.to_string()),

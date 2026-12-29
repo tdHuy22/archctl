@@ -113,6 +113,20 @@ pub(crate) fn open_strings(toks: Vec<Token>, lex: impl Fn(&str) -> Vec<Token>) -
             })
             && open.is_empty()
     };
+    // Tùy chọn mà ngoặc đang mở ở cuối thuộc về.
+    fn within(out: &[Token]) -> Option<&str> {
+        const MAX_BACK: usize = 256;
+        let mut closed = 0usize;
+        for k in (1..out.len()).rev().take(MAX_BACK) {
+            match out[k].tok {
+                Tok::Punct(')') => closed += 1,
+                Tok::Punct('(') if closed == 0 => return next_word(out, k - 1),
+                Tok::Punct('(') => closed -= 1,
+                _ => {}
+            }
+        }
+        None
+    }
     let mut out: Vec<Token> = Vec::with_capacity(toks.len());
     // Số `[` đang mở kể từ `#[`, và thuộc tính đang đọc.
     let mut depth = 0usize;
@@ -128,11 +142,19 @@ pub(crate) fn open_strings(toks: Vec<Token>, lex: impl Fn(&str) -> Vec<Token>) -
             Tok::Punct(']') => depth = depth.saturating_sub(1),
             Tok::Word(w) if depth > 0 && ATTRIBUTES.contains(&w.as_str()) => of = Some(w.clone()),
             Tok::Str(text) if depth > 0 && of.is_some() && n > 1 && is_punct(&out, n - 1, '=') => {
-                let key = next_word(&out, n - 2).filter(|k| KEYS.contains(k));
+                let of = of.as_deref().unwrap_or_default();
+                let key = next_word(&out, n - 2).filter(|k| match *k {
+                    // `bound(serialize = "T: X")`; trong `rename(…)` thì là chữ.
+                    "serialize" | "deserialize" => within(&out) == Some("bound"),
+                    "map" | "and_then" => of == "darling",
+                    // Trường kiểu chuỗi có mặc định là chữ.
+                    "default" if of == "prost" => text.contains("::"),
+                    k => KEYS.contains(&k),
+                });
                 let mut found = if key.is_some() { lex(text) } else { Vec::new() };
                 if code(&found) {
                     // `with = "m"` gọi `m::serialize`.
-                    if key == Some("with") && of.as_deref() == Some("serde")
+                    if key == Some("with") && of == "serde"
                         && let [Token { tok: Tok::Word(w), .. }] = &mut found[..]
                         && !w.contains("::")
                     {

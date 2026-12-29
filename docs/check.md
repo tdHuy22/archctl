@@ -682,6 +682,7 @@ cảnh báo: mọi import tuyệt đối thành gói bên thứ ba.
   Chuỗi là đường dẫn hay kiểu trong `serde`, `schemars`, `derivative`, `educe`, `prost`,
   `darling`, `builder`, `validate` được đọc như mã: `#[serde(default = "crate::a::f")]`,
   `with = "m"`. Chuỗi của thuộc tính khác thì không, vì không biết nó là mã hay là chữ.
+  Mặc định của trường `prost` chỉ tính khi có `::`, vì trường kiểu chuỗi cũng viết như vậy.
 - **Rust: hai glob cùng đưa vào một tên thì tính cả hai.** `use a::*; use b::*;` mà cả hai
   có `redis`: rustc coi là mơ hồ hay chọn theo luật che nhau, archctl báo cả hai đích.
 - **Rust: `#[path = "…"]`** tuyệt đối hay ra ngoài repo thì dừng ở file khai nó.
