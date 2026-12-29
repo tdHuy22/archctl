@@ -2518,7 +2518,7 @@ fn bien_the_va_hang_qua_nhieu_glob() {
 name = "app"
 edition = "2021"
 === src/lib.rs
-mod common; mod a; mod b; mod c; mod x; mod y; mod z;
+mod common; mod a; mod b; mod c; mod x; mod y; mod z; mod w;
 #[cfg(windows)] mod win;
 #[cfg(unix)] mod unix;
 #[cfg(windows)] pub use win::*;
@@ -2526,7 +2526,7 @@ mod common; mod a; mod b; mod c; mod x; mod y; mod z;
 pub use a::low as h1;
 pub use b::low as h2;
 === src/common.rs
-pub enum E { Red }
+pub enum E { Red, thin }
 pub use E::*;
 === src/win.rs
 pub use crate::common::*; // § common
@@ -2542,6 +2542,10 @@ pub const low: u8 = 1;
 === src/x.rs
 use crate::*;
 #[cfg(unix)] fn f() { g(Red) } // § common
+=== src/w.rs
+use crate::*;
+fn f() { g(thin) } // § common
+fn h(thin: u8) { g(thin) }
 === src/z.rs
 use crate::*;
 #[cfg(windows)] fn f() { g(Red) } // § common

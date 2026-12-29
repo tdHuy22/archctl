@@ -676,9 +676,10 @@ cảnh báo: mọi import tuyệt đối thành gói bên thứ ba.
   kiểu, `stat(1)` và `let f = stat;` ra file của hàm. Chỗ viết không cho biết là cái nào, như
   `g(stat)`, thì tính cả hai.
 - **Rust: biến thể của `enum` mà gốc crate đưa lại bằng `pub use E::*`** ra file khai enum.
-  Biến thể viết chữ thường (`enum E { red }`) viết trần thì không tra.
+  Kể cả biến thể viết chữ thường (`enum E { red }`), trừ khi `red` là một biến ở chỗ đó.
 - **Rust: hàng trăm module `pub use …::*` vòng lẫn nhau** thì hết lượt tìm: dòng `⚠` "chạm trần"
-  hiện ở mọi file của crate đó, và 3.000 module như vậy quét mất hơn một phút.
+  hiện ở mọi file của crate đó. Thời gian tăng theo số module nhân số tên: 3.000 module và 3.000
+  tên trong một file mất khoảng 90 giây rồi xong, không treo. 87 gói thật không gói nào như vậy.
 - **Rust: `N < a, c > ::d::f()`** với `N` là hằng một chữ cái thì sót crate `d`: dãy token giống
   hệt kiểu `N<a, c>::d::f()`. Ngược lại, `RGB<T>::a::b` hay `T<1, U>::a::b` viết thiếu `::<` thì
   đọc là phép so, và báo thừa crate `a`.
