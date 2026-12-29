@@ -79,10 +79,11 @@ pub fn known(baseline: &BTreeSet<String>, v: &Violation) -> bool {
         let named = path[..at].split("::").filter(|s| !matches!(*s, "crate" | "self" | "super")).count();
         let deep = path[..at].contains("::") && named > 0;
         // Phần thêm là hàm, kiểu, hay hàm của kiểu trong chính module ấy; `config::admin::f`
-        // đi vào một module con thì là phụ thuộc mới.
+        // đi vào một module con thì là phụ thuộc mới, và
+        // `use crate::config::admin;` cũng vậy khi `admin` là một file.
         let more: Vec<&str> = path[at + 2..].split("::").collect();
         let inside = more[..more.len() - 1].iter().all(|s| s.starts_with(char::is_uppercase));
-        deep && inside && baseline.contains(&key[..spec + at])
+        deep && inside && !v.enters && baseline.contains(&key[..spec + at])
     })
 }
 
@@ -114,6 +115,7 @@ mod tests {
     #[test]
     fn di_sau_hon_qua_module_da_tha() {
         let of = |to: &str, file: &str, spec: &str| Violation {
+            enters: false,
             from: "A".into(),
             to: to.into(),
             file: file.into(),
@@ -144,5 +146,6 @@ mod tests {
         ] {
             assert!(!known(&baseline, &of(to, file, spec)), "{to} {file} {spec}");
         }
+        assert!(!known(&baseline, &Violation { enters: true, ..of("B", "f.rs", "crate::config::admin") }));
     }
 }

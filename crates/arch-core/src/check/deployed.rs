@@ -281,6 +281,7 @@ pub(super) fn judge_code_hosts(
                     ),
                 };
                 report.violations.push(Violation {
+                    enters: false,
                     from: s.name.clone(),
                     to,
                     file: file.clone(),
@@ -423,6 +424,7 @@ pub(super) fn judge_deploy(
                     && exposed_reported.insert(s.name.clone())
                 {
                     report.violations.push(Violation {
+                        enters: false,
                         from: internet.to_string(),
                         to: s.name.clone(),
                         file: e.file.clone(),
@@ -482,6 +484,7 @@ pub(super) fn judge_deploy(
                                 && granted.insert((from.clone(), to.clone()))
                             {
                                 report.violations.push(Violation {
+                                    enters: false,
                                     from: from.clone(),
                                     to: to.clone(),
                                     file: file.clone(),
@@ -513,6 +516,7 @@ pub(super) fn judge_deploy(
                         _ => (UNDECLARED, "compose"),
                     };
                     report.violations.push(Violation {
+                        enters: false,
                         from: s.name.clone(),
                         to: e.to.clone(),
                         file: e.file.clone(),
@@ -542,6 +546,7 @@ pub(super) fn judge_deploy(
                 });
                 if !linked {
                     report.violations.push(Violation {
+                        enters: false,
                         from: s.name.clone(),
                         to: t.name.clone(),
                         file: e.file.clone(),
@@ -834,6 +839,7 @@ fn entry_runs(
     let outside =
         |c: &str| doc.component(c).is_some_and(|c| !c.external) && !s.runs.iter().any(|r| r == c);
     let violation = |to: &str, file: &str, line: usize, spec: String, via: Via| Violation {
+        enters: false,
         from: s.name.clone(),
         to: to.to_string(),
         file: file.to_string(),

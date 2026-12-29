@@ -207,7 +207,8 @@ là hành vi đúng: file được viết lại thì vi phạm trong đó không
 Đã tha `crate::config` ở một file thì `crate::config::load` ở chính file đó, giữa
 đúng hai component đó, cũng được tha: cùng một cạnh, chỉ viết tới tên bên trong.
 Đi vào module con (`crate::config::admin::f`), hay mục chỉ có `crate`, `super::super`,
-một đoạn (`redis`), thì không tha rộng ra như vậy.
+một đoạn (`redis`), thì không tha rộng ra như vậy. Hàm trùng tên với file khai nó
+(`crate::config::load` ở `config/load.rs`) cũng tính là đi vào module con.
 
 `.arch/baseline` **phải vào git** — nó là trạng thái chung của cả đội. Khác với
 `.arch/.state`, vốn là bộ nhớ cục bộ và được `init` thêm vào `.gitignore`.

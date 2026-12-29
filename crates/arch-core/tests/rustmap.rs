@@ -2228,3 +2228,141 @@ fn nhieu_thu_muc_noi_nhau_khong_treo() {
     assert!(clock.elapsed().as_secs() < 30, "{:?}", clock.elapsed());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Tên trần viết thường: hàm đưa làm giá trị, kiểu của C. Biến, tham số, trường, phương thức
+/// cùng tên thì không phải nó.
+#[test]
+fn ten_tran_viet_thuong_toi_tu_glob() {
+    kiem(
+        "glob-thuong",
+        r#"=== Cargo.toml
+[package]
+name = "app"
+edition = "2021"
+=== src/lib.rs
+mod a; mod b; mod c; mod d; mod e; mod f; mod g; mod h; mod i; mod j; mod k; mod net;
+pub use net::{open, fd_t};
+=== src/net.rs
+pub fn open(x: u8) -> u8 { x } pub struct fd_t;
+=== src/a.rs
+use crate::*; // § lib
+fn f(v: Option<u8>) {
+    v.map(open); // § net
+}
+=== src/b.rs
+use crate::*; // § lib
+fn f(x: fd_t) {} // § net
+=== src/c.rs
+use crate::*; // § lib
+struct S { open: u8 }
+impl S {
+    fn open(&self) -> u8 { self.open }
+    fn g(&self) -> u8 { open(self.open()) } // § net
+}
+=== src/d.rs
+use crate::*; // § lib
+fn f() {
+    let open = open; // § net
+}
+=== src/e.rs
+use crate::*; // § lib
+fn f(v: Option<u8>) {
+    match v { Some(open) if open > 1 => g(open), _ => {} }
+    if let Some(open) = v { g(open); }
+    for open in 0..3 { g(open); }
+    v.map(|open| g(open)); let (open, _) = (1, 2); g(open);
+}
+=== src/f.rs
+use crate::*; // § lib
+fn f(v: Option<u8>) {
+    v.map(|open| g(open)); if let Some(open) = v { g(open); }
+    v.map(open); // § net
+}
+=== src/g.rs
+use crate::*; // § lib
+struct S { open: u8 } enum E { open, fd_t }
+fn f((open, _): (u8, u8)) { let s = S { open }; let S { open } = s; matches!(s, S { open } if open > 1); }
+=== src/h.rs
+use crate::*; // § lib
+extern "C" { fn open(x: u8); }
+fn f() { open(1); }
+=== src/i.rs
+use crate::*; // § lib
+trait T { type fd_t; }
+impl T for u8 { type fd_t = fd_t; } // § net
+=== src/j.rs
+use crate::*; // § lib
+mod open {}
+fn f() { open(1); } // § net
+=== src/k.rs
+use crate::*; // § lib
+fn f() { println!("{open}", open = 1); let x: fd_t = g(); } // § net
+"#,
+    );
+}
+
+/// Các cách viết từng làm sót hay báo nhầm tên trần tới từ glob.
+#[test]
+fn ten_tran_cac_cach_viet_kho() {
+    let one = |name: &str, body: &str| format!("=== src/{name}.rs\nuse crate::*; // § lib\n{body}\n");
+    let mut repo = String::from(
+        "=== Cargo.toml\n[package]\nname = \"app\"\nedition = \"2024\"\n=== src/net.rs\npub struct T; pub struct Error; pub fn open(x: u8) -> u8 { x } pub const LIMIT: u8 = 1; pub static mut COUNT: u8 = 0;\n#[macro_export] macro_rules! unrelated { () => {} } macro_rules! mac { () => { 1 } } pub(crate) use mac;\n",
+    );
+    let cases = [
+        ("a1", "fn f(p: *const T) {} // § net"),
+        ("a2", "use std::error::Error as StdError; // § @std\nfn f() -> Error { Error } // § net"),
+        ("a3", "fn f<F: Fn(u8, T)>(f: F) {} // § net"),
+        ("a4", "fn f<'a>(v: &'a [u8]) -> impl Iterator<Item = u8> + use<'a> { v.iter().map(|x| open(*x)) } // § net"),
+        ("a5", "fn f() -> u8 { mac!() } // § net"),
+        ("a6", "fn f() { println!(\"{LIMIT:>3} {{T}}\"); } // § net"),
+        ("a7", "#[cfg(windows)] fn open(x: u8) -> u8 { 0 }\nfn f() { open(1); } // § net"),
+        ("a8", "fn f(v: Option<u8>) { match v { Some(_) if true => {} None => { open(1); } _ => {} } } // § net"),
+        ("b1", "fn f(v: Option<u8>) { if let Some(open) = v && open > 1 { g(open); } }"),
+        ("b2", "fn f(v: Option<u8>) { if let Some(open) = unsafe { g() } { g(open); } }"),
+        ("b3", "fn f(v: Option<u8>) { for open in match v { Some(_) => 0..1, _ => 0..2 } { g(open); } }"),
+        ("b4", "fn f(v: Option<u8>) { match v { Some(open) => if open > 1 { g(open) } Some(open) => g(open), _ => {} } }"),
+        ("b5", "macro_rules! id { ($n:ident) => { struct $n; } }\nid!(T);\nfn f(x: T) {}"),
+        ("b6", "fn f() { let open = 1; println!(\"{open}\"); }"),
+        ("a9", "#[cfg(windows)] fn f() { open(1); } // § net\n#[cfg(unix)] fn open(x: u8) {}"),
+        ("c1", "fn f(t: T) {} // § net"),
+        ("c2", "fn g<I: Iterator<Item = T>, T>(i: I, t: T) {}"),
+        ("c3", "#[cfg(windows)] fn open(x: u8) {}\n#[cfg(windows)] fn f() { open(1); }"),
+        ("c4", "fn f() { let v = vec![\"{LIMIT}\"]; println!(\"{}\", \"{LIMIT}\"); assert_eq!(1, 1, \"{LIMIT}\"); } // § net"),
+        ("c5", "fn f() { let v = vec![\"{LIMIT}\"]; println!(\"{}\", \"{LIMIT}\"); assert_eq!(\"{LIMIT}\", v); }"),
+        ("c6", "fn f(v: Option<u8>) -> u8 { match v { None => 'a: { break 'a 1 } Some(open) => open } }"),
+        ("c7", "use crate::own::mac; // § own\nfn f() -> u8 { mac!() }"),
+        ("b7", "fn f() { { use crate::own::T; g::<T>(); } }"),
+    ];
+    let mods: String = cases.iter().map(|(name, _)| format!("mod {name}; ")).collect();
+    repo.push_str(&format!("=== src/own.rs\npub struct T; macro_rules! mac {{ () => {{ 1 }} }} pub(crate) use mac;\n=== src/lib.rs\n{mods}mod net; mod own; pub use net::{{T, Error, open, LIMIT, COUNT}}; pub(crate) use net::mac;\n"));
+    for (name, body) in cases {
+        repo.push_str(&one(name, &body.replace("use crate::own::T; g::<T>(); } }", "use crate::own::T; g::<T>(); } } // § own")));
+    }
+    kiem("glob-kho", &repo);
+}
+
+/// Mỗi hàm một `use crate::*`, module lồng rất sâu, một tên khai lại hàng nghìn lần: không treo.
+#[test]
+fn ten_tran_doi_khang_khong_treo() {
+    let root = std::env::temp_dir().join(format!("archctl-rustmap-tran-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"app\"\nedition = \"2021\"\n").unwrap();
+    std::fs::write(root.join("src/lib.rs"), "mod a; mod net; pub use net::T;\n").unwrap();
+    std::fs::write(root.join("src/net.rs"), "pub struct T;\n").unwrap();
+    for (line, times) in [
+        ("fn q() { use crate::*; T::x(); }\n", 5_000),
+        ("mod a { use crate::*; fn f(x: T) {} }\n", 5_000),
+        ("mod a {", 20_000),
+        ("use a ", 30_000),
+        ("fn a ", 30_000),
+        (" x => ", 30_000),
+        ("matches!(a, ", 15_000),
+    ] {
+        std::fs::write(root.join("src/a.rs"), line.repeat(times)).unwrap();
+        let clock = testclock::Clock::start();
+        Resolver::new(&root).dependencies(Lang::Rust, "src/a.rs", Vec::new());
+        assert!(clock.elapsed().as_secs() < 20, "{line}: {:?}", clock.elapsed());
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

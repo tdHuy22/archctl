@@ -15,6 +15,10 @@ use std::rc::Rc;
 const MAX_SCOPES: usize = 64;
 /// Lời gọi macro dài hơn thế này thì không khai triển.
 pub const MAX_ARGS: usize = 4096;
+
+/// Một tên khai lại nhiều lần hơn thế này trong một module (mỗi nhánh `cfg` một lần) thì bỏ
+/// phần sau; ai tra tên đó thì coi như chạm trần.
+pub const MAX_SAME: usize = 1024;
 /// Mỗi lời gọi xét hết các bản khai cùng tên. Quá trần thì coi tên trong module là không biết hết.
 const MAX_MACRO_DEFS: usize = 1024;
 
@@ -35,6 +39,8 @@ pub struct RustFile {
     pub size: usize,
     /// Các crate khai bằng `#[macro_use] extern crate`.
     pub macro_crates: Vec<(String, Cond)>,
+    /// Từ token nào thì mã ở điều kiện nào, xếp theo token.
+    turns: Vec<(usize, Cond)>,
 }
 
 impl RustFile {
@@ -42,6 +48,12 @@ impl RustFile {
     pub fn blocks_in(&self, scope: usize) -> impl Iterator<Item = usize> + '_ {
         let first = self.blocks.partition_point(|b| b.1 < scope);
         self.blocks[first..].iter().take_while(move |b| b.1 == scope).map(|b| b.0)
+    }
+
+    /// Điều kiện `cfg` của mã ở token `at`.
+    pub fn cond_at(&self, at: usize) -> Cond {
+        let k = self.turns.partition_point(|(from, _)| *from <= at);
+        k.checked_sub(1).map_or(ALWAYS, |k| self.turns[k].1)
     }
 }
 
@@ -194,7 +206,7 @@ pub enum Written {
 }
 
 /// Tên cuối của đường dẫn thuộc không gian tên nào.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Space {
     Any,
     /// `a::b(…)`.
@@ -504,7 +516,10 @@ impl Reader<'_> {
         }
         let (home, call) = self.home();
         let at = home.unwrap_or_else(|| self.at());
-        self.out.scopes[at].decls.entry(name.to_string()).or_default().push(Decl { seen, cond, call, what });
+        let decls = self.out.scopes[at].decls.entry(name.to_string()).or_default();
+        if decls.len() < MAX_SAME {
+            decls.push(Decl { seen, cond, call, what });
+        }
     }
 
     fn walk(&mut self) {
@@ -602,6 +617,10 @@ impl Reader<'_> {
                 if own != ALWAYS {
                     item = (own, depth);
                 }
+            }
+            let now = self.conds.and(here, item.0);
+            if self.out.turns.last().map_or(ALWAYS, |t| t.1) != now {
+                self.out.turns.push((i, now));
             }
             if let Some(name) = item_name(toks, i, word)
                 && self.home().0.is_some()

@@ -14,6 +14,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+mod rustbare;
 mod rustmap;
 
 /// Một câu import, hay một đường dẫn viết thẳng trong mã Rust, kèm mọi đích của nó.

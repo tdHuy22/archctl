@@ -383,7 +383,7 @@ chỗ như vậy. Luật đọc:
 | `a::b`, `a` là crate khai trong `Cargo.toml` của gói, hay thư viện chuẩn | crate `a` |
 | `net::http::f()` sau `use crate::net` | `crate::net::http::f`; cùng đích với câu `use` thì không báo lần hai |
 | `$crate::b::f()` trong `macro_rules!` | `crate::b::f` |
-| `T::new()`, `x: T`, `open()` sau `use crate::*`, mà `lib.rs` có `pub use net::T;` | nơi khai `T`, như viết `use crate::T;`; báo cáo ghi `crate::*::T`. Tên của chính file (item, tham số kiểu, biến) thì không tính |
+| `T::new()`, `x: T`, `open()`, `map(open)` sau `use crate::*`, mà `lib.rs` có `pub use net::T;` | nơi khai `T`, như viết `use crate::T;`; báo cáo ghi `crate::*::T`. Tên của chính file (item, tham số kiểu, biến) thì không tính |
 | `net::http::f()` sau `use crate::*` | tìm `net` trong module mà glob trỏ tới, theo cả glob của module đó; tên riêng tư chỉ module con thấy |
 | `use net::http;` sau `use crate::net;` hay `mod net;` | `crate::net::http` |
 | `::b::f()` | crate `b`; edition 2015 mà không có crate đó thì là module `b` ở gốc |
@@ -672,8 +672,10 @@ cảnh báo: mọi import tuyệt đối thành gói bên thứ ba.
   tên, nhiều nhánh để lần hết)`, và phụ thuộc của file đó có thể thiếu. 87 gói thật không
   gói nào chạm trần này. Hết trần 200 triệu bước của cả repo thì `check` cả repo in `⚠` ở
   nơi mà `check <file>` còn báo được đích.
-- **Rust: tên trần tới từ `use crate::*` nhận theo cách viết.** Tên viết hoa, hoặc tên đứng
-  ngay trước `(`. Sót im lặng: hàm đưa làm giá trị (`map(open)`), kiểu viết thường.
+- **Rust: tên trần sau `use crate::*` có một chỗ báo thừa.** Biến do macro của chính file đặt
+  ra (`k!(close); f(close)`) mà gốc crate cũng đưa lại tên `close`. Sót: gốc crate vừa `pub use a::K` (hàm)
+  vừa `pub use b::*` có kiểu `K` thì `x: K` chỉ ra `a`; file
+  tự khai hàm `T` thì kiểu `T` tới từ glob không được tính.
 - **Rust: hai glob cùng đưa vào một tên thì tính cả hai.** `use a::*; use b::*;` mà cả hai
   có `redis`: rustc coi là mơ hồ hay chọn theo luật che nhau, archctl báo cả hai đích.
 - **Rust: `#[path = "…"]`** tuyệt đối hay ra ngoài repo thì dừng ở file khai nó.

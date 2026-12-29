@@ -90,6 +90,8 @@ pub struct Violation {
     pub rule: String,
     pub status: Status,
     pub hint: String,
+    /// Đích là một module có file riêng mang đúng tên cuối của `spec`.
+    pub enters: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -746,6 +748,7 @@ fn judge_ffi<'a>(
             continue;
         };
         report.violations.push(Violation {
+            enters: false,
             from: from.clone(),
             to: to.clone(),
             file: file.clone(),
@@ -986,6 +989,7 @@ fn judge_grpc(
             continue;
         };
         report.violations.push(Violation {
+            enters: false,
             from: c.from.clone(),
             to: to.clone(),
             file: c.file.clone(),
@@ -1154,6 +1158,7 @@ fn judge_queues(
             continue;
         };
         report.violations.push(Violation {
+            enters: false,
             from: h.from.clone(),
             to: h.to.clone(),
             file: h.file.clone(),
@@ -1393,6 +1398,7 @@ fn judge_pipelines(
     for h in &hops {
         let Some((reason, rule, status)) = judge(doc, &h.from, &h.to) else { continue };
         report.violations.push(Violation {
+            enters: false,
             from: h.from.clone(),
             to: h.to.clone(),
             file: h.file.clone(),
@@ -1989,6 +1995,7 @@ fn judge_cross_links(
                 continue;
             }
             report.violations.push(Violation {
+                enters: false,
                 from: s.name.clone(),
                 to: t.name.clone(),
                 file: c.file.clone(),
@@ -2129,6 +2136,7 @@ fn judge_expectations(
                 }
                 for ((owner, file), (line, count)) in per_file {
                     report.violations.push(Violation {
+                        enters: false,
                         from: owner.to_string(),
                         to: want.name.clone(),
                         file: file.to_string(),
@@ -2194,6 +2202,8 @@ fn report_targets(
 ) {
     let (line, spec) = (import.line, import.spec.as_str());
     let mut targets: Vec<String> = Vec::new();
+    // Các component mà chính tên module cuối của `spec` có file ở đó.
+    let mut entered: Vec<String> = Vec::new();
     let mut reasons: Vec<UnresolvedReason> = Vec::new();
     // `crossterm_0_29 = { package = "crossterm" }`: luật viết tên nào cũng được.
     let crates = |name: &str| -> Vec<String> {
@@ -2202,7 +2212,13 @@ fn report_targets(
     };
     for target in found {
         match target {
-            Resolved::Path(target) => targets.extend(owners.of(doc, &target)),
+            Resolved::Path(target) => {
+                let to = owners.of(doc, &target);
+                if lang == Lang::Rust && module_file(&target).is_some_and(|name| spec.ends_with(&format!("::{name}"))) {
+                    entered.extend(to.clone());
+                }
+                targets.extend(to);
+            }
             // Thư viện không được khai báo `external` thì không tham gia luật. Bắt
             // khai báo mọi gói npm hay mọi header hệ thống sẽ khiến file luật dài
             // vô ích.
@@ -2251,6 +2267,7 @@ fn report_targets(
         pulled_in(doc, from, &to, path, line, spec, Via::Import, report);
         if let Some((reason, rule, status)) = judge(doc, from, &to) {
             report.violations.push(Violation {
+                enters: entered.contains(&to),
                 from: from.to_string(),
                 to: to.clone(),
                 file: path.to_string(),
@@ -2299,6 +2316,7 @@ fn inspect_hits(
         }
         if let Some((reason, rule, status)) = judge(doc, from, group) {
             report.violations.push(Violation {
+                enters: false,
                 from: from.to_string(),
                 to: group.to_string(),
                 file: path.to_string(),
@@ -2371,6 +2389,12 @@ fn hits(target: &Target, name: &str) -> bool {
         Target::Any => true,
         Target::Named(n) => n == name,
     }
+}
+
+/// Tên module mà file Rust này là của nó: `net` cho `net.rs`, `net/mod.rs`.
+fn module_file(path: &str) -> Option<&str> {
+    let own = path.strip_suffix("/mod.rs").or_else(|| path.strip_suffix(".rs"))?;
+    own.rsplit('/').next()
 }
 
 /// Component vào diện kiểm khi có `allow` đang có hiệu lực nêu đúng tên nó làm
@@ -2580,6 +2604,7 @@ fn pulled_in(
     for s in doc.services.iter().filter(|s| s.meta.status.is_enforced()) {
         if s.runs.iter().any(|r| r == from) && !s.runs.iter().any(|r| r == to) {
             report.violations.push(Violation {
+                enters: false,
                 from: s.name.clone(),
                 to: to.to_string(),
                 file: file.to_string(),
