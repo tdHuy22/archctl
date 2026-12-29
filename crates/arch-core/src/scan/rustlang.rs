@@ -421,6 +421,23 @@ pub(super) fn path_start(toks: &[Token], squares: &Squares, i: usize, word: &str
     (crate_like && !PRIMITIVES.contains(&first) && !(TOOLS.contains(&first) && squares.in_attribute(i))).then_some(false)
 }
 
+/// `]` ở `at` đóng một thuộc tính `#[…]`, `#![…]`.
+fn attribute_ends(toks: &[Token], at: usize) -> bool {
+    const MAX_BACK: usize = 256;
+    let mut depth = 0usize;
+    for i in (at.saturating_sub(MAX_BACK)..=at).rev() {
+        if is_punct(toks, i, ']') {
+            depth += 1;
+        } else if is_punct(toks, i, '[') {
+            depth -= 1;
+            if depth == 0 {
+                return i > 0 && (is_punct(toks, i - 1, '#') || i > 1 && is_punct(toks, i - 1, '!') && is_punct(toks, i - 2, '#'));
+            }
+        }
+    }
+    false
+}
+
 /// Token ở `at` có phải `>` đóng một kiểu, chứ không phải `->`, `=>`, hay dấu
 /// đóng tham số của `impl<T>`, `for<'a>`.
 fn closes_type(toks: &[Token], at: usize) -> bool {
@@ -433,8 +450,11 @@ fn closes_type(toks: &[Token], at: usize) -> bool {
     }
     // Token này kết thúc một biểu thức, không phải `mut` trong `&mut &&T`.
     let ends_value = |i: usize| match &toks[i].tok {
-        Tok::Word(w) => !matches!(w.as_str(), "mut" | "const" | "dyn" | "as" | "impl" | "return" | "in" | "if" | "while" | "match" | "else" | "for"),
-        Tok::Punct(c) => matches!(c, ')' | ']'),
+        Tok::Word(w) => !matches!(w.as_str(), "mut" | "const" | "dyn" | "as" | "impl" | "return" | "break" | "yield" | "move" | "where" | "in" | "if" | "while" | "match" | "else" | "for" | "unsafe"),
+        Tok::Punct(')' | '?') => true,
+        // `#[allow(x)] <T as Q>::f()`.
+        Tok::Punct(']') => !attribute_ends(toks, i),
+        Tok::Punct(_) => false,
         Tok::Quote(q) => q.len() > 1 && q.ends_with('\''),
         _ => true,
     };
@@ -446,7 +466,9 @@ fn closes_type(toks: &[Token], at: usize) -> bool {
     let compares = |i: usize| match i.checked_sub(1).map(|k| &toks[k].tok) {
         Some(Tok::Word(w)) => {
             let name = w.rsplit("::").next().unwrap_or(w);
-            ends_value(i - 1) && !name.starts_with(char::is_uppercase) && !(i > 1 && is_punct(toks, i - 2, '$'))
+            // `LIMIT < a`; `T<u8>` thì là kiểu.
+            let constant = name.len() > 1 && !name.contains(char::is_lowercase);
+            ends_value(i - 1) && (!name.starts_with(char::is_uppercase) || constant) && !w.starts_with('$') && !(i > 1 && (is_punct(toks, i - 2, '$') || is_punct(toks, i - 2, '#')))
         }
         Some(_) => ends_value(i - 1),
         None => false,
@@ -454,12 +476,24 @@ fn closes_type(toks: &[Token], at: usize) -> bool {
     let mut level = 0usize;
     // Ruột của `[…]`, `{…}` thì bỏ qua.
     let mut inner = 0usize;
+    // Trong khối đang bỏ qua có `;` ở ngay tầng ngoài của nó: đó là thân của một câu.
+    let mut statement = false;
     let mut parens = 0usize;
     for i in (at.saturating_sub(MAX_BACK)..=at).rev() {
         match toks[i].tok {
-            Tok::Punct(']' | '}') => inner += 1,
+            Tok::Punct(']' | '}') => {
+                statement &= inner > 0;
+                inner += 1;
+            }
             Tok::Punct('[' | '{') if inner == 0 => return false,
-            Tok::Punct('[' | '{') => inner -= 1,
+            Tok::Punct(open @ ('[' | '{')) => {
+                inner -= 1;
+                // `if LIMIT < a { return; } c > ::d::f()`; `Foo<{ N }>` thì khối đứng sau `<`, `,`.
+                if inner == 0 && open == '{' && statement && i > 0 && ends_value(i - 1) {
+                    return false;
+                }
+            }
+            Tok::Punct(';') if inner == 1 => statement = true,
             _ if inner > 0 => {}
             // Hết câu mà không có `<`: `x > ::b::C` là phép so sánh.
             Tok::Punct(';') => return false,
