@@ -11,8 +11,8 @@ Cập nhật 2026-12-29. `origin/main` có phần Rust theo bản đồ crate (g
 
 Mục tiêu đang làm (bạn đặt 28/12/2026): vá hết giới hạn của phần Rust, và nghĩ cách cắt 80% mã mà chính xác, nhanh hơn.
 
-1. **CI trên `main` (`904d17b`, lần chạy 52501776689):** xem kết quả; lần trước (`c6d0edf`) xanh cả 5 job.
-2. **Nhánh `feat/rust-crate-map-9rf24s`:** đã gộp vào `main` tới `904d17b` (29/12/2026). Còn một commit sửa các ca hiếm của phép so `a < b … c > ::d::e()`, chưa gộp: hỏi trước.
+1. **CI trên `main` (`1fb4d6d`, lần chạy 52508063959): xanh cả 5 job**, gồm macOS và "repo thật".
+2. **Nhánh `feat/rust-crate-map-9rf24s`:** đã gộp hết phần mã vào `main` (`1fb4d6d`, 29/12/2026).
 3. **Phương án cắt mã:** [.agent/plan/cut-codebase.md](.agent/plan/cut-codebase.md), đã có số đo; bản thử ở nhánh `proto/core-only`, không để gộp. Bỏ tính năng nào là bạn quyết.
 4. **Cài bản mới:** `archctl` trong `PATH` còn là bản 21/12 (`290b58b`), nên hook để lọt `crate::b::g()`. Chờ bạn bảo.
 5. **Phát hành:** v0.1.2 là Latest và chưa có bản vá nào từ 26/12. Chờ bạn bảo.
