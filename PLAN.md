@@ -11,7 +11,7 @@ Cập nhật 2026-12-29. `origin/main` có phần Rust theo bản đồ crate (g
 
 Mục tiêu đang làm (bạn đặt 28/12/2026): vá hết giới hạn của phần Rust, và nghĩ cách cắt 80% mã mà chính xác, nhanh hơn.
 
-1. **CI của lần push cuối (29/12/2026):** xem trang Actions; lần trước (`1fb4d6d`) xanh cả 5 job.
+1. **CI:** `672169d` xanh cả 5 job (30/12/2026). Lần push sau đó: xem trang Actions.
 2. **Nhánh:** đã xóa bốn nhánh cũ ở máy và GitHub (30/12/2026); chỉ còn `main`. Đầu hai nhánh chưa gộp giữ ở tag cục bộ (chưa push): `archive/proto-core-only` (`4b78b58`), `archive/rust-gate` (`ce829ad`).
 3. **Phương án cắt mã:** [.agent/plan/cut-codebase.md](.agent/plan/cut-codebase.md), đã có số đo; bản thử là commit `4b78b58`. Bỏ tính năng nào là bạn quyết.
 4. **Bản cài:** `archctl` trong `PATH` cài ngày 30/12/2026 từ `2a1e72e`; trên đó `verify` 3/3, `check --strict` 0 vi phạm.
